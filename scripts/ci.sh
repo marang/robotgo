@@ -10,7 +10,7 @@ case "$1" in
 prepare)
 mkdir -p "$HOME" "$GOMODCACHE" "$GOCACHE" "$GOTMPDIR" \
   "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
-test "$(go env GOVERSION)" = go1.26.10
+test "$(go env GOVERSION)" = "$(awk '$1 == "toolchain" { print $2 }' go.mod)"
 test "$(xkbcli --version)" = 1.6.0
 git rev-parse HEAD
 test -z "$(git status --porcelain --untracked-files=all)"

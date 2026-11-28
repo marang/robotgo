@@ -4,7 +4,7 @@ set -euo pipefail
 
 readonly script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly repository_root="$(cd -- "$script_dir/.." && pwd)"
-readonly lint_version="2.11.4"
+readonly lint_version="2.15.0"
 readonly temporary_root="$(mktemp -d "${TMPDIR:-/tmp}/robotgo-ci-preflight.XXXXXX")"
 readonly base_ref="${ROBOTGO_PREFLIGHT_BASE_REF:-origin/main}"
 readonly host_os="$(go env GOOS)"

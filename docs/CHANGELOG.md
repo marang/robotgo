@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Use Go 1.27.4 for builds and CI. Require Go 1.26.11 or newer for
+  consumers to include the fix for GO-2026-6859.
+
 ## RobotGo v1.0.3 — 2026-10-28
 
 Compatible image maintenance with unchanged exported signatures, backend policy

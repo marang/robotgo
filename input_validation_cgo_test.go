@@ -34,8 +34,7 @@ func TestInvalidMouseArgumentsDoNotWaitForWaylandBackendLock(t *testing.T) {
 				}
 			case <-time.After(250 * time.Millisecond):
 				waylandMouseMu.Unlock()
-				<-done
-				t.Fatal("invalid arguments waited for the Wayland backend lock")
+				t.Fatalf("invalid arguments waited for the Wayland backend lock: %v", <-done)
 			}
 		})
 	}

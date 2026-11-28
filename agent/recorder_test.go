@@ -525,9 +525,13 @@ func TestRecordedFlowGoldenArtifactsAndCompileWithoutExecution(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(directory, "flow.go"), []byte(artifacts.GoSource), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command("go", "test", "-mod=mod", "./...")
+	goRoot, err := exec.Command("go", "env", "GOROOT").Output()
+	if err != nil {
+		t.Fatalf("locate Go toolchain: %v", err)
+	}
+	command := exec.Command(filepath.Join(strings.TrimSpace(string(goRoot)), "bin", "go"), "test", "-mod=mod", "./...")
 	command.Dir = directory
-	command.Env = append(os.Environ(), "GOWORK=off", "GOTOOLCHAIN=go1.26.10")
+	command.Env = append(os.Environ(), "GOWORK=off", "GOTOOLCHAIN=local")
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("generated flow did not compile: %v\n%s", err, output)
 	}

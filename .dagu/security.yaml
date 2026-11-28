@@ -31,7 +31,7 @@ steps:
     action: container.run
     timeout_sec: 1800
     with:
-      image: sha256:c2fdcc9acbd7eb568a6cd2afe83169cf4fc8c5ea17d02e53f841a2e430b3b4b8
+      image: sha256:8291380f2a45585e5c1390994041ad39684d0dc68c15cfa05fdc0ee741dde8fc
       pull: never
       auto_remove: true
       container:

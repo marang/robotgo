@@ -194,7 +194,9 @@ func ProbeImage(
 	defer func() {
 		stopProxy()
 		_ = proxyListener.Close()
-		<-proxyDone
+		if err := <-proxyDone; err != nil {
+			returnError = errors.Join(returnError, err)
+		}
 	}()
 
 	pidFile := filepath.Join(runDirectory, "qemu.pid")

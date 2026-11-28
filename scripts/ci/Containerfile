@@ -1,10 +1,10 @@
-# Official Go 1.26.10 Debian 13 (Trixie) base, verified on 2026-10-31.
+# Official Go 1.27.4 Debian 13 (Trixie) base.
 # Modern Weston supports the unchanged tests' headless/x11 backend names.
 # Build with an empty context; no source, Git metadata or credentials are used.
-FROM docker.io/library/golang@sha256:4ddd76d158c062213aaf055513809cdac05a445b2db3a0f12dbb624ed2e577d9
+FROM docker.io/library/golang@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee
 
 ENV GOTOOLCHAIN=local GOTELEMETRY=off GOMAXPROCS=2 GOFLAGS=-p=2
-RUN test "$(go env GOVERSION)" = go1.26.10 \
+RUN test "$(go env GOVERSION)" = go1.27.4 \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
         build-essential ca-certificates git pkg-config \
@@ -18,7 +18,7 @@ RUN test "$(go env GOVERSION)" = go1.26.10 \
 # are explicit; OS package versions are fixed by the resulting admitted image
 # ID, not claimed to be reproducible from an unversioned apt repository.
 RUN GOBIN=/usr/local/bin go install golang.org/x/vuln/cmd/govulncheck@v1.9.0 \
-    && GOBIN=/usr/local/bin go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4 \
+    && GOBIN=/usr/local/bin go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 \
     && GOBIN=/usr/local/bin go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 \
     && go clean -cache -modcache
 

@@ -1,9 +1,9 @@
 # Extend the qualified ordinary RobotGo CI image for isolated headless Sway.
 # Build with an empty context; ordinary CI retains its existing image.
-FROM sha256:c2fdcc9acbd7eb568a6cd2afe83169cf4fc8c5ea17d02e53f841a2e430b3b4b8
+FROM sha256:8291380f2a45585e5c1390994041ad39684d0dc68c15cfa05fdc0ee741dde8fc
 
 USER root
-RUN test "$(go env GOVERSION)" = go1.26.10 \
+RUN test "$(go env GOVERSION)" = go1.27.4 \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
         jq procps dbus-user-session sway swaybg wev \

@@ -18,7 +18,7 @@ LAB-423 image compatibility wrappers/tests stay unchanged.
 
 `internal/cmd/modulezip` prepares three standard library artifacts from an
 unprefixed committed Git ZIP. It neither publishes nor qualifies a release.
-Use Go 1.26.10 and a clean exact-source checkout. An authorized caller must bind
+Use the toolchain declared in the source's `go.mod` and a clean exact-source checkout. An authorized caller must bind
 the reviewed source commit/tree, immutable tag and commit timestamp before
 packaging; the command verifies the declared module and source `Version`.
 It uses `golang.org/x/mod/zip` for creation and validation, retains original
