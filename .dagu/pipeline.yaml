@@ -192,14 +192,46 @@ steps:
       mode: "0600"
       content: ${env.GITHUB_MIRROR_EVIDENCE}
 
+  - id: select_ci_images
+    depends: [capture_github_mirror_evidence]
+    # Read the committed module file before any source code runs on the worker.
+    run: |
+      set -eu
+      manifest=$(/usr/bin/git -C '${context.paths.work_dir}/source' cat-file blob '${verify_source.output.evidence.sha}:go.mod')
+      toolchain=$(printf '%s\n' "$manifest" | awk '
+        $1 == "go" { baseline = "go" $2 }
+        $1 == "toolchain" && $2 != "default" { toolchain = $2 }
+        END { print (toolchain ? toolchain : baseline) }
+      ')
+      case "$toolchain" in
+        go1.26.10)
+          linux=sha256:c2fdcc9acbd7eb568a6cd2afe83169cf4fc8c5ea17d02e53f841a2e430b3b4b8
+          sway=sha256:cca66797cd441eff9c1569c1f7fddf27125e6eabd6aa2be3cfd2d65a6ba1c285
+          ;;
+        go1.27.4)
+          linux=sha256:8291380f2a45585e5c1390994041ad39684d0dc68c15cfa05fdc0ee741dde8fc
+          sway=sha256:c2e88df60ab77cedb81d556316c708ba659c578b258d1d64a1cae405213ae9ef
+          ;;
+        *)
+          printf 'No qualified RobotGo CI image for toolchain %s\n' "$toolchain" >&2
+          exit 1
+          ;;
+      esac
+      printf '{"linux":"%s","sway":"%s"}\n' "$linux" "$sway"
+    timeout_sec: 15
+    output:
+      images:
+        from: stdout
+        decode: json
+
   - &linux_step
     id: prepare
     # Source containers may modify .git; never enter them before credentialed Git.
-    depends: [capture_github_mirror_evidence]
+    depends: [select_ci_images]
     action: container.run
     timeout_sec: 180
     with: &linux_container
-      image: sha256:8291380f2a45585e5c1390994041ad39684d0dc68c15cfa05fdc0ee741dde8fc
+      image: ${select_ci_images.output.images.linux}
       pull: never
       auto_remove: true
       container: &linux_defaults
@@ -453,7 +485,7 @@ steps:
     with:
       <<: &sway_container
         <<: *linux_container
-        image: sha256:c2e88df60ab77cedb81d556316c708ba659c578b258d1d64a1cae405213ae9ef
+        image: ${select_ci_images.output.images.sway}
       container:
         <<: &sway_defaults
           <<: *linux_defaults
@@ -484,7 +516,7 @@ steps:
             - "ROBOTGO_CI_RUN_ID=${context.run.id}"
             - "ROBOTGO_CI_ATTEMPT_ID=${context.attempt.id}"
             - "ROBOTGO_CI_STEP=${context.step.id}"
-            - "ROBOTGO_CI_IMAGE=sha256:c2e88df60ab77cedb81d556316c708ba659c578b258d1d64a1cae405213ae9ef"
+            - "ROBOTGO_CI_IMAGE=${select_ci_images.output.images.sway}"
             - "ROBOTGO_APPROVED_COMMIT=${checkout.output.source.commit}"
             - "ROBOTGO_SOURCE_REF=${normalize.output.source.ref}"
         Cmd: [bash, scripts/run-dagu-sway-cell.sh, native-input]

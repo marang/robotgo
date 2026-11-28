@@ -27,7 +27,15 @@ assert pipeline['steps'][4]['depends']==['capture_source_evidence']
 pipeline_steps = {step['id']: step for step in pipeline['steps']}
 assert pipeline_steps['verify_github_mirror']['depends'] == ['github_mirror']
 assert pipeline_steps['capture_github_mirror_evidence']['depends'] == ['verify_github_mirror']
-assert pipeline_steps['prepare']['depends'] == ['capture_github_mirror_evidence']
+assert pipeline_steps['select_ci_images']['depends'] == ['capture_github_mirror_evidence']
+assert pipeline_steps['prepare']['depends'] == ['select_ci_images']
+assert pipeline_steps['prepare']['with']['image'] == '${select_ci_images.output.images.linux}'
+sway_steps = [step for step in pipeline_steps.values()
+              if 'scripts/run-dagu-sway-cell.sh' in step.get('with', {}).get('container', {}).get('Cmd', [])]
+assert len(sway_steps) == 6
+for step in sway_steps:
+    assert step['with']['image'] == '${select_ci_images.output.images.sway}'
+    assert 'ROBOTGO_CI_IMAGE=${select_ci_images.output.images.sway}' in step['with']['container']['Env']
 watch=yaml.safe_load((repo/'.dagu/watch.yaml').read_text())
 planner=next(s for s in watch['steps'] if s['id']=='plan')
 guard=next(s for s in watch['steps'] if s['id']=='ci')['foreach']['steps'][-1]
@@ -96,6 +104,7 @@ def source_fixture(name, *, mode=None, checkout_sha=A, mirror=None, success=True
     actions = {
         'checkout': 'return ' + json.dumps({'commit': checkout_sha}),
         'github_mirror': 'return ' + json.dumps(mirror),
+        'select_ci_images': 'return {linux: "linux-fixture", sway: "sway-fixture"}',
         'github_native': 'return {status: "fixture"}',
     }
     marker_dir = home / (name + '.containers')
