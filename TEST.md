@@ -919,6 +919,31 @@ interface version.
 wlroots does not count as a ScreenCast pass and is promoted separately under
 P005.
 
+### Hosted portal tests before merge
+
+For changes covered by the [hosted portal merge gate](docs/workflow_conventions.md#hosted-portal-e2e),
+dispatch both workflows from the candidate checkout once its authorized GitHub
+test ref is available. Use `topology=all` when the merge gate also calls for
+multi-output evidence.
+
+```bash
+(
+  set -eu
+  candidate_sha=$(git rev-parse HEAD)
+  candidate_ref="ci/entire/$candidate_sha"
+  remote_sha=$(git ls-remote --exit-code github "refs/heads/$candidate_ref" | cut -f1)
+  test "$remote_sha" = "$candidate_sha"
+  for workflow in remote-desktop-e2e.yml screencast-e2e.yml; do
+    gh workflow run "$workflow" --repo marang/robotgo --ref "$candidate_ref" \
+      -f desktop=all -f topology=single-output
+  done
+)
+```
+
+Open the two resulting runs and verify that each has the exact candidate SHA
+and that `Build and test nested portal desktop` succeeded in both GNOME and
+KDE for every selected topology.
+
 ### `waylandint` (Keyboard integration harness)
 
 Purpose:

@@ -389,6 +389,20 @@ require non-draft state and GitHub's applicable checks/reviews, then verify its
 GitHub merge result. Never substitute one provider's status for the other's
 unverified gate.
 
+### Hosted portal E2E
+
+Require passing GNOME and KDE jobs in both RemoteDesktop E2E and ScreenCast
+E2E on the exact candidate head before merging changes that affect portal input,
+ScreenCast/PipeWire capture, shared Wayland portal or stream geometry, the
+hosted guest setup or workflows, or their dependencies and Go toolchain.
+Use single-output jobs for the ordinary merge check and include multi-output
+jobs when the change affects output selection, mapping, or coordinates.
+Follow the [hosted portal test procedure](../TEST.md#hosted-portal-tests-before-merge)
+and record both run links with the candidate SHA in the Trail.
+
+Before publishing a release, require the existing [Release Evidence](../TEST.md#release-evidence)
+multi-output GNOME and KDE jobs for both workflows on the exact release candidate.
+
 ## 7. Sensitive test and development data
 
 The mandatory cleanup contract lives in `AGENTS.md` section 8; runtime commands
