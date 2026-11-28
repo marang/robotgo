@@ -484,7 +484,7 @@ steps:
             - "ROBOTGO_CI_RUN_ID=${context.run.id}"
             - "ROBOTGO_CI_ATTEMPT_ID=${context.attempt.id}"
             - "ROBOTGO_CI_STEP=${context.step.id}"
-            - "ROBOTGO_CI_IMAGE=sha256:cca66797cd441eff9c1569c1f7fddf27125e6eabd6aa2be3cfd2d65a6ba1c285"
+            - "ROBOTGO_CI_IMAGE=sha256:c2e88df60ab77cedb81d556316c708ba659c578b258d1d64a1cae405213ae9ef"
             - "ROBOTGO_APPROVED_COMMIT=${checkout.output.source.commit}"
             - "ROBOTGO_SOURCE_REF=${normalize.output.source.ref}"
         Cmd: [bash, scripts/run-dagu-sway-cell.sh, native-input]
