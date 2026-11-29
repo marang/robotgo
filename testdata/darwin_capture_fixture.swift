@@ -84,8 +84,8 @@ func visibleRegion(_ window: NSWindow) throws -> CaptureRegion {
             occluded = occluded || bounds.intersects(interior)
         }
     }
-    if dockOverlay { throw occluded ? VisibilityError.screenCovered : VisibilityError.dockOverlay }
     if occluded { throw VisibilityError.occluded }
+    if dockOverlay { throw VisibilityError.dockOverlay }
     return CaptureRegion(x: Int(interior.minX), y: Int(interior.minY),
                          width: Int(interior.width), height: Int(interior.height), scale: window.backingScaleFactor)
 }
