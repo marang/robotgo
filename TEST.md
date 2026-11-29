@@ -565,14 +565,22 @@ CGO_ENABLED=0 ROBOTGO_REQUIRE_DARWIN_INPUT_INTEGRATION=1 \
   -run '^TestPureGoDarwin(Pointer|Keyboard)Integration$' -count=1 -v .
 ```
 
-These integration tests are not part of the release gate because GitHub-hosted
-macOS does not grant Accessibility control to repository test binaries. Run
-them only after a LAB-69 reactivation condition provides an isolated
-project-owned, trusted maintainer/community, donated/sponsored, or officially
-permission-capable GitHub-hosted environment. They must use synthetic fixtures,
-must never target a developer desktop or unrelated content, and must clean up
-all artifacts and restored state on every exit path. The non-prompting symbol
-and permission contract remains blocking on the current hosted runner.
+The exact-source GitHub jobs run these input tests on isolated hosted VMs
+with Accessibility granted. The default suite retains the non-prompting
+symbol and permission checks.
+
+The same hosted Apple Silicon and Intel jobs run the synthetic capture test
+with both CGO enabled and disabled. It requires Screen Recording access in
+the Go test process and Swift from Xcode to display a deliberately colored
+AppKit window. After checking that the owned window covers the requested
+region, it invokes `CaptureImgNative` and checks the four interior colors
+and the logical or backing-pixel dimensions. It stores no images.
+
+On an isolated macOS GUI runner with permission already granted, run:
+
+```bash
+bash scripts/run-macos-capture-evidence.sh
+```
 
 Linux CI additionally runs the non-CGO X11 input backend against a real Xvfb
 server with XTEST 2.2 or newer and `us,de` keyboard layouts. A separate X11
