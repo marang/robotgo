@@ -226,6 +226,15 @@ jobs:
           go test
           -run "^TestPureGoDarwinInputRuntime$"
           -count=1 -timeout=30s -v .
+      - name: Exercise macOS ARM64 pointer and modifier on the hosted VM
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
+        env:
+          CGO_ENABLED: "0"
+          ROBOTGO_REQUIRE_DARWIN_INPUT_INTEGRATION: "1"
+        run: >-
+          go test -tags darwinintegration
+          -run '^TestPureGoDarwin(Pointer|Keyboard)Integration$'
+          -count=1 -timeout=30s -v .
       - name: Check native Windows public Go API
         if: runner.os == 'Windows'
         run: go run ./internal/cmd/apicompat -variant windows-cgo
@@ -276,6 +285,15 @@ jobs:
         run: >-
           go test
           -run "^TestPureGoDarwinInputRuntime$"
+          -count=1 -timeout=30s -v .
+      - name: Exercise macOS Intel pointer and modifier on the hosted VM
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
+        env:
+          CGO_ENABLED: "0"
+          ROBOTGO_REQUIRE_DARWIN_INPUT_INTEGRATION: "1"
+        run: >-
+          go test -tags darwinintegration
+          -run '^TestPureGoDarwin(Pointer|Keyboard)Integration$'
           -count=1 -timeout=30s -v .
 
       - name: Test Pure-Go Windows window and paste desktop

@@ -37,6 +37,9 @@ func TestPureGoDarwinInputRuntime(t *testing.T) {
 		t.Logf("macOS permission preflight arch=%s feature=%s permission=%q state=%s",
 			diagnostics.Runtime.GOARCH, permission.Feature, permission.Name, permission.State)
 	}
+	granted, supported, err := darwinScreenCapturePreflight()
+	t.Logf("CoreGraphics Screen Recording preflight arch=%s supported=%t granted=%t err=%v",
+		diagnostics.Runtime.GOARCH, supported, granted, err)
 
 	capabilities := GetRuntimeCapabilities()
 	if capabilities.Mouse.Backend != featureBackendPureGoQuartzInput {
