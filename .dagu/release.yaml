@@ -98,9 +98,19 @@ steps:
     receipt:
       from: stdout
       decode: json
-- id: capture_source_evidence
+- id: capture_publication_evidence
   depends:
   - verify_publication
+  action: file.write
+  timeout_sec: 10
+  with:
+    path: ${context.paths.artifacts_dir}/publication-evidence.json
+    create_dirs: true
+    mode: '0600'
+    content: '{"schemaVersion":1,"dagName":"robotgo-ovh-release-build","dagRunId":"${context.run.id}","attemptId":"${context.attempt.id}","startedAt":"${context.attempt.started_at}","sha":"${verify_publication.output.receipt.commit}","ref":"refs/tags/${verify_publication.output.receipt.tag}","tag":"${verify_publication.output.receipt.tag}","status":"${verify_publication.output.receipt.status}","kind":"${verify_publication.output.receipt.kind}","manifestSHA256":"${verify_publication.output.receipt.manifest_sha256}","manifestURL":"${verify_publication.output.receipt.url}publication-manifest.json","downloadURL":"${verify_publication.output.receipt.url}go-module.zip"}'
+- id: capture_source_evidence
+  depends:
+  - capture_publication_evidence
   action: file.write
   with:
     path: ${context.paths.artifacts_dir}/source-evidence.json

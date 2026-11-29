@@ -290,6 +290,8 @@ def verify_publication(approval, receipt):
             ext = name.removeprefix('go-module.')
             require(sha256(download(PUBLIC_MODULE + tag + '.' + ext, MAX_FILE)) == digest,
                     'public module proxy differs')
+    require(sha256(download(target + 'go-module.zip', MAX_FILE)) == approval['files']['go-module.zip'],
+            'release download bytes differ')
     require(tag.encode() in download(PUBLIC_MODULE + 'list', MAX_JSON).splitlines(),
             'version missing from module catalog')
     return {**receipt, 'url': target, 'module': MODULE}
