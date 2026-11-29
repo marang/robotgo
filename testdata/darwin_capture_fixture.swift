@@ -203,6 +203,10 @@ func announceWhenVisible(candidate: Int, previous: CaptureRegion?) {
     case .failure(let error):
         reason = (error as? VisibilityError) ?? .invalidBounds
         clearRegion = nil
+        if reason == .screenCovered && !screenCovered &&
+            ProcessInfo.processInfo.environment["ROBOTGO_COVER_EARLY"] == "1" {
+            collectCoverScreenshot()
+        }
         screenCovered = screenCovered || reason == .screenCovered
     case .success(let region):
         reason = .moved
