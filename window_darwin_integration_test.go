@@ -45,29 +45,15 @@ func TestDarwinWindowRuntime(t *testing.T) {
 	if !filepath.IsAbs(binary) {
 		t.Fatal("run the owned AppKit fixture through scripts/run-macos-window-evidence.sh")
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	t.Cleanup(cancel)
+	if capability := accessibility.Probe(ctx); !capability.Available {
+		t.Fatalf("Accessibility preflight failed: %s", capability.Reason)
+	}
+
 	t.Run("owned-window-lifecycle", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
-		t.Cleanup(cancel)
-		if capability := accessibility.Probe(ctx); !capability.Available {
-			t.Fatalf("Accessibility preflight failed: %s", capability.Reason)
-		}
-
-		fixture := startDarwinWindowFixture(t, ctx, binary)
-		if state := fixture.state(t); state.Active || !state.Visible || state.Minimized || state.Closed {
-			t.Fatalf("want an inactive visible fixture window, got %+v", state)
-		}
-
+		fixture := activateDarwinWindowFixture(t, ctx, binary)
 		pid := fixture.cmd.Process.Pid
-		inspectDarwinFixtureWindow(t, ctx, pid)
-		if err := ActivePid(pid); err != nil {
-			t.Fatalf("activate owned fixture: %v", err)
-		}
-		fixture.waitForState(t, "activation", func(state darwinWindowFixtureState) bool {
-			return state.Active && state.Visible && !state.Closed
-		})
-		bounds := inspectDarwinFixtureWindow(t, ctx, pid)
-		exerciseDarwinFixtureInput(t, fixture, pid, bounds)
-
 		if err := MinWindowE(pid, true); err != nil {
 			t.Fatalf("minimize owned fixture: %v", err)
 		}
@@ -88,7 +74,15 @@ func TestDarwinWindowRuntime(t *testing.T) {
 		fixture.waitForState(t, "graceful close", func(state darwinWindowFixtureState) bool {
 			return state.Closed && !state.Visible
 		})
-		t.Log("verified Accessibility inspection, activation, owned input, minimize/restore, and graceful close")
+		t.Log("verified Accessibility inspection, activation, minimize/restore, and graceful close")
+	})
+
+	t.Run("owned-input", func(t *testing.T) {
+		fixture := activateDarwinWindowFixture(t, ctx, binary, "--pointer-target")
+		pid := fixture.cmd.Process.Pid
+		bounds := inspectDarwinFixtureWindow(t, ctx, pid)
+		exerciseDarwinFixtureInput(t, fixture, pid, bounds)
+		t.Log("verified owned pointer motion and PID-targeted key delivery")
 	})
 
 	t.Run("cancellation-reaps-fixture", func(t *testing.T) {
@@ -103,6 +97,23 @@ func TestDarwinWindowRuntime(t *testing.T) {
 			t.Fatalf("cancellation did not gracefully reap the owned fixture: %v", err)
 		}
 	})
+}
+
+func activateDarwinWindowFixture(t *testing.T, ctx context.Context, binary string, args ...string) *darwinWindowFixture {
+	t.Helper()
+	fixture := startDarwinWindowFixture(t, ctx, binary, args...)
+	if state := fixture.state(t); state.Active || !state.Visible || state.Minimized || state.Closed {
+		t.Fatalf("want an inactive visible fixture window, got %+v", state)
+	}
+	pid := fixture.cmd.Process.Pid
+	inspectDarwinFixtureWindow(t, ctx, pid)
+	if err := ActivePid(pid); err != nil {
+		t.Fatalf("activate owned fixture: %v", err)
+	}
+	fixture.waitForState(t, "activation", func(state darwinWindowFixtureState) bool {
+		return state.Active && state.Visible && !state.Closed
+	})
+	return fixture
 }
 
 func inspectDarwinFixtureWindow(t *testing.T, ctx context.Context, pid int) accessibility.Bounds {
@@ -186,9 +197,9 @@ func exerciseDarwinFixtureInput(t *testing.T, fixture *darwinWindowFixture, pid 
 	})
 }
 
-func startDarwinWindowFixture(t *testing.T, ctx context.Context, binary string) *darwinWindowFixture {
+func startDarwinWindowFixture(t *testing.T, ctx context.Context, binary string, args ...string) *darwinWindowFixture {
 	t.Helper()
-	cmd := exec.CommandContext(ctx, binary)
+	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.WaitDelay = 2 * time.Second
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -240,8 +251,15 @@ func (fixture *darwinWindowFixture) checkPointerPoint(t *testing.T, x, y int) {
 	if _, err := fmt.Fprintf(fixture.input, "point %d %d\n", x, y); err != nil {
 		t.Fatalf("request verification of the owned pointer point: %v", err)
 	}
-	if !fixture.output.Scan() || fixture.output.Text() != "owned" {
-		t.Fatal("the owned window does not exclusively cover the pointer target")
+	if !fixture.output.Scan() {
+		t.Fatal("the owned fixture did not verify the pointer target")
+	}
+	switch result := fixture.output.Text(); result {
+	case "owned":
+	case "inactive", "missing", "outside", "invalid-bounds", "occluded":
+		t.Fatalf("the owned window cannot safely receive the pointer: %s", result)
+	default:
+		t.Fatal("the owned fixture did not return a valid visibility result")
 	}
 }
 

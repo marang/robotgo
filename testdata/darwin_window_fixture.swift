@@ -19,26 +19,27 @@ struct WindowState: Encodable {
     let keyUp: Bool
 }
 
-func ownsPointerPoint(_ window: NSWindow, _ point: CGPoint) -> Bool {
-    guard NSApp.isActive && window.isVisible && !window.isMiniaturized,
-          let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+func pointerVisibility(_ window: NSWindow, _ point: CGPoint) -> String {
+    guard NSApp.isActive && window.isVisible && !window.isMiniaturized else { return "inactive" }
+    guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                    kCGNullWindowID) as? [[String: Any]],
           let index = windows.firstIndex(where: {
               ($0[kCGWindowNumber as String] as? NSNumber)?.intValue == window.windowNumber &&
               ($0[kCGWindowOwnerPID as String] as? NSNumber)?.intValue == Int(ProcessInfo.processInfo.processIdentifier)
-          }) else { return false }
+          }) else { return "missing" }
     func bounds(_ entry: [String: Any]) -> CGRect? {
         guard let raw = entry[kCGWindowBounds as String] as? [String: Any],
               let rect = CGRect(dictionaryRepresentation: raw as CFDictionary),
               rect.minX.isFinite, rect.minY.isFinite, rect.maxX.isFinite, rect.maxY.isFinite else { return nil }
         return rect
     }
-    guard let frame = bounds(windows[index]), frame.contains(point) else { return false }
+    guard let frame = bounds(windows[index]), frame.contains(point) else { return "outside" }
     for entry in windows.prefix(index) {
         if (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue == 0 { continue }
-        guard let frame = bounds(entry), !frame.contains(point) else { return false }
+        guard let frame = bounds(entry) else { return "invalid-bounds" }
+        if frame.contains(point) { return "occluded" }
     }
-    return true
+    return "owned"
 }
 
 let application = NSApplication.shared
@@ -57,6 +58,7 @@ window.delegate = observer
 window.isRestorable = false
 window.isReleasedWhenClosed = false
 window.tabbingMode = .disallowed
+if CommandLine.arguments.contains("--pointer-target") { window.level = .screenSaver }
 window.orderFrontRegardless()
 window.makeMain()
 window.display()
@@ -93,7 +95,7 @@ FileHandle.standardInput.readabilityHandler = { handle in
             let parts = command.split(whereSeparator: \.isWhitespace)
             guard parts.count == 3, parts[0] == "point",
                   let x = Int(parts[1]), let y = Int(parts[2]) else { exit(1) }
-            let reply = ownsPointerPoint(window, CGPoint(x: CGFloat(x), y: CGFloat(y))) ? "owned\n" : "unsafe\n"
+            let reply = pointerVisibility(window, CGPoint(x: CGFloat(x), y: CGFloat(y))) + "\n"
             FileHandle.standardOutput.write(Data(reply.utf8))
         }
     }
