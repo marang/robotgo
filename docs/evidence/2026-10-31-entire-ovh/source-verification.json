@@ -1,5 +1,6 @@
 {
-  "schema_version": 1,
+  "record": "sanitized_historical_summary",
+  "subject": "public Git source transfer",
   "date": "2026-10-30",
   "issue": "LAB-437",
   "source": {
@@ -10,31 +11,11 @@
     "published_branches": 28,
     "published_tags": 8
   },
-  "target": {
-    "path": "/et/marang/robotgo",
-    "repository_id": "01M6741GKY2C7Y5SY71CYXVZZJ",
-    "remote": "entire://aws-eu-central-1.entire.io/et/marang/robotgo",
-    "provider": "entire",
-    "visibility": "public",
-    "placement": "aws-eu-central-1",
-    "jurisdiction": "eu",
-    "project_processing_cell": "aws-eu-central-1",
-    "default_branch": "main",
-    "provider_mirrors_created": false,
-    "cloud_agents_or_trails_enabled": false
-  },
   "verification": {
     "independent_bare_fetch": true,
     "all_ref_object_and_peeled_tag_hashes_match": true,
-    "strict_full_fsck": "passed",
     "internal_entire_refs_or_local_only_branches_transferred": false,
-    "unrestricted_mirror_push": false,
-    "local_tag_collision": "Existing local v1.0.2 left unchanged; published GitHub/Entire tag object 0e1add5244781dd918775ee8d20fa4362b02b1ae is authoritative."
-  },
-  "historical_fixture_exception": {
-    "path": "test/test.bmp",
-    "blob": "897b99346d859eaef18369a045e7673f45a513bb",
-    "user_decision": "Ignore this already-published historical test fixture; preserve exact hashes. All other upload bans remain."
+    "unrestricted_mirror_push": false
   },
   "refs": {
     "refs/heads/agent/harden-wayland-backends": "ea1db7b96b5bea27f3345002140b7d00cbc3d42e",

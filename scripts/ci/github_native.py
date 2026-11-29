@@ -115,9 +115,9 @@ def mirror(sha, token):
             fetch_env = dict(env)
             fetch_env.pop('GH_TOKEN')
             fetch_env.update(PATH='/usr/local/libexec/izoone-entire/0.12.2:/usr/bin:/bin',
-                             ENTIRE_CONFIG_DIR='/home/izoone_workers/.config/entire-photo-roller-ci',
+                             ENTIRE_CONFIG_DIR='/__ovh_operator_binding_required__/entire-config',
                              ENTIRE_TOKEN_STORE='file', ENTIRE_TOKEN_STORE_PATH=
-                             '/home/izoone_workers/.config/entire-photo-roller-ci/tokens.json',
+                             '/__ovh_operator_binding_required__/entire-config/tokens.json',
                              ENTIRE_CONTEXT='eu.auth.entire.io', ENTIRE_GIT_NO_LOGIN_FALLBACK='true',
                              ENTIRE_TELEMETRY_OPTOUT='1')
             git(['fetch', '--quiet', '--unshallow', '--no-tags', ENTIRE, sha], fetch_env, source)

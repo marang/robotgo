@@ -14,8 +14,9 @@ webhook tokens, host display sockets and Podman sockets stay outside containers.
 | `dependencies.yaml` | `robotgo-ovh-dependencies` |
 | `watch.yaml` | `robotgo-ovh-watch` (held after plugin cutover) |
 
-`scripts/ci.sh` owns the test commands. The image recipe and active legacy-state
-retention source/units live under `scripts/ci/`. The former sealed launcher,
+`scripts/ci.sh` owns the test commands. The image recipe lives under
+`scripts/ci/`. The [private OVH operations runbook](https://entire.com/et/marang/automation/files/docs/ovh-operations.md?ref=main)
+links the active host retention sources and tests. The former sealed launcher,
 admission and provisioning implementation is retired from current source;
 its history remains available in native Git. The recipe records the admitted
 image's inputs; mutable distribution packages make a rebuild a new image requiring
@@ -89,7 +90,7 @@ Pure-Go, and Windows CGO/Pure-Go. Main, tag and PR behavior retains its existing
 matrix. Native default suites disable Go's result cache for fresh runtime proof.
 Entire remains canonical; this is a temporary GitHub execution dependency.
 
-The root-owned host adapter `scripts/ci/github_native.py` uses standard Git and
+The public adapter template `scripts/ci/github_native.py` uses standard Git and
 GitHub CLI. It verifies the clean source, uses an empty create-only ref lease,
 and transfers only the selected ref without following tags. It rejects a
 conflicting ref. No local Entire capture/checkpoint refs are mirrored. Shallow
@@ -100,8 +101,10 @@ and Workflows write, Actions read, and implicit Metadata read. Store it in Dagu'
 encrypted registry as `robotgo/github-native`; the DAG exposes it only to host
 steps as `ROBOTGO_GITHUB_TOKEN`. Containers keep their explicit environment and
 workspace mount; neither this token nor Git credential files enter that mount.
-Install the reviewed adapter at `/usr/local/libexec/izoone-ci/robotgo-github-native`
-and the trusted GitHub CLI at `/usr/bin/gh` before admitting the definition.
+Use the authenticated [OVH operations runbook](https://entire.com/et/marang/automation/files/docs/ovh-operations.md?ref=main)
+to materialize the operator-bound adapter. Install the rendered, root-owned
+adapter at `/usr/local/libexec/izoone-ci/robotgo-github-native` and the trusted
+GitHub CLI at `/usr/bin/gh` before admitting the definition.
 
 After Linux/Sway execution, the adapter requires the exact GitHub repository,
 workflow, push ref/SHA, source tree, actual run and current attempt. All four
@@ -152,8 +155,9 @@ journals. The original dirty cleanup worktree is not an installation source.
 
 1. Validate the four actual installed filenames with the target Dagu version.
    Run `DAGU_BIN=/path/to/dagu python3 -B .dagu/test-watch.py` using Python and
-   PyYAML, plus `python3 -B scripts/ci/retention/test_pruner.py`. The watcher
-   fixtures use only temporary state and credential-free loopback HTTP.
+   PyYAML. Run the retention fixture from the private Automation checkout
+   using the operations runbook. The watcher fixtures use only temporary state
+   and credential-free loopback HTTP.
 2. Install the reviewed CI definition under `robotgo-ovh-ci` with the existing
    images. Pause the polling schedule for the pilot so the same commit arrives
    via one trigger. Keep its cursor, webhook registration and retention intact.
@@ -165,6 +169,7 @@ journals. The original dirty cleanup worktree is not an installation source.
    Preserve its definition, cursor and history for a reviewed rollback. Native
    webhook calls can still trigger the CI DAG while the watcher is suspended.
 
-The dated migration evidence under `docs/evidence/2026-10-31-entire-ovh/`
-records the original rollout. Live plugin qualification uses the current
-installed definition and actual branch and `main` runs.
+The public migration summaries under `docs/evidence/2026-10-31-entire-ovh/`
+record the original rollout. Use the private OVH operations runbook for the host
+retention unit, timer, pruner and fixture. Live plugin qualification uses the
+current installed definition and actual branch and `main` runs.
