@@ -107,9 +107,9 @@ and reviewed. See
 [Public Go API Compatibility](docs/compatibility/public-api.md) for scope,
 exclusions, and the update command.
 
-macOS CI uses one ARM64 VM per PR: `test (macOS-latest)` pins the supported
-`macos-15` ARM64 image and runs its native build, tests and `darwin-cgo` API
-gate, followed by the complete Pure-Go suite
+macOS CI uses one ARM64 VM per workflow run. `test (macOS-latest)` uses `macos-26`
+on exact Entire mirror refs and `macos-15` on the other refs. It runs the native
+build, tests and `darwin-cgo` API gate, followed by the complete Pure-Go suite
 and input preflight on that same ARM64 host. The separate
 `nocgo (macOS-latest)` protected check runs the existing Pure-Go suite and
 preflight on `macos-26-intel`, adding Intel runtime coverage. The check name is
@@ -541,11 +541,22 @@ CGO_ENABLED=0 go test \
 ```
 
 GitHub-hosted macOS runs this preflight without controlling another
-application. Permission-granted activation, minimize/restore, and close remain
-implemented / evidence pending until
-[LAB-69](https://linear.app/riotbox/issue/LAB-69/add-permission-granted-self-owned-macos-runtime-evidence)
-is reactivated and provides an isolated macOS test-window harness. Tests must
-not mutate an unrelated developer window.
+application. On isolated hosted Apple Silicon and Intel, the opt-in
+permission-granted window test starts a single owned AppKit window in each
+build mode. It checks bounded Accessibility inspection by PID and title,
+then verifies activation, targeted key delivery, minimize/restore, and
+graceful close against state reported by that window. It verifies the
+pointer target is covered exclusively by the owned window before and after
+moving, then restores the initial position. It also checks
+that cancellation reaps the fixture. With Accessibility already granted to
+the Go test process, run:
+
+```bash
+bash scripts/run-macos-window-evidence.sh
+```
+
+The window test operates on its own child process, uses no screen recording,
+and keeps its state and Accessibility references in memory.
 
 Pure-Go `CloseWindowKill` tests use fake window/process backends. They cover
 PID, handle and active-window resolution, graceful exit, the bounded force-kill
@@ -578,7 +589,12 @@ with both CGO enabled and disabled. It requires Screen Recording access in
 the Go test process and Swift from Xcode to display a deliberately colored
 AppKit window. After checking that the owned window covers the requested
 region, it invokes `CaptureImgNative` and checks the four interior colors
-and the logical or backing-pixel dimensions. It stores no images.
+and the logical or backing-pixel dimensions. The fixture allows a bounded
+settling interval when the display is covered and requires matching clear
+regions before capture. On the isolated GitHub runner it can move its test
+window just above the known full-display Dock surface. It checks the complete
+foreground window list again before and after capture. Coverage that persists
+beyond the interval fails the test. It stores no images.
 
 On an isolated macOS GUI runner with permission already granted, run:
 

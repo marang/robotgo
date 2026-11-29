@@ -35,6 +35,7 @@ const (
 	axShowMenuActionName         = "AXShowMenu"
 	axRaiseActionName            = "AXRaise"
 	axRoleAttributeName          = "AXRole"
+	axWindowRoleName             = "AXWindow"
 	axSelectedAttributeName      = "AXSelected"
 	axSizeAttributeName          = "AXSize"
 	axSubroleAttributeName       = "AXSubrole"
@@ -63,8 +64,6 @@ const (
 	maximumAXStringBytes                            = 1 << 20
 	maximumExactCoordinate                          = 1 << 53
 )
-
-var errWindowUnavailable = errors.New("macOS window is unavailable")
 
 type processSerialNumber struct {
 	HighLongOfPSN uint32
@@ -308,6 +307,16 @@ func (system *nativeSystem) SetMinimized(handle windowbackend.Handle, enabled bo
 		return axCallError("set AXMinimized", result)
 	}
 	return nil
+}
+
+func (system *nativeSystem) RestoreSingleMinimizedWindow(pid int32) error {
+	system.mu.Lock()
+	defer system.mu.Unlock()
+	api, err := system.readyLocked()
+	if err != nil {
+		return err
+	}
+	return restoreSingleMinimizedWindowLocked(api, pid)
 }
 
 func (system *nativeSystem) IsMinimized(handle windowbackend.Handle) (bool, error) {

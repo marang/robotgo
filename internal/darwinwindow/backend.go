@@ -15,6 +15,9 @@ var (
 	ErrPermission = errors.New("Pure-Go macOS window control requires Accessibility permission")
 	// ErrUnsupported reports a window operation without a trustworthy macOS equivalent.
 	ErrUnsupported = errors.New("Pure-Go macOS window operation is unsupported")
+
+	errWindowUnavailable      = errors.New("macOS window is unavailable")
+	errPreferredWindowPresent = errors.New("application exposes a focused or main window")
 )
 
 // System abstracts the macOS Accessibility and CoreGraphics calls used by
@@ -29,6 +32,7 @@ type System interface {
 	WindowRect(windowbackend.Handle) (windowbackend.Rect, error)
 	RaiseWindow(windowbackend.Handle) error
 	SetMinimized(windowbackend.Handle, bool) error
+	RestoreSingleMinimizedWindow(int32) error
 	IsMinimized(windowbackend.Handle) (bool, error)
 	CloseWindow(windowbackend.Handle) error
 	Close() error
@@ -271,6 +275,31 @@ func (backend *Backend) SetState(
 		return fmt.Errorf("%w: %w: maximized state has no reliable macOS Accessibility equivalent", windowbackend.ErrUnsupported, ErrUnsupported)
 	default:
 		return fmt.Errorf("%w: unknown macOS window state %d", windowbackend.ErrOperation, state)
+	}
+}
+
+// RestoreMinimizedByPID resolves the usual window first. AppKit can clear both
+// focused and main attributes when a process minimizes its only window.
+func (backend *Backend) RestoreMinimizedByPID(pid int) error {
+	handle, lookupErr := backend.Resolve(pid, false)
+	if lookupErr == nil {
+		return backend.SetState(handle, windowbackend.StateMinimized, false)
+	}
+	if pid <= 0 || int64(pid) > math.MaxInt32 ||
+		!errors.Is(lookupErr, windowbackend.ErrWindowNotFound) ||
+		errors.Is(lookupErr, windowbackend.ErrPermission) {
+		return lookupErr
+	}
+	err := backend.system.RestoreSingleMinimizedWindow(int32(pid))
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errPreferredWindowPresent):
+		return lookupErr
+	case errors.Is(err, errWindowUnavailable), errors.Is(err, ErrAccessibilityStaleTarget):
+		return fmt.Errorf("%w: restore minimized window for pid %d: %w", windowbackend.ErrWindowNotFound, pid, err)
+	default:
+		return fmt.Errorf("%w: restore minimized window for pid %d: %w", windowbackend.ErrOperation, pid, classifySystemError(err))
 	}
 }
 

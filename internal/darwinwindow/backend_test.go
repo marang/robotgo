@@ -2,6 +2,7 @@ package darwinwindow
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"testing"
 
@@ -27,6 +28,9 @@ type fakeSystem struct {
 	raiseErr  error
 	closeErr  error
 	closed    bool
+
+	restoreErr  error
+	restoredPID int32
 }
 
 func newFakeSystem() *fakeSystem {
@@ -70,6 +74,10 @@ func (system *fakeSystem) SetMinimized(handle windowbackend.Handle, enabled bool
 	}
 	return system.stateErr
 }
+func (system *fakeSystem) RestoreSingleMinimizedWindow(pid int32) error {
+	system.restoredPID = pid
+	return system.restoreErr
+}
 func (system *fakeSystem) IsMinimized(handle windowbackend.Handle) (bool, error) {
 	return system.minimized[handle], system.stateErr
 }
@@ -77,6 +85,46 @@ func (system *fakeSystem) CloseWindow(windowbackend.Handle) error { return syste
 func (system *fakeSystem) Close() error {
 	system.closed = true
 	return nil
+}
+
+func TestBackendRestoresMinimizedWindowWhenFocusedAndMainAreUnavailable(t *testing.T) {
+	system := newFakeSystem()
+	backend := New(system)
+	system.minimized[41] = true
+	if err := backend.RestoreMinimizedByPID(1001); err != nil || system.minimized[41] || system.restoredPID != 0 {
+		t.Fatalf("restore the ordinary target: %v, minimized=%v, fallback PID=%d",
+			err, system.minimized[41], system.restoredPID)
+	}
+	system.findErr = errors.New("focused and main windows are unavailable")
+	if err := backend.RestoreMinimizedByPID(1001); err != nil || system.restoredPID != 1001 {
+		t.Fatalf("restore through singleton lookup: %v, PID=%d", err, system.restoredPID)
+	}
+	system.restoreErr = fmt.Errorf("%w: ambiguous minimized window", errWindowUnavailable)
+	if err := backend.RestoreMinimizedByPID(1001); !errors.Is(err, system.restoreErr) ||
+		!errors.Is(err, windowbackend.ErrWindowNotFound) {
+		t.Fatalf("restore did not report the missing target: %v", err)
+	}
+	system.findErr = ErrUnsupported
+	system.restoreErr = errors.New("Accessibility setter could not complete")
+	if err := backend.RestoreMinimizedByPID(1001); !errors.Is(err, system.restoreErr) ||
+		!errors.Is(err, windowbackend.ErrOperation) || errors.Is(err, windowbackend.ErrUnsupported) {
+		t.Fatalf("restore reported the initial lookup error instead of the setter error: %v", err)
+	}
+	system.restoreErr = ErrAccessibilityStaleTarget
+	if err := backend.RestoreMinimizedByPID(1001); !errors.Is(err, windowbackend.ErrWindowNotFound) ||
+		!errors.Is(err, ErrAccessibilityStaleTarget) || errors.Is(err, windowbackend.ErrUnsupported) {
+		t.Fatalf("restore misclassified a disappeared AX target: %v", err)
+	}
+	system.restoreErr = errPreferredWindowPresent
+	if err := backend.RestoreMinimizedByPID(1001); !errors.Is(err, windowbackend.ErrUnsupported) ||
+		!errors.Is(err, windowbackend.ErrWindowNotFound) || errors.Is(err, errPreferredWindowPresent) {
+		t.Fatalf("restore did not preserve the failed preferred-window lookup: %v", err)
+	}
+	system.restoredPID = 0
+	system.findErr = ErrPermission
+	if err := backend.RestoreMinimizedByPID(1001); !errors.Is(err, ErrPermission) || system.restoredPID != 0 {
+		t.Fatalf("permission error allowed fallback: %v, PID=%d", err, system.restoredPID)
+	}
 }
 
 func TestBackendIntrospectionAndSelection(t *testing.T) {

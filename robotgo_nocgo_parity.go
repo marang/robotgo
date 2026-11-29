@@ -348,6 +348,11 @@ func pureGoActiveWindowState(state windowbackend.State) (bool, error) {
 }
 
 func pureGoSetWindowState(target int, enabled, isHandle bool, state windowbackend.State) error {
+	if !enabled && !isHandle && state == windowbackend.StateMinimized {
+		if restorer, ok := platformPureGoWindowBackend().(interface{ RestoreMinimizedByPID(int) error }); ok {
+			return translatePureGoWindowError(restorer.RestoreMinimizedByPID(target))
+		}
+	}
 	backend, err := pureGoWindowBackend()
 	if err != nil {
 		return err

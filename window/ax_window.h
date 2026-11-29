@@ -17,10 +17,37 @@ static inline bool robotgo_ax_has_role(AXUIElementRef element, CFStringRef expec
     return matches;
 }
 
-/* Return an owned focused/main window, never an arbitrary AXWindows entry.
- * Keep set_handle_pid's application-element meaning unchanged for its other
- * callers. Check the unsigned input before narrowing it to Darwin's pid_t. */
-static inline AXUIElementRef robotgo_ax_copy_pid_window(uintptr pid) {
+static inline bool robotgo_ax_matches_pid_window(AXUIElementRef element, pid_t requested) {
+    pid_t owner = 0;
+    return robotgo_ax_has_role(element, kAXWindowRole) &&
+        AXUIElementGetPid(element, &owner) == kAXErrorSuccess && owner == requested;
+}
+
+static inline AXUIElementRef robotgo_ax_copy_single_minimized_window(AXUIElementRef application,
+                                                                     pid_t requested) {
+    CFArrayRef windows = NULL;
+    /* Two entries are enough to reject ambiguity, even for a large list. */
+    AXError status = AXUIElementCopyAttributeValues(application, kAXWindowsAttribute, 0, 2, &windows);
+    AXUIElementRef result = NULL;
+    if (status == kAXErrorSuccess && windows != NULL && CFGetTypeID(windows) == CFArrayGetTypeID() &&
+        CFArrayGetCount(windows) == 1) {
+        AXUIElementRef candidate = (AXUIElementRef)CFArrayGetValueAtIndex(windows, 0);
+        if (robotgo_ax_matches_pid_window(candidate, requested)) {
+            CFTypeRef minimized = NULL;
+            status = AXUIElementCopyAttributeValue(candidate, kAXMinimizedAttribute, &minimized);
+            if (status == kAXErrorSuccess && minimized != NULL &&
+                CFGetTypeID(minimized) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)minimized)) {
+                result = (AXUIElementRef)CFRetain(candidate); /* The array owns the borrowed value. */
+            }
+            if (minimized != NULL) { CFRelease(minimized); }
+        }
+    }
+    if (windows != NULL) { CFRelease(windows); }
+    return result;
+}
+
+/* Check the unsigned input before narrowing it to Darwin's pid_t. */
+static inline AXUIElementRef robotgo_ax_copy_pid_window_for_mutation(uintptr pid, bool restore) {
     if (pid == 0 || pid > INT32_MAX) { return NULL; }
     pid_t requested = (pid_t)pid;
     AXUIElementRef application = AXUIElementCreateApplication(requested);
@@ -30,22 +57,31 @@ static inline AXUIElementRef robotgo_ax_copy_pid_window(uintptr pid) {
     for (unsigned i = 0; i < sizeof(attributes) / sizeof(attributes[0]); i++) {
         CFTypeRef candidate = NULL;
         AXError status = AXUIElementCopyAttributeValue(application, attributes[i], &candidate);
-        pid_t owner = 0;
         if (status == kAXErrorSuccess &&
-            robotgo_ax_has_role((AXUIElementRef)candidate, kAXWindowRole) &&
-            AXUIElementGetPid((AXUIElementRef)candidate, &owner) == kAXErrorSuccess &&
-            owner == requested) {
+            robotgo_ax_matches_pid_window((AXUIElementRef)candidate, requested)) {
             result = (AXUIElementRef)candidate; /* Transfer the Copy ownership. */
             break;
         }
+        if (candidate != NULL || (status != kAXErrorSuccess && status != kAXErrorNoValue &&
+                                    status != kAXErrorAttributeUnsupported)) {
+            restore = false; /* Only absence permits the restore fallback. */
+        }
         if (candidate != NULL) { CFRelease(candidate); }
+    }
+    if (result == NULL && restore) {
+        result = robotgo_ax_copy_single_minimized_window(application, requested);
     }
     CFRelease(application);
     return result;
 }
 
-static inline bool robotgo_ax_minimize_pid(uintptr pid, bool state) {
-    AXUIElementRef window = robotgo_ax_copy_pid_window(pid);
+/* Closing must target the same focused/main window as before. */
+static inline AXUIElementRef robotgo_ax_copy_pid_window(uintptr pid) {
+    return robotgo_ax_copy_pid_window_for_mutation(pid, false);
+}
+
+static inline bool robotgo_ax_minimize_pid(uintptr pid, bool state, bool allow_pid_restore) {
+    AXUIElementRef window = robotgo_ax_copy_pid_window_for_mutation(pid, allow_pid_restore && !state);
     if (window == NULL) { return false; }
     AXError status = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute,
         state ? kCFBooleanTrue : kCFBooleanFalse);

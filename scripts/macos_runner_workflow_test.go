@@ -104,6 +104,28 @@ func TestMacOSPureGoWorkflowUsesIntelWithoutRenamingProtectedChecks(t *testing.T
 	}
 }
 
+func TestMacOSOwnedWindowEvidenceOnBothHostedArchitectures(t *testing.T) {
+	t.Parallel()
+	workflow := readWorkflow(t, "../.github/workflows/go.yml")
+	for _, job := range [][2]string{{"test", "nocgo"}, {"nocgo", "x11-backend-evidence"}} {
+		section := macOSWorkflowSection(t, workflow, "  "+job[0]+":\n", "  "+job[1]+":\n")
+		step := macOSWorkflowSection(t, section, "      - name: Verify macOS owned-window lifecycle\n", "      - ")
+		for _, required := range []string{
+			"if: ${{ !cancelled() && (success() || steps.macos_capture.outcome == 'failure') && runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/') }}",
+			"run: bash scripts/run-macos-window-evidence.sh",
+		} {
+			if !strings.Contains(step, required) {
+				t.Errorf("%s owned-window step omits %q", job[0], required)
+			}
+		}
+		capture := strings.Index(section, "Verify macOS synthetic capture pixels")
+		window := strings.Index(section, "Verify macOS owned-window lifecycle")
+		if capture < 0 || capture > window {
+			t.Errorf("%s must capture the synthetic pixels before running the window lifecycle", job[0])
+		}
+	}
+}
+
 func macOSWorkflowSection(t *testing.T, text, start, end string) string {
 	t.Helper()
 	first := strings.Index(text, start)

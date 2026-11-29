@@ -55,6 +55,70 @@ func applicationWindowLocked(api *nativeAPI, pid int32) (windowbackend.Handle, e
 	return 0, fmt.Errorf("%w: pid %d has no focused or main window: %w", errWindowUnavailable, pid, lastErr)
 }
 
+func restoreSingleMinimizedWindowLocked(api *nativeAPI, pid int32) error {
+	application := api.axUIElementCreateApplication(pid)
+	if application == 0 {
+		return errWindowUnavailable
+	}
+	defer api.cfRelease(application)
+	for _, attribute := range []uintptr{api.axFocusedWindowAttribute, api.axMainWindowAttribute} {
+		var value uintptr
+		status := api.axUIElementCopyAttributeValue(application, attribute, &value)
+		if value != 0 {
+			api.cfRelease(value)
+			return errPreferredWindowPresent
+		}
+		switch status {
+		case axErrorSuccess, axErrorNoValue, axErrorAttributeUnsupported:
+		default:
+			return axCallError("verify absence of focused or main window", status)
+		}
+	}
+
+	// Request at most two entries to distinguish a singleton from ambiguity.
+	var windows uintptr
+	status := api.axUIElementCopyAttributeValues(application, api.axWindowsAttribute, 0, 2, &windows)
+	if windows != 0 {
+		defer api.cfRelease(windows)
+	}
+	if err := axCallError("copy candidate AX windows for restore", status); err != nil {
+		return err
+	}
+	if err := requireCFType(api, windows, api.cfArrayGetTypeID(), "AXWindows"); err != nil {
+		return err
+	}
+	if api.cfArrayGetCount(windows) != 1 {
+		return fmt.Errorf("%w: restore requires one unambiguous window", errWindowUnavailable)
+	}
+	element := api.cfArrayGetValueAtIndex(windows, 0)
+	if err := requireCFType(api, element, api.axUIElementGetTypeID(), "AX window"); err != nil {
+		return err
+	}
+	var owner int32
+	if err := axCallError("verify restore target process", api.axUIElementGetPID(element, &owner)); err != nil {
+		return err
+	}
+	if owner != pid {
+		return fmt.Errorf("%w: restore target belongs to a different process", errWindowUnavailable)
+	}
+	role, err := semanticStringAttribute(api, element, api.axRoleAttribute)
+	if err != nil {
+		return err
+	}
+	if role != axWindowRoleName {
+		return fmt.Errorf("%w: restore target is not an AX window", errWindowUnavailable)
+	}
+	minimized, present, err := semanticOptionalBoolAttribute(api, element, api.axMinimizedAttribute)
+	if err != nil {
+		return err
+	}
+	if !present || !minimized {
+		return fmt.Errorf("%w: restore target is not minimized", errWindowUnavailable)
+	}
+	return axCallError("restore minimized AX window", api.axUIElementSetAttributeValue(element,
+		api.axMinimizedAttribute, api.cfBooleanFalse))
+}
+
 func windowElementLocked(api *nativeAPI, handle windowbackend.Handle) (uintptr, error) {
 	pid, err := windowPIDLocked(api, handle)
 	if err != nil {
