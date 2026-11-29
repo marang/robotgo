@@ -103,9 +103,9 @@ and reviewed. See
 [Public Go API Compatibility](docs/compatibility/public-api.md) for scope,
 exclusions, and the update command.
 
-macOS CI uses one ARM64 VM per workflow run. `test (macOS-latest)` pins the supported
-`macos-15` ARM64 image and runs its native build, tests and `darwin-cgo` API
-gate, followed by the complete Pure-Go suite
+macOS CI uses one ARM64 VM per workflow run. `test (macOS-latest)` uses `macos-26`
+on exact Entire mirror refs and `macos-15` on the other refs. It runs the native
+build, tests and `darwin-cgo` API gate, followed by the complete Pure-Go suite
 and input preflight on that same ARM64 host. The separate
 `nocgo (macOS-latest)` protected check runs the existing Pure-Go suite and
 preflight on `macos-26-intel`, adding Intel runtime coverage. The check name is

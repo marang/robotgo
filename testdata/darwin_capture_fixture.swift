@@ -229,7 +229,8 @@ FileHandle.standardInput.readabilityHandler = { handle in
                   try visibleRegion(window) == region else { throw VisibilityError.moved }
             reply("ready")
         } catch {
-            reply("unsafe:" + ((error as? VisibilityError)?.rawValue ?? "invalidBounds"))
+            let reason = (error as? VisibilityError) ?? .invalidBounds
+            reply("unsafe:" + (reason == .dockOverlay ? VisibilityError.screenCovered : reason).rawValue)
         }
     }
 }

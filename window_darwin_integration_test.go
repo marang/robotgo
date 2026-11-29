@@ -108,17 +108,14 @@ func activateDarwinWindowFixture(t *testing.T, ctx context.Context, binary strin
 	}
 	pid := fixture.cmd.Process.Pid
 	inspectDarwinFixtureWindow(t, ctx, pid)
+	activeBefore := fixture.state(t).Active
 	if err := ActivePid(pid); err != nil {
 		t.Fatalf("activate owned fixture: %v", err)
 	}
 	fixture.waitForState(t, "activation", func(state darwinWindowFixtureState) bool {
 		return state.Active && state.Visible && !state.Closed
 	})
-	if initial.Active {
-		t.Log("verified activation with the owned app already active")
-	} else {
-		t.Log("verified activation of the previously inactive owned app")
-	}
+	t.Logf("owned app active before ActivePid: %t; active afterward: true", activeBefore)
 	return fixture
 }
 
