@@ -257,17 +257,15 @@ implemented through Go image packages in the current module.
 
 ## Installation
 
-The owned identity targets the next `v1.0.4` release; publication and the
-credential-free consumer check must complete before it is available. See the
-[module distribution contract](docs/operations/module-distribution.md).
-After publication, add this fork to a Go module:
+Add this fork to a Go module with:
 
 ```bash
-go get go.izoone.com/robotgo@v1.0.4
+go get go.izoone.com/robotgo@v1.0.5
 ```
 
 Use the explicit stable version to keep builds reproducible even when module
-proxies lag or later releases become available.
+proxies lag or later releases become available. Available versions are listed
+on the [public download page](https://get.izoone.com/robotgo/).
 
 Import it with the same module path:
 
@@ -1811,6 +1809,7 @@ Real Wayland input results are tracked in the
 - [Testing guide](TEST.md)
 - [Runtime compatibility and exact support claims](docs/compatibility/runtime-v1.md)
 - [v1.0.0 install and migration notes](docs/releases/v1.0.0.md)
+- [v1.0.5 macOS screen capture fix](docs/releases/v1.0.5.md)
 - [v1.0.4 owned module identity](docs/releases/v1.0.4.md)
 - [v1.0.3 image compatibility and qualification](docs/releases/v1.0.3.md)
 - [v1.0.2 maintenance fixes and qualification](docs/releases/v1.0.2.md)
