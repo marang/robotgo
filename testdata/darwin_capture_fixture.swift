@@ -31,7 +31,7 @@ struct CaptureRegion: Codable, Equatable {
 }
 
 enum VisibilityError: String, Error {
-    case hidden, windowList, missingWindow, invalidBounds, outsideDisplay, occluded, moved
+    case hidden, windowList, missingWindow, invalidBounds, outsideDisplay, foregroundBounds, occluded, moved
 }
 
 func visibleRegion(_ window: NSWindow) throws -> CaptureRegion {
@@ -53,7 +53,9 @@ func visibleRegion(_ window: NSWindow) throws -> CaptureRegion {
         if (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue == 0 { continue }
         guard let raw = entry[kCGWindowBounds as String] as? [String: Any],
               let bounds = CGRect(dictionaryRepresentation: raw as CFDictionary),
-              !bounds.intersects(interior) else { throw VisibilityError.occluded }
+              bounds.minX.isFinite, bounds.minY.isFinite,
+              bounds.maxX.isFinite, bounds.maxY.isFinite else { throw VisibilityError.foregroundBounds }
+        if bounds.intersects(interior) { throw VisibilityError.occluded }
     }
     return CaptureRegion(x: Int(interior.minX), y: Int(interior.minY),
                          width: Int(interior.width), height: Int(interior.height), scale: window.backingScaleFactor)
@@ -66,9 +68,25 @@ func reply(_ message: String) {
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
 guard let mainScreen = NSScreen.screens.first else { exit(1) }
-let frame = CGRect(x: floor(mainScreen.frame.midX - 128), y: floor(mainScreen.frame.midY - 96),
-                   width: 256, height: 192)
-guard mainScreen.visibleFrame.contains(frame) else { exit(1) }
+let size = CGSize(width: 256, height: 192)
+let available = mainScreen.visibleFrame
+let left = ceil(available.minX)
+let right = floor(available.maxX - size.width)
+let bottom = ceil(available.minY)
+let top = floor(available.maxY - size.height)
+guard left <= right, bottom <= top else { exit(1) }
+let centerX = floor((left + right) / 2)
+let centerY = floor((bottom + top) / 2)
+let candidates = [
+    CGPoint(x: centerX, y: centerY),
+    CGPoint(x: left, y: centerY), CGPoint(x: right, y: centerY),
+    CGPoint(x: centerX, y: bottom), CGPoint(x: centerX, y: top),
+    CGPoint(x: left, y: bottom), CGPoint(x: right, y: bottom),
+    CGPoint(x: left, y: top), CGPoint(x: right, y: top),
+].reduce(into: [CGPoint]()) { points, point in
+    if !points.contains(point) { points.append(point) }
+}
+let frame = CGRect(origin: candidates[0], size: size)
 let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
 window.isOpaque = true
 window.hasShadow = false
@@ -79,7 +97,7 @@ window.contentView = CapturePatternView(frame: CGRect(origin: .zero, size: frame
 window.orderFrontRegardless()
 window.display()
 
-func announceWhenVisible(_ remaining: Int) {
+func announceWhenVisible(_ remaining: Int, candidate: Int) {
     do {
         let region = try visibleRegion(window)
         let data = try JSONEncoder().encode(region)
@@ -105,9 +123,15 @@ func announceWhenVisible(_ remaining: Int) {
         }
     } catch {
         if remaining > 0 {
+            var next = candidate
+            if (error as? VisibilityError) == .occluded {
+                // Move only the synthetic window and recheck all foreground windows at the new position.
+                next = (candidate + 1) % candidates.count
+                window.setFrameOrigin(candidates[next])
+            }
             window.orderFrontRegardless()
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) {
-                announceWhenVisible(remaining - 1)
+                announceWhenVisible(remaining - 1, candidate: next)
             }
         } else {
             reply("unsafe:" + ((error as? VisibilityError)?.rawValue ?? "invalidBounds"))
@@ -117,5 +141,7 @@ func announceWhenVisible(_ remaining: Int) {
     }
 }
 
-DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { announceWhenVisible(50) }
+DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) {
+    announceWhenVisible(50, candidate: 0)
+}
 application.run()
