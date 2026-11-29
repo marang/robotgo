@@ -102,11 +102,19 @@ func TestDarwinWindowRuntime(t *testing.T) {
 func activateDarwinWindowFixture(t *testing.T, ctx context.Context, binary string, args ...string) *darwinWindowFixture {
 	t.Helper()
 	fixture := startDarwinWindowFixture(t, ctx, binary, args...)
-	if state := fixture.state(t); state.Active || !state.Visible || state.Minimized || state.Closed {
-		t.Fatalf("want an inactive visible fixture window, got %+v", state)
+	if fixture.state(t).Active {
+		if _, err := io.WriteString(fixture.input, "background\n"); err != nil {
+			t.Fatalf("request that the child app deactivate itself: %v", err)
+		}
+		if !fixture.output.Scan() || fixture.output.Text() != "backgrounding" {
+			t.Fatal("child app did not acknowledge its deactivation request")
+		}
 	}
 	pid := fixture.cmd.Process.Pid
 	inspectDarwinFixtureWindow(t, ctx, pid)
+	fixture.waitForState(t, "an inactive visible window before activation", func(state darwinWindowFixtureState) bool {
+		return !state.Active && state.Visible && !state.Minimized && !state.Closed
+	})
 	if err := ActivePid(pid); err != nil {
 		t.Fatalf("activate owned fixture: %v", err)
 	}

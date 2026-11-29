@@ -90,6 +90,9 @@ FileHandle.standardInput.readabilityHandler = { handle in
             guard var reply = try? JSONEncoder().encode(state) else { exit(1) }
             reply.append(10)
             FileHandle.standardOutput.write(reply)
+        } else if request == Data("background\n".utf8) {
+            if application.isActive { application.deactivate() }
+            FileHandle.standardOutput.write(Data("backgrounding\n".utf8))
         } else {
             guard let command = String(data: request, encoding: .utf8) else { exit(1) }
             let parts = command.split(whereSeparator: \.isWhitespace)
