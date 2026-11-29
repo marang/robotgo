@@ -32,6 +32,12 @@ func TestPureGoDarwinInputErrorTranslation(t *testing.T) {
 // real framework symbols and checks Accessibility status without posting input
 // or opening a macOS consent dialog.
 func TestPureGoDarwinInputRuntime(t *testing.T) {
+	diagnostics := GetRuntimeDiagnostics(t.Context())
+	for _, permission := range diagnostics.Permissions {
+		t.Logf("macOS permission preflight arch=%s feature=%s permission=%q state=%s",
+			diagnostics.Runtime.GOARCH, permission.Feature, permission.Name, permission.State)
+	}
+
 	capabilities := GetRuntimeCapabilities()
 	if capabilities.Mouse.Backend != featureBackendPureGoQuartzInput {
 		t.Fatalf("mouse capability = %+v, want Quartz backend", capabilities.Mouse)
