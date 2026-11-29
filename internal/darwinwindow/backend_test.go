@@ -110,6 +110,16 @@ func TestBackendRestoresMinimizedWindowWhenFocusedAndMainAreUnavailable(t *testi
 		!errors.Is(err, windowbackend.ErrOperation) || errors.Is(err, windowbackend.ErrUnsupported) {
 		t.Fatalf("restore reported the initial lookup error instead of the setter error: %v", err)
 	}
+	system.restoreErr = ErrAccessibilityStaleTarget
+	if err := backend.RestoreMinimizedByPID(1001); !errors.Is(err, windowbackend.ErrWindowNotFound) ||
+		!errors.Is(err, ErrAccessibilityStaleTarget) || errors.Is(err, windowbackend.ErrUnsupported) {
+		t.Fatalf("restore misclassified a disappeared AX target: %v", err)
+	}
+	system.restoreErr = errPreferredWindowPresent
+	if err := backend.RestoreMinimizedByPID(1001); !errors.Is(err, windowbackend.ErrUnsupported) ||
+		!errors.Is(err, windowbackend.ErrWindowNotFound) || errors.Is(err, errPreferredWindowPresent) {
+		t.Fatalf("restore did not preserve the failed preferred-window lookup: %v", err)
+	}
 	system.restoredPID = 0
 	system.findErr = ErrPermission
 	if err := backend.RestoreMinimizedByPID(1001); !errors.Is(err, ErrPermission) || system.restoredPID != 0 {

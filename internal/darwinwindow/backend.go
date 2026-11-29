@@ -14,8 +14,10 @@ var (
 	// ErrPermission reports missing macOS Accessibility permission.
 	ErrPermission = errors.New("Pure-Go macOS window control requires Accessibility permission")
 	// ErrUnsupported reports a window operation without a trustworthy macOS equivalent.
-	ErrUnsupported       = errors.New("Pure-Go macOS window operation is unsupported")
-	errWindowUnavailable = errors.New("macOS window is unavailable")
+	ErrUnsupported = errors.New("Pure-Go macOS window operation is unsupported")
+
+	errWindowUnavailable      = errors.New("macOS window is unavailable")
+	errPreferredWindowPresent = errors.New("application exposes a focused or main window")
 )
 
 // System abstracts the macOS Accessibility and CoreGraphics calls used by
@@ -288,14 +290,17 @@ func (backend *Backend) RestoreMinimizedByPID(pid int) error {
 		errors.Is(lookupErr, windowbackend.ErrPermission) {
 		return lookupErr
 	}
-	if err := backend.system.RestoreSingleMinimizedWindow(int32(pid)); err != nil {
-		kind := windowbackend.ErrOperation
-		if errors.Is(err, errWindowUnavailable) {
-			kind = windowbackend.ErrWindowNotFound
-		}
-		return fmt.Errorf("%w: restore minimized window for pid %d: %w", kind, pid, classifySystemError(err))
+	err := backend.system.RestoreSingleMinimizedWindow(int32(pid))
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errPreferredWindowPresent):
+		return lookupErr
+	case errors.Is(err, errWindowUnavailable), errors.Is(err, ErrAccessibilityStaleTarget):
+		return fmt.Errorf("%w: restore minimized window for pid %d: %w", windowbackend.ErrWindowNotFound, pid, err)
+	default:
+		return fmt.Errorf("%w: restore minimized window for pid %d: %w", windowbackend.ErrOperation, pid, classifySystemError(err))
 	}
-	return nil
 }
 
 // State supports minimized-state queries and explicitly rejects maximized

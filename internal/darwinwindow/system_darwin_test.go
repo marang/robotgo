@@ -251,6 +251,9 @@ func TestRestoreSingleMinimizedWindowLocked(t *testing.T) {
 			if (err == nil) != test.wantRestore || restored != test.wantRestore {
 				t.Fatalf("restore error = %v, mutated = %t, want restore %t", err, restored, test.wantRestore)
 			}
+			if test.presentAttr != 0 && !errors.Is(err, errPreferredWindowPresent) {
+				t.Fatalf("preferred window should prevent fallback: %v", err)
+			}
 			if !slices.Contains(releases, application) || slices.Contains(releases, window) != (test.presentAttr != 0) {
 				t.Fatalf("wrong AX reference ownership: released %v", releases)
 			}

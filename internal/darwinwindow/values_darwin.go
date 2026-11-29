@@ -66,7 +66,7 @@ func restoreSingleMinimizedWindowLocked(api *nativeAPI, pid int32) error {
 		status := api.axUIElementCopyAttributeValue(application, attribute, &value)
 		if value != 0 {
 			api.cfRelease(value)
-			return fmt.Errorf("%w: application exposes a focused or main window", errWindowUnavailable)
+			return errPreferredWindowPresent
 		}
 		switch status {
 		case axErrorSuccess, axErrorNoValue, axErrorAttributeUnsupported:
