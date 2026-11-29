@@ -4,9 +4,9 @@ This repository has both default tests and special test suites behind build tags
 
 ## Owned module identity validation
 
-The current source identity is `go.izoone.com/robotgo`, targeting the prepared
-`v1.0.4` release. Check `go test ./internal/cmd/modulezip` and the unchanged
-14-variant API gate after the explicit owned-prefix migration. Run default and
+The module identity is `go.izoone.com/robotgo`. Check
+`go test ./internal/cmd/modulezip` and the 14-variant API compatibility gate
+when preparing a release. Run default and
 tagged suites only in the disposable display contexts prescribed below, with
 host display, Sway, D-Bus and private-data access excluded. Packaging is not
 public consumer or platform qualification; the exact artifact and consumer
