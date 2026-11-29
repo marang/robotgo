@@ -31,50 +31,25 @@ struct CaptureRegion: Codable, Equatable {
 }
 
 enum VisibilityError: String, Error {
-    case hidden, windowList, missingWindow, invalidBounds, outsideDisplay, foregroundBounds, occluded, screenCovered, moved
+    case hidden, windowList, missingWindow, invalidBounds, outsideDisplay, foregroundBounds, occluded, screenCovered, dockOverlay, moved
 }
 
-struct DisplayCover {
-    let owner: String
-    let layer: String
-    let opacity: String
-    let frame: String
-    let windowID: UInt32?
-    let region: CGRect
+// macOS 15 and 26 hosted Macs both register this full-display Dock surface.
+// A diagnostic capture of it was fully transparent. Still require the owned
+// window to be in front, using the normal visibility check with no exclusions.
+let hostedDockOverlayLayer = 2006
+let environment = ProcessInfo.processInfo.environment
+let hostedFixture = environment["GITHUB_ACTIONS"] == "true" &&
+    environment["RUNNER_ENVIRONMENT"] == "github-hosted" && environment["GITHUB_REPOSITORY"] == "marang/robotgo"
 
-    init(entry: [String: Any], bounds: CGRect, display: CGRect, region: CGRect) {
-        let pid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
-        let bundle = pid.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
-        let name = entry[kCGWindowOwnerName as String] as? String
-        if pid == ProcessInfo.processInfo.processIdentifier {
-            owner = "fixture"
-        } else {
-            // Report fixed system labels only. The raw name and PID stay in memory.
-            switch (bundle, name) {
-            case ("com.apple.loginwindow", _), (_, "loginwindow"): owner = "loginwindow"
-            case ("com.apple.ScreenSaver.Engine", _), ("com.apple.screensaver.agent", _),
-                 (_, "ScreenSaverEngine"): owner = "screensaver"
-            case ("com.apple.dock", _), (_, "Dock"): owner = "dock"
-            case ("com.apple.WindowManager", _), (_, "WindowManager"): owner = "window-manager"
-            case ("com.apple.controlcenter", _), (_, "Control Center"): owner = "control-center"
-            case (_, "Window Server"), (_, "WindowServer"): owner = "window-server"
-            default: owner = "unknown"
-            }
-        }
-        layer = (entry[kCGWindowLayer as String] as? NSNumber).map { String($0.intValue) } ?? "missing"
-        if let alpha = (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue,
-           alpha.isFinite, alpha >= 0, alpha <= 1 {
-            opacity = alpha == 1 ? "full-alpha" : "partial-alpha"
-        } else {
-            opacity = "unknown"
-        }
-        frame = bounds == display ? "display" : "larger"
-        windowID = (entry[kCGWindowNumber as String] as? NSNumber)?.uint32Value
-        self.region = region
-    }
+func isHostedDockOverlay(_ entry: [String: Any], bounds: CGRect, display: CGRect) -> Bool {
+    guard hostedFixture, bounds == display,
+          (entry[kCGWindowLayer as String] as? NSNumber)?.intValue == hostedDockOverlayLayer,
+          let pid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+          let owner = NSRunningApplication(processIdentifier: pid) else { return false }
+    return owner.bundleIdentifier == "com.apple.dock" &&
+        owner.bundleURL?.path == "/System/Library/CoreServices/Dock.app"
 }
-
-var lastDisplayCover: DisplayCover? = nil
 
 func visibleRegion(_ window: NSWindow) throws -> CaptureRegion {
     guard window.isVisible else { throw VisibilityError.hidden }
@@ -93,6 +68,7 @@ func visibleRegion(_ window: NSWindow) throws -> CaptureRegion {
     let display = CGDisplayBounds(CGMainDisplayID())
     guard display.contains(interior) else { throw VisibilityError.outsideDisplay }
     var occluded = false
+    var dockOverlay = false
     for entry in windows.prefix(index) {
         if (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue == 0 { continue }
         guard let raw = entry[kCGWindowBounds as String] as? [String: Any],
@@ -100,11 +76,15 @@ func visibleRegion(_ window: NSWindow) throws -> CaptureRegion {
               bounds.minX.isFinite, bounds.minY.isFinite,
               bounds.maxX.isFinite, bounds.maxY.isFinite else { throw VisibilityError.foregroundBounds }
         if bounds.contains(display) {
-            lastDisplayCover = DisplayCover(entry: entry, bounds: bounds, display: display, region: interior)
-            throw VisibilityError.screenCovered
+            guard isHostedDockOverlay(entry, bounds: bounds, display: display) else {
+                throw VisibilityError.screenCovered
+            }
+            dockOverlay = true
+        } else {
+            occluded = occluded || bounds.intersects(interior)
         }
-        occluded = occluded || bounds.intersects(interior)
     }
+    if dockOverlay { throw occluded ? VisibilityError.screenCovered : VisibilityError.dockOverlay }
     if occluded { throw VisibilityError.occluded }
     return CaptureRegion(x: Int(interior.minX), y: Int(interior.minY),
                          width: Int(interior.width), height: Int(interior.height), scale: window.backingScaleFactor)
@@ -151,6 +131,7 @@ let ordinaryDeadline = startup + .seconds(6)
 // Leave time for the two capture checks within the Go fixture's 35-second deadline.
 let coveredDeadline = startup + .seconds(22)
 var screenCovered = false
+var placedAboveDock = false
 var stopping = false
 var readyRegion: CaptureRegion? = nil
 
@@ -164,49 +145,34 @@ func stop() {
 func reportStartup(_ result: String, at now: DispatchTime) {
     let elapsed = (now.uptimeNanoseconds - startup.uptimeNanoseconds) / 1_000_000
     let display = CGMainDisplayID()
-    var diagnostic = "capture fixture: outcome=\(result) elapsedMs=\(elapsed) " +
+    let diagnostic = "capture fixture: outcome=\(result) elapsedMs=\(elapsed) " +
         "screenCoveredSeen=\(screenCovered) displayActive=\(CGDisplayIsActive(display) != 0) " +
-        "displayAsleep=\(CGDisplayIsAsleep(display) != 0)"
-    if let cover = lastDisplayCover {
-        diagnostic += " coverOwner=\(cover.owner) coverLayer=\(cover.layer) " +
-            "coverOpacity=\(cover.opacity) coverFrame=\(cover.frame)"
-    }
-    FileHandle.standardError.write(Data((diagnostic + "\n").utf8))
-}
-
-func collectCoverScreenshot() {
-    let environment = ProcessInfo.processInfo.environment
-    guard environment["ROBOTGO_COVER_DIAGNOSTIC"] == "1", let cover = lastDisplayCover,
-          let windowID = cover.windowID, windowID != kCGNullWindowID else { return }
-    let child = Process()
-    child.executableURL = URL(fileURLWithPath: "/bin/bash")
-    let region = cover.region
-    let crop = "\(Int(region.minX)),\(Int(region.minY)),\(Int(region.width)),\(Int(region.height))"
-    child.arguments = ["scripts/robotgo-cover-diagnostic.sh", String(windowID), crop]
-    child.standardOutput = FileHandle.standardError
-    child.standardError = FileHandle.nullDevice
-    do {
-        try child.run()
-        child.waitUntilExit()
-    } catch {
-        FileHandle.standardError.write(Data("could not start cover diagnostic\n".utf8))
-    }
+        "displayAsleep=\(CGDisplayIsAsleep(display) != 0) placedAboveDock=\(placedAboveDock)\n"
+    FileHandle.standardError.write(Data(diagnostic.utf8))
 }
 
 func announceWhenVisible(candidate: Int, previous: CaptureRegion?) {
     guard !stopping else { return }
     let sample = Result { try visibleRegion(window) }
     let now = DispatchTime.now()
-    let reason: VisibilityError
+    var reason: VisibilityError
     let clearRegion: CaptureRegion?
     switch sample {
     case .failure(let error):
         reason = (error as? VisibilityError) ?? .invalidBounds
-        clearRegion = nil
-        if reason == .screenCovered && !screenCovered &&
-            ProcessInfo.processInfo.environment["ROBOTGO_COVER_EARLY"] == "1" {
-            collectCoverScreenshot()
+        if reason == .dockOverlay {
+            let level = hostedDockOverlayLayer + 1
+            let display = CGMainDisplayID()
+            if !placedAboveDock && now < coveredDeadline &&
+                level < Int(CGShieldingWindowLevel()) &&
+                CGDisplayIsActive(display) != 0 && CGDisplayIsAsleep(display) == 0 {
+                window.level = NSWindow.Level(rawValue: level)
+                window.orderFrontRegardless()
+                placedAboveDock = true
+            }
+            reason = .screenCovered
         }
+        clearRegion = nil
         screenCovered = screenCovered || reason == .screenCovered
     case .success(let region):
         reason = .moved
@@ -216,7 +182,6 @@ func announceWhenVisible(candidate: Int, previous: CaptureRegion?) {
     let deadline = screenCovered ? coveredDeadline : ordinaryDeadline
     guard now < deadline else {
         reportStartup(reason.rawValue, at: now)
-        if reason == .screenCovered { collectCoverScreenshot() }
         reply("unsafe:" + reason.rawValue)
         stop()
         return

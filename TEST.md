@@ -587,8 +587,10 @@ AppKit window. After checking that the owned window covers the requested
 region, it invokes `CaptureImgNative` and checks the four interior colors
 and the logical or backing-pixel dimensions. The fixture allows a bounded
 settling interval when the display is covered and requires matching clear
-regions before capture. Coverage that persists beyond the interval fails
-the test. It stores no images.
+regions before capture. On the isolated GitHub runner it can move its test
+window just above the known full-display Dock surface. It checks the complete
+foreground window list again before and after capture. Coverage that persists
+beyond the interval fails the test. It stores no images.
 
 On an isolated macOS GUI runner with permission already granted, run:
 

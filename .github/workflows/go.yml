@@ -197,17 +197,7 @@ jobs:
         id: macos_capture
         if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
         timeout-minutes: 6
-        env:
-          ROBOTGO_COVER_DIAGNOSTIC: '1'
         run: bash scripts/run-macos-capture-evidence.sh
-      - name: Publish encrypted runner cover diagnostic
-        if: ${{ !cancelled() && steps.macos_capture.outcome == 'failure' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: robotgo-cover-${{ runner.arch }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/robotgo-cover/*.cms
-          if-no-files-found: ignore
-          retention-days: 1
       - name: Verify macOS owned-window lifecycle
         if: ${{ !cancelled() && (success() || steps.macos_capture.outcome == 'failure') && runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/') }}
         timeout-minutes: 6
@@ -292,17 +282,7 @@ jobs:
         id: macos_capture
         if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
         timeout-minutes: 6
-        env:
-          ROBOTGO_COVER_DIAGNOSTIC: '1'
         run: bash scripts/run-macos-capture-evidence.sh
-      - name: Publish encrypted runner cover diagnostic
-        if: ${{ !cancelled() && steps.macos_capture.outcome == 'failure' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: robotgo-cover-${{ runner.arch }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/robotgo-cover/*.cms
-          if-no-files-found: ignore
-          retention-days: 1
       - name: Verify macOS owned-window lifecycle
         if: ${{ !cancelled() && (success() || steps.macos_capture.outcome == 'failure') && runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/') }}
         timeout-minutes: 6
