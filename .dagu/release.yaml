@@ -1,0 +1,109 @@
+type: graph
+worker_selector: local
+timeout_sec: 14400
+max_active_steps: 1
+hist_retention_days: 14
+artifacts:
+  enabled: true
+params:
+  type: object
+  properties:
+    WEBHOOK_PAYLOAD:
+      type: string
+      default: ''
+    tag:
+      type: string
+      pattern: ^$|^v1\.0\.(0|[1-9][0-9]*)$
+      default: ''
+    commit:
+      type: string
+      pattern: ^$|^[0-9a-f]{40}$
+      default: ''
+  required:
+  - commit
+  - tag
+env:
+- RELEASE_ROOT_NAME: ${context.run.root_name}
+- RELEASE_ROOT_ID: ${context.run.root_id}
+- RELEASE_PARENT_NAME: ${context.dag.name}
+- RELEASE_PARENT_ID: ${context.run.id}
+steps:
+- id: normalize
+  action: js.run
+  timeout_sec: 10
+  with:
+    input:
+      commit: ${params.commit}
+      tag: ${params.tag}
+      payload: ${params.WEBHOOK_PAYLOAD}
+    script: |
+      if (typeof input.payload !== 'string') throw new Error('Invalid webhook payload type');
+      const hasEvent = input.payload.length > 0;
+      const event = hasEvent ? JSON.parse(input.payload) : null;
+      let {commit, tag} = input;
+      if (hasEvent) {
+        if (!event || typeof event !== 'object' || Array.isArray(event) ||
+            event.repository !== 'et/marang/robotgo' ||
+            event.ref !== 'refs/tags/' + event.tag) {
+          throw new Error('Invalid robotgo release event');
+        }
+        if (commit && commit !== event.commit || tag && tag !== event.tag) {
+          throw new Error('Conflicting manual and webhook release');
+        }
+        ({commit, tag} = event);
+      }
+      if (typeof commit !== 'string' || !/^[0-9a-f]{40}$/.test(commit) ||
+          typeof tag !== 'string' || !/^v1\.0\.(0|[1-9][0-9]*)$/.test(tag)) {
+        throw new Error('Release requires an exact commit and version tag');
+      }
+      return {commit, tag};
+  output:
+    source:
+      from: stdout
+      decode: json
+- id: verify_release_approval
+  depends:
+  - normalize
+  run: /usr/local/libexec/izoone-ci/robotgo-release/release_controller.py verify ${normalize.output.source.tag}
+    ${normalize.output.source.commit}
+  timeout_sec: 60
+- id: build
+  depends:
+  - verify_release_approval
+  action: dag.run
+  with:
+    dag: robotgo-ovh-module-artifacts
+    params:
+      commit: ${normalize.output.source.commit}
+      tag: ${normalize.output.source.tag}
+- id: publish
+  depends:
+  - build
+  run: /usr/local/libexec/izoone-ci/robotgo-release/release_controller.py publish ${normalize.output.source.tag}
+    ${normalize.output.source.commit}
+  stdin: ${build.stdout}
+  timeout_sec: 300
+  output:
+    result:
+      from: stdout
+      decode: json
+- id: verify_publication
+  depends:
+  - publish
+  run: /usr/local/libexec/izoone-ci/robotgo-release/release_controller.py readback ${normalize.output.source.tag}
+    ${normalize.output.source.commit}
+  stdin: ${publish.stdout}
+  timeout_sec: 180
+  output:
+    receipt:
+      from: stdout
+      decode: json
+- id: capture_source_evidence
+  depends:
+  - verify_publication
+  action: file.write
+  with:
+    path: ${context.paths.artifacts_dir}/source-evidence.json
+    create_dirs: true
+    mode: "0600"
+    content: '{"schemaVersion":1,"dagName":"robotgo-ovh-release-build","dagRunId":"${context.run.id}","attemptId":"${context.attempt.id}","startedAt":"${context.attempt.started_at}","sha":"${normalize.output.source.commit}","ref":"refs/tags/${normalize.output.source.tag}","sourceSHA":"${normalize.output.source.commit}"}'
