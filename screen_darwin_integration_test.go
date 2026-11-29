@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -56,25 +57,49 @@ func TestDarwinCaptureSyntheticWindow(t *testing.T) {
 	}()
 	reader := bufio.NewScanner(output)
 	var region darwinCaptureRegion
-	if !reader.Scan() || json.Unmarshal(reader.Bytes(), &region) != nil ||
+	if json.Unmarshal([]byte(readDarwinFixtureReply(t, reader, ctx)), &region) != nil ||
 		region.Width != 224 || region.Height != 160 ||
 		region.Scale < 1 || region.Scale > 4 || math.IsNaN(region.Scale) {
-		t.Fatalf("synthetic capture region is unavailable or invalid: pipe=%v context=%v", reader.Err(), ctx.Err())
+		t.Fatal("synthetic capture region is invalid")
 	}
 
-	if _, err := io.WriteString(input, "check\n"); err != nil {
-		t.Fatalf("check synthetic window visibility: %v", err)
-	}
-	if !reader.Scan() || reader.Text() != "ready" {
-		t.Fatalf("the synthetic window does not exclusively cover the capture region: pipe=%v context=%v", reader.Err(), ctx.Err())
-	}
+	checkDarwinFixtureVisibility(t, input, reader, ctx)
+	t.Log("synthetic window exclusively covers the requested region")
 	img, err := CaptureImgNative(region.X, region.Y, region.Width, region.Height)
 	defer wipeCaptureImage(img)
 	if err != nil || img == nil {
 		t.Fatalf("CaptureImgNative of the synthetic window: image=%t error=%v", img != nil, err)
 	}
+	checkDarwinFixtureVisibility(t, input, reader, ctx)
 	checkDarwinCapturePattern(t, img, region)
 	t.Logf("verified four synthetic screen quadrants on darwin/%s", runtime.GOARCH)
+}
+
+func readDarwinFixtureReply(t *testing.T, reader *bufio.Scanner, ctx context.Context) string {
+	t.Helper()
+	if !reader.Scan() {
+		t.Fatalf("synthetic window did not respond: pipe=%v context=%v", reader.Err(), ctx.Err())
+	}
+	reply := reader.Text()
+	if reason, unsafe := strings.CutPrefix(reply, "unsafe:"); unsafe {
+		switch reason {
+		case "hidden", "windowList", "missingWindow", "invalidBounds", "outsideDisplay", "occluded", "moved":
+			t.Fatalf("synthetic window is unsafe to capture: %s", reason)
+		default:
+			t.Fatal("synthetic window is unsafe to capture")
+		}
+	}
+	return reply
+}
+
+func checkDarwinFixtureVisibility(t *testing.T, input io.Writer, reader *bufio.Scanner, ctx context.Context) {
+	t.Helper()
+	if _, err := io.WriteString(input, "check\n"); err != nil {
+		t.Fatalf("check synthetic window visibility: %v", err)
+	}
+	if readDarwinFixtureReply(t, reader, ctx) != "ready" {
+		t.Fatal("synthetic window did not confirm its capture region")
+	}
 }
 
 func checkDarwinCapturePattern(t *testing.T, img image.Image, region darwinCaptureRegion) {

@@ -30,24 +30,30 @@ struct CaptureRegion: Codable, Equatable {
     let scale: Double
 }
 
-func visibleRegion(_ window: NSWindow) -> CaptureRegion? {
-    guard window.isVisible,
-          let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                   kCGNullWindowID) as? [[String: Any]],
-          let index = windows.firstIndex(where: {
+enum VisibilityError: String, Error {
+    case hidden, windowList, missingWindow, invalidBounds, outsideDisplay, occluded, moved
+}
+
+func visibleRegion(_ window: NSWindow) throws -> CaptureRegion {
+    guard window.isVisible else { throw VisibilityError.hidden }
+    guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                   kCGNullWindowID) as? [[String: Any]] else {
+        throw VisibilityError.windowList
+    }
+    guard let index = windows.firstIndex(where: {
               ($0[kCGWindowNumber as String] as? NSNumber)?.intValue == window.windowNumber &&
               ($0[kCGWindowOwnerPID as String] as? NSNumber)?.intValue == Int(ProcessInfo.processInfo.processIdentifier)
-          }),
-          let raw = windows[index][kCGWindowBounds as String] as? [String: Any],
-          let frame = CGRect(dictionaryRepresentation: raw as CFDictionary) else { return nil }
+          }) else { throw VisibilityError.missingWindow }
+    guard let raw = windows[index][kCGWindowBounds as String] as? [String: Any],
+          let frame = CGRect(dictionaryRepresentation: raw as CFDictionary) else { throw VisibilityError.invalidBounds }
     let interior = frame.insetBy(dx: 16, dy: 16).integral
-    guard interior.width == 224, interior.height == 160,
-          CGDisplayBounds(CGMainDisplayID()).contains(interior) else { return nil }
+    guard interior.width == 224, interior.height == 160 else { throw VisibilityError.invalidBounds }
+    guard CGDisplayBounds(CGMainDisplayID()).contains(interior) else { throw VisibilityError.outsideDisplay }
     for entry in windows.prefix(index) {
         if (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue == 0 { continue }
         guard let raw = entry[kCGWindowBounds as String] as? [String: Any],
               let bounds = CGRect(dictionaryRepresentation: raw as CFDictionary),
-              !bounds.intersects(interior) else { return nil }
+              !bounds.intersects(interior) else { throw VisibilityError.occluded }
     }
     return CaptureRegion(x: Int(interior.minX), y: Int(interior.minY),
                          width: Int(interior.width), height: Int(interior.height), scale: window.backingScaleFactor)
@@ -67,13 +73,16 @@ let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buff
 window.isOpaque = true
 window.hasShadow = false
 window.ignoresMouseEvents = true
-window.level = .floating
+window.level = .screenSaver
+window.collectionBehavior = [.canJoinAllSpaces, .stationary]
 window.contentView = CapturePatternView(frame: CGRect(origin: .zero, size: frame.size))
 window.orderFrontRegardless()
 window.display()
 
 func announceWhenVisible(_ remaining: Int) {
-    if let region = visibleRegion(window), let data = try? JSONEncoder().encode(region) {
+    do {
+        let region = try visibleRegion(window)
+        let data = try JSONEncoder().encode(region)
         reply(String(decoding: data, as: UTF8.self))
         FileHandle.standardInput.readabilityHandler = { handle in
             let request = handle.availableData
@@ -83,18 +92,28 @@ func announceWhenVisible(_ remaining: Int) {
                     window.orderOut(nil)
                     application.terminate(nil)
                 } else {
-                    reply(request == Data("check\n".utf8) && visibleRegion(window) == region ? "ready" : "unsafe")
+                    do {
+                        guard request == Data("check\n".utf8), try visibleRegion(window) == region else {
+                            throw VisibilityError.moved
+                        }
+                        reply("ready")
+                    } catch {
+                        reply("unsafe:" + ((error as? VisibilityError)?.rawValue ?? "invalidBounds"))
+                    }
                 }
             }
         }
-    } else if remaining > 0 {
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) {
-            announceWhenVisible(remaining - 1)
+    } catch {
+        if remaining > 0 {
+            window.orderFrontRegardless()
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) {
+                announceWhenVisible(remaining - 1)
+            }
+        } else {
+            reply("unsafe:" + ((error as? VisibilityError)?.rawValue ?? "invalidBounds"))
+            window.orderOut(nil)
+            application.terminate(nil)
         }
-    } else {
-        reply("unsafe")
-        window.orderOut(nil)
-        application.terminate(nil)
     }
 }
 
