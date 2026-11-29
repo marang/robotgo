@@ -31,7 +31,7 @@ struct CaptureRegion: Codable, Equatable {
 }
 
 enum VisibilityError: String, Error {
-    case hidden, windowList, missingWindow, invalidBounds, outsideDisplay, foregroundBounds, occluded, moved
+    case hidden, windowList, missingWindow, invalidBounds, outsideDisplay, foregroundBounds, occluded, screenCovered, moved
 }
 
 func visibleRegion(_ window: NSWindow) throws -> CaptureRegion {
@@ -48,14 +48,17 @@ func visibleRegion(_ window: NSWindow) throws -> CaptureRegion {
           let frame = CGRect(dictionaryRepresentation: raw as CFDictionary) else { throw VisibilityError.invalidBounds }
     let interior = frame.insetBy(dx: 16, dy: 16).integral
     guard interior.width == 224, interior.height == 160 else { throw VisibilityError.invalidBounds }
-    guard CGDisplayBounds(CGMainDisplayID()).contains(interior) else { throw VisibilityError.outsideDisplay }
+    let display = CGDisplayBounds(CGMainDisplayID())
+    guard display.contains(interior) else { throw VisibilityError.outsideDisplay }
     for entry in windows.prefix(index) {
         if (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue == 0 { continue }
         guard let raw = entry[kCGWindowBounds as String] as? [String: Any],
               let bounds = CGRect(dictionaryRepresentation: raw as CFDictionary),
               bounds.minX.isFinite, bounds.minY.isFinite,
               bounds.maxX.isFinite, bounds.maxY.isFinite else { throw VisibilityError.foregroundBounds }
-        if bounds.intersects(interior) { throw VisibilityError.occluded }
+        if bounds.intersects(interior) {
+            throw bounds.contains(display) ? VisibilityError.screenCovered : VisibilityError.occluded
+        }
     }
     return CaptureRegion(x: Int(interior.minX), y: Int(interior.minY),
                          width: Int(interior.width), height: Int(interior.height), scale: window.backingScaleFactor)
@@ -123,11 +126,13 @@ func announceWhenVisible(_ remaining: Int, candidate: Int) {
         }
     } catch {
         if remaining > 0 {
-            var next = candidate
+            let next: Int
             if (error as? VisibilityError) == .occluded {
                 // Move only the synthetic window and recheck all foreground windows at the new position.
                 next = (candidate + 1) % candidates.count
                 window.setFrameOrigin(candidates[next])
+            } else {
+                next = candidate
             }
             window.orderFrontRegardless()
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) {

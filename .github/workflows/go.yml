@@ -193,6 +193,10 @@ jobs:
         run: |
           go mod download
 
+      - name: Verify macOS synthetic capture pixels
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
+        timeout-minutes: 6
+        run: bash scripts/run-macos-capture-evidence.sh
       - name: Build
         run: go build -v .
       - name: Test
@@ -241,10 +245,6 @@ jobs:
           go test -tags darwinintegration
           -run '^TestPureGoDarwin(Pointer|Keyboard)Integration$'
           -count=1 -timeout=30s -v .
-      - name: Verify macOS synthetic capture pixels
-        if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
-        timeout-minutes: 6
-        run: bash scripts/run-macos-capture-evidence.sh
       - name: Check native Windows public Go API
         if: runner.os == 'Windows'
         run: go run ./internal/cmd/apicompat -variant windows-cgo
@@ -273,6 +273,10 @@ jobs:
         run: |
           test "$(uname -m)" = x86_64
           test "$(go env GOARCH)" = amd64
+      - name: Verify macOS synthetic capture pixels
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
+        timeout-minutes: 6
+        run: bash scripts/run-macos-capture-evidence.sh
       - name: Test Pure-Go build
         env:
           CGO_ENABLED: "0"
@@ -305,11 +309,6 @@ jobs:
           go test -tags darwinintegration
           -run '^TestPureGoDarwin(Pointer|Keyboard)Integration$'
           -count=1 -timeout=30s -v .
-      - name: Verify macOS synthetic capture pixels
-        if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
-        timeout-minutes: 6
-        run: bash scripts/run-macos-capture-evidence.sh
-
       - name: Test Pure-Go Windows window and paste desktop
         if: runner.os == 'Windows'
         env:

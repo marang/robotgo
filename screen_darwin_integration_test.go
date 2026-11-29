@@ -92,7 +92,7 @@ func readDarwinFixtureReply(t *testing.T, reader *bufio.Scanner, ctx context.Con
 	reply := reader.Text()
 	if reason, unsafe := strings.CutPrefix(reply, "unsafe:"); unsafe {
 		switch reason {
-		case "hidden", "windowList", "missingWindow", "invalidBounds", "outsideDisplay", "foregroundBounds", "occluded", "moved":
+		case "hidden", "windowList", "missingWindow", "invalidBounds", "outsideDisplay", "foregroundBounds", "occluded", "screenCovered", "moved":
 			t.Fatalf("synthetic window is unsafe to capture: %s", reason)
 		default:
 			t.Fatal("synthetic window is unsafe to capture")
