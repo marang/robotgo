@@ -50,16 +50,17 @@ func visibleRegion(_ window: NSWindow) throws -> CaptureRegion {
     guard interior.width == 224, interior.height == 160 else { throw VisibilityError.invalidBounds }
     let display = CGDisplayBounds(CGMainDisplayID())
     guard display.contains(interior) else { throw VisibilityError.outsideDisplay }
+    var occluded = false
     for entry in windows.prefix(index) {
         if (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue == 0 { continue }
         guard let raw = entry[kCGWindowBounds as String] as? [String: Any],
               let bounds = CGRect(dictionaryRepresentation: raw as CFDictionary),
               bounds.minX.isFinite, bounds.minY.isFinite,
               bounds.maxX.isFinite, bounds.maxY.isFinite else { throw VisibilityError.foregroundBounds }
-        if bounds.intersects(interior) {
-            throw bounds.contains(display) ? VisibilityError.screenCovered : VisibilityError.occluded
-        }
+        if bounds.contains(display) { throw VisibilityError.screenCovered }
+        occluded = occluded || bounds.intersects(interior)
     }
+    if occluded { throw VisibilityError.occluded }
     return CaptureRegion(x: Int(interior.minX), y: Int(interior.minY),
                          width: Int(interior.width), height: Int(interior.height), scale: window.backingScaleFactor)
 }
@@ -100,53 +101,102 @@ window.contentView = CapturePatternView(frame: CGRect(origin: .zero, size: frame
 window.orderFrontRegardless()
 window.display()
 
-func announceWhenVisible(_ remaining: Int, candidate: Int) {
-    do {
-        let region = try visibleRegion(window)
-        let data = try JSONEncoder().encode(region)
-        reply(String(decoding: data, as: UTF8.self))
-        FileHandle.standardInput.readabilityHandler = { handle in
-            let request = handle.availableData
-            if request.isEmpty { handle.readabilityHandler = nil }
-            DispatchQueue.main.async {
-                if request.isEmpty {
-                    window.orderOut(nil)
-                    application.terminate(nil)
-                } else {
-                    do {
-                        guard request == Data("check\n".utf8), try visibleRegion(window) == region else {
-                            throw VisibilityError.moved
-                        }
-                        reply("ready")
-                    } catch {
-                        reply("unsafe:" + ((error as? VisibilityError)?.rawValue ?? "invalidBounds"))
-                    }
-                }
-            }
+let startup = DispatchTime.now()
+let ordinaryDeadline = startup + .seconds(6)
+// Leave time for the two capture checks within the Go fixture's 35-second deadline.
+let coveredDeadline = startup + .seconds(22)
+var screenCovered = false
+var stopping = false
+var readyRegion: CaptureRegion? = nil
+
+func stop() {
+    stopping = true
+    FileHandle.standardInput.readabilityHandler = nil
+    window.orderOut(nil)
+    application.terminate(nil)
+}
+
+func reportStartup(_ result: String, at now: DispatchTime) {
+    let elapsed = (now.uptimeNanoseconds - startup.uptimeNanoseconds) / 1_000_000
+    let display = CGMainDisplayID()
+    let diagnostic = "capture fixture: outcome=\(result) elapsedMs=\(elapsed) " +
+        "screenCoveredSeen=\(screenCovered) displayActive=\(CGDisplayIsActive(display) != 0) " +
+        "displayAsleep=\(CGDisplayIsAsleep(display) != 0)\n"
+    FileHandle.standardError.write(Data(diagnostic.utf8))
+}
+
+func announceWhenVisible(candidate: Int, previous: CaptureRegion?) {
+    guard !stopping else { return }
+    let sample = Result { try visibleRegion(window) }
+    let now = DispatchTime.now()
+    let reason: VisibilityError
+    let clearRegion: CaptureRegion?
+    switch sample {
+    case .failure(let error):
+        reason = (error as? VisibilityError) ?? .invalidBounds
+        clearRegion = nil
+        screenCovered = screenCovered || reason == .screenCovered
+    case .success(let region):
+        reason = .moved
+        clearRegion = region
+    }
+
+    let deadline = screenCovered ? coveredDeadline : ordinaryDeadline
+    guard now < deadline else {
+        reportStartup(reason.rawValue, at: now)
+        reply("unsafe:" + reason.rawValue)
+        stop()
+        return
+    }
+
+    if let region = clearRegion, previous == region {
+        guard let data = try? JSONEncoder().encode(region) else {
+            reply("unsafe:invalidBounds")
+            stop()
+            return
         }
-    } catch {
-        if remaining > 0 {
-            let next: Int
-            if (error as? VisibilityError) == .occluded {
-                // Move only the synthetic window and recheck all foreground windows at the new position.
-                next = (candidate + 1) % candidates.count
-                window.setFrameOrigin(candidates[next])
-            } else {
-                next = candidate
-            }
-            window.orderFrontRegardless()
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) {
-                announceWhenVisible(remaining - 1, candidate: next)
-            }
-        } else {
+        readyRegion = region
+        if screenCovered { reportStartup("visible", at: now) }
+        reply(String(decoding: data, as: UTF8.self))
+        return
+    }
+
+    let next: Int
+    if reason == .occluded {
+        // Reposition the synthetic window for partial obstructions only.
+        next = (candidate + 1) % candidates.count
+        window.setFrameOrigin(candidates[next])
+        window.orderFrontRegardless()
+    } else {
+        next = candidate
+        if reason == .hidden || reason == .missingWindow { window.orderFrontRegardless() }
+    }
+    let interval: DispatchTimeInterval = reason == .screenCovered ? .milliseconds(250) : .milliseconds(100)
+    DispatchQueue.main.asyncAfter(deadline: min(now + interval, deadline)) {
+        announceWhenVisible(candidate: next, previous: clearRegion)
+    }
+}
+
+FileHandle.standardInput.readabilityHandler = { handle in
+    let request = handle.availableData
+    if request.isEmpty { handle.readabilityHandler = nil }
+    DispatchQueue.main.async {
+        guard !stopping else { return }
+        if request.isEmpty {
+            stop()
+            return
+        }
+        do {
+            guard request == Data("check\n".utf8), let region = readyRegion,
+                  try visibleRegion(window) == region else { throw VisibilityError.moved }
+            reply("ready")
+        } catch {
             reply("unsafe:" + ((error as? VisibilityError)?.rawValue ?? "invalidBounds"))
-            window.orderOut(nil)
-            application.terminate(nil)
         }
     }
 }
 
 DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) {
-    announceWhenVisible(50, candidate: 0)
+    announceWhenVisible(candidate: 0, previous: nil)
 }
 application.run()

@@ -22,6 +22,8 @@ func TestPureGoDarwinPointerIntegration(t *testing.T) {
 	t.Cleanup(func() {
 		if err := MoveE(originalX, originalY); err != nil {
 			t.Errorf("restore pointer: %v", err)
+		} else if !waitForDarwinPointerPosition(originalX, originalY) {
+			t.Error("pointer did not return to its initial position")
 		}
 		if err := CloseMainDisplayE(); err != nil {
 			t.Errorf("CloseMainDisplayE: %v", err)
@@ -34,18 +36,14 @@ func TestPureGoDarwinPointerIntegration(t *testing.T) {
 	}
 	targetX := bounds.X + bounds.W/2
 	targetY := bounds.Y + bounds.H/2
+	if targetX == originalX && targetY == originalY && bounds.W > 2 {
+		targetX++
+	}
 	if err := MoveE(targetX, targetY); err != nil {
 		t.Fatalf("MoveE(%d,%d): %v", targetX, targetY, err)
 	}
-	actualX, actualY, err := LocationE()
-	if err != nil {
-		t.Fatalf("moved LocationE: %v", err)
-	}
-	if actualX != targetX || actualY != targetY {
-		t.Fatalf(
-			"pointer location = (%d,%d), want (%d,%d)",
-			actualX, actualY, targetX, targetY,
-		)
+	if !waitForDarwinPointerPosition(targetX, targetY) {
+		t.Fatal("pointer did not reach the requested point")
 	}
 }
 

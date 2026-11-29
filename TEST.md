@@ -585,7 +585,10 @@ with both CGO enabled and disabled. It requires Screen Recording access in
 the Go test process and Swift from Xcode to display a deliberately colored
 AppKit window. After checking that the owned window covers the requested
 region, it invokes `CaptureImgNative` and checks the four interior colors
-and the logical or backing-pixel dimensions. It stores no images.
+and the logical or backing-pixel dimensions. The fixture allows a bounded
+settling interval when the display is covered and requires matching clear
+regions before capture. Coverage that persists beyond the interval fails
+the test. It stores no images.
 
 On an isolated macOS GUI runner with permission already granted, run:
 
