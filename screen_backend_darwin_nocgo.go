@@ -52,8 +52,6 @@ type darwinGraphicsAPI struct {
 	bitmapContextCreate       func(unsafe.Pointer, uintptr, uintptr, uintptr, uintptr, uintptr, uint32) uintptr
 	bitmapContextGetData      func(uintptr) unsafe.Pointer
 	contextRelease            func(uintptr)
-	contextTranslateCTM       func(uintptr, float64, float64)
-	contextScaleCTM           func(uintptr, float64, float64)
 	contextDrawImage          func(uintptr, cgRect, uintptr)
 }
 
@@ -86,8 +84,6 @@ func openDarwinCoreGraphics() (*darwinGraphicsAPI, error) {
 		{&api.bitmapContextCreate, "CGBitmapContextCreate"},
 		{&api.bitmapContextGetData, "CGBitmapContextGetData"},
 		{&api.contextRelease, "CGContextRelease"},
-		{&api.contextTranslateCTM, "CGContextTranslateCTM"},
-		{&api.contextScaleCTM, "CGContextScaleCTM"},
 		{&api.contextDrawImage, "CGContextDrawImage"},
 	}
 	for _, function := range required {
@@ -329,8 +325,8 @@ func captureDarwinWithAPI(api *darwinGraphicsAPI, region image.Rectangle) (*imag
 	}
 	defer api.contextRelease(context)
 
-	api.contextTranslateCTM(context, 0, float64(result.Rect.Dy()))
-	api.contextScaleCTM(context, 1, -1)
+	// Drawing a CGImage into a bitmap context preserves its top-to-bottom
+	// scanlines. Flipping the drawing transform would invert the Go image.
 	api.contextDrawImage(context, cgRect{Size: cgSize{
 		Width:  float64(result.Rect.Dx()),
 		Height: float64(result.Rect.Dy()),

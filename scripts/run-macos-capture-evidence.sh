@@ -2,6 +2,11 @@
 set -euo pipefail
 
 test "$(go env GOOS)" = darwin
+fixture_dir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/robotgo-macos-capture.XXXXXXXX")
+trap 'rm -rf -- "$fixture_dir"' EXIT
+xcrun swiftc -module-cache-path "$fixture_dir/modules" \
+  -o "$fixture_dir/robotgo-capture-fixture" testdata/darwin_capture_fixture.swift
+export ROBOTGO_DARWIN_CAPTURE_FIXTURE="$fixture_dir/robotgo-capture-fixture"
 export ROBOTGO_REQUIRE_DARWIN_CAPTURE_INTEGRATION=1
 
 failed=0

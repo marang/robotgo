@@ -7,10 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"image"
+	"image/color"
 	"io"
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -26,6 +28,10 @@ func TestDarwinCaptureSyntheticWindow(t *testing.T) {
 	if os.Getenv("ROBOTGO_REQUIRE_DARWIN_CAPTURE_INTEGRATION") != "1" {
 		t.Skip("requires an isolated macOS GUI runner with Screen Recording granted")
 	}
+	fixture := os.Getenv("ROBOTGO_DARWIN_CAPTURE_FIXTURE")
+	if !filepath.IsAbs(fixture) {
+		t.Fatal("run the synthetic capture fixture through scripts/run-macos-capture-evidence.sh")
+	}
 	granted, supported, err := darwinScreenCapturePreflight()
 	if err != nil || !supported || !granted {
 		t.Fatalf("Screen Recording preflight supported=%t granted=%t: %v", supported, granted, err)
@@ -33,7 +39,8 @@ func TestDarwinCaptureSyntheticWindow(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/bin/xcrun", "swift", "testdata/darwin_capture_fixture.swift")
+	cmd := exec.CommandContext(ctx, fixture)
+	cmd.WaitDelay = time.Second
 	cmd.Stderr = os.Stderr
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -72,7 +79,9 @@ func TestDarwinCaptureSyntheticWindow(t *testing.T) {
 	}
 	checkDarwinFixtureVisibility(t, input, reader, ctx)
 	checkDarwinCapturePattern(t, img, region)
-	t.Logf("verified four synthetic screen quadrants on darwin/%s", runtime.GOARCH)
+	if !t.Failed() {
+		t.Logf("verified four synthetic screen quadrants on darwin/%s", runtime.GOARCH)
+	}
 }
 
 func readDarwinFixtureReply(t *testing.T, reader *bufio.Scanner, ctx context.Context) string {
@@ -112,26 +121,34 @@ func checkDarwinCapturePattern(t *testing.T, img image.Image, region darwinCaptu
 		t.Fatalf("capture dimensions = %v, want %v logical or %v backing pixels", bounds.Size(), logical, physical)
 	}
 	for _, patch := range []struct {
-		name  string
-		x, y  int
-		red   bool
-		green bool
-		blue  bool
+		name, want string
+		x, y       int
 	}{
-		{"top left red", 1, 1, true, false, false},
-		{"top right green", 3, 1, false, true, false},
-		{"bottom left blue", 1, 3, false, false, true},
-		{"bottom right yellow", 3, 3, true, true, false},
+		{"top left", "red", 1, 1},
+		{"top right", "green", 3, 1},
+		{"bottom left", "blue", 1, 3},
+		{"bottom right", "yellow", 3, 3},
 	} {
-		red, green, blue, alpha := img.At(bounds.Min.X+bounds.Dx()*patch.x/4, bounds.Min.Y+bounds.Dy()*patch.y/4).RGBA()
-		matches := func(value uint32, high bool) bool {
-			if high {
-				return value >= 0xc000
-			}
-			return value <= 0x4000
-		}
-		if alpha < 0xf000 || !matches(red, patch.red) || !matches(green, patch.green) || !matches(blue, patch.blue) {
-			t.Errorf("synthetic %s patch has unexpected color or opacity", patch.name)
+		pixel := img.At(bounds.Min.X+bounds.Dx()*patch.x/4, bounds.Min.Y+bounds.Dy()*patch.y/4)
+		if actual := darwinFixtureColor(pixel); actual != patch.want {
+			t.Errorf("synthetic %s patch = %s, want %s", patch.name, actual, patch.want)
 		}
 	}
+}
+
+func darwinFixtureColor(pixel color.Color) string {
+	red, green, blue, alpha := pixel.RGBA()
+	if alpha < 0xf000 {
+		return "transparent"
+	}
+	// Classify known fixture colors instead of reporting pixel values.
+	mask := 0
+	for index, channel := range [3]uint32{red, green, blue} {
+		if channel >= 0xc000 {
+			mask |= 1 << index
+		} else if channel > 0x4000 {
+			return "other"
+		}
+	}
+	return [8]string{"black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"}[mask]
 }

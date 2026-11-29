@@ -243,6 +243,7 @@ jobs:
           -count=1 -timeout=30s -v .
       - name: Verify macOS synthetic capture pixels
         if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
+        timeout-minutes: 6
         run: bash scripts/run-macos-capture-evidence.sh
       - name: Check native Windows public Go API
         if: runner.os == 'Windows'
@@ -306,6 +307,7 @@ jobs:
           -count=1 -timeout=30s -v .
       - name: Verify macOS synthetic capture pixels
         if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
+        timeout-minutes: 6
         run: bash scripts/run-macos-capture-evidence.sh
 
       - name: Test Pure-Go Windows window and paste desktop

@@ -66,10 +66,8 @@ func fakeDarwinGraphics(bounds cgRect, counters *darwinGraphicsCounters) *darwin
 			}
 			return unsafe.Pointer(&bitmapData[0])
 		},
-		contextRelease:      func(uintptr) { counters.contextCalls++ },
-		contextTranslateCTM: func(uintptr, float64, float64) {},
-		contextScaleCTM:     func(uintptr, float64, float64) {},
-		contextDrawImage:    func(uintptr, cgRect, uintptr) { counters.drawCalls++ },
+		contextRelease:   func(uintptr) { counters.contextCalls++ },
+		contextDrawImage: func(uintptr, cgRect, uintptr) { counters.drawCalls++ },
 	}
 }
 
