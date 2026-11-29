@@ -101,7 +101,7 @@ def child_artifact(run, relative):
     return data
 
 
-APPROVALS = Path('/etc/izoone-ci/robotgo-release-approvals')
+APPROVALS = Path('/etc/entire-dagu/robotgo-release-approvals')
 RELEASE_FILES = MODULE_ASSETS | {'release-notes.md'}
 MATRIX = {
     'linux-native': ('linux', True), 'linux-purego': ('linux', False),

@@ -60,7 +60,7 @@ checksums and version catalog before writing native source evidence. Existing
 GitHub release tags and assets retain their original publication path.
 
 The operator approval is a root-owned, protected `vX.Y.Z.json` in
-`/etc/izoone-ci/robotgo-release-approvals`. The controller reads the matching
+`/etc/entire-dagu/robotgo-release-approvals`. The controller reads the matching
 `vX.Y.Z.evidence.tar.gz` there. The approval's `source` object binds `tag`,
 `tag_object`, `commit`, `tree`, `commit_time` and `go_version`. The `github`
 object binds `run_id`, `attempt` and `bundle_sha256`. Record the successful
