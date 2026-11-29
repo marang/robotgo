@@ -11,7 +11,7 @@ func TestMacOSWorkflowKeepsARM64CoverageOnOneRunner(t *testing.T) {
 	native := macOSWorkflowSection(t, workflow, "  test:\n", "  nocgo:\n")
 	for _, required := range []string{
 		"name: test (${{ matrix.os }})",
-		`os: ${{ fromJSON(startsWith(github.ref, 'refs/heads/ci/entire/') && '["macOS-latest", "windows-latest"]' || '["ubuntu-latest", "macOS-latest", "windows-latest"]') }}`,
+		`os: ${{ fromJSON(!inputs.release-validation && startsWith(github.ref, 'refs/heads/ci/entire/') && '["macOS-latest", "windows-latest"]' || '["ubuntu-latest", "macOS-latest", "windows-latest"]') }}`,
 		"runner: ${{ startsWith(github.ref, 'refs/heads/ci/entire/') && 'macos-26' || 'macos-15' }}",
 		"runs-on: ${{ matrix.runner || matrix.os }}",
 		"run: go build -v .",
@@ -73,7 +73,7 @@ func TestMacOSPureGoWorkflowUsesIntelWithoutRenamingProtectedChecks(t *testing.T
 	for _, required := range []string{
 		"name: nocgo (${{ matrix.os }})",
 		"runs-on: ${{ matrix.runner || matrix.os }}",
-		`os: ${{ fromJSON(startsWith(github.ref, 'refs/heads/ci/entire/') && '["macOS-latest", "windows-latest"]' || '["ubuntu-latest", "macOS-latest", "windows-latest"]') }}`,
+		`os: ${{ fromJSON(!inputs.release-validation && startsWith(github.ref, 'refs/heads/ci/entire/') && '["macOS-latest", "windows-latest"]' || '["ubuntu-latest", "macOS-latest", "windows-latest"]') }}`,
 		"- os: macOS-latest\n            runner: macos-26-intel",
 		"name: Test Pure-Go build",
 		`CGO_ENABLED: "0"`,

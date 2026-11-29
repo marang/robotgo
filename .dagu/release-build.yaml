@@ -1,0 +1,152 @@
+type: graph
+queue: ci
+worker_selector:
+  runner: izoone-ovh
+  isolation: podman
+timeout_sec: 7200
+overlap_policy: skip
+max_active_steps: 1
+hist_retention_days: 14
+artifacts:
+  enabled: true
+params:
+  type: object
+  properties:
+    WEBHOOK_PAYLOAD:
+      type: string
+      default: ''
+    tag:
+      type: string
+      pattern: '^$|^v1\.0\.(0|[1-9][0-9]*)$'
+      default: ''
+    commit:
+      type: string
+      pattern: '^$|^[0-9a-f]{40}$'
+      default: ''
+  required: [commit, tag]
+steps:
+  - id: normalize
+    action: js.run
+    timeout_sec: 10
+    with:
+      input:
+        commit: ${params.commit}
+        tag: ${params.tag}
+        payload: ${params.WEBHOOK_PAYLOAD}
+      script: |
+        if (typeof input.payload !== 'string') throw new Error('Invalid webhook payload type');
+        const hasEvent = input.payload.length > 0;
+        const event = hasEvent ? JSON.parse(input.payload) : null;
+        let {commit, tag} = input;
+        if (hasEvent) {
+          if (!event || typeof event !== 'object' || Array.isArray(event) ||
+              event.repository !== 'et/marang/robotgo' ||
+              event.ref !== 'refs/tags/' + event.tag) {
+            throw new Error('Invalid robotgo release event');
+          }
+          if (commit && commit !== event.commit || tag && tag !== event.tag) {
+            throw new Error('Conflicting manual and webhook release');
+          }
+          ({commit, tag} = event);
+        }
+        if (typeof commit !== 'string' || !/^[0-9a-f]{40}$/.test(commit) ||
+            typeof tag !== 'string' || !/^v1\.0\.(0|[1-9][0-9]*)$/.test(tag)) {
+          throw new Error('Release requires an exact commit and version tag');
+        }
+        return {commit, tag};
+    output:
+      source:
+        from: stdout
+        decode: json
+
+  - id: checkout
+    depends: [normalize]
+    run: /usr/local/libexec/izoone-ci/checkout entire://aws-eu-central-1.entire.io/et/marang/robotgo ${normalize.output.source.commit} ${context.paths.work_dir}/source ${normalize.output.source.tag}
+    timeout_sec: 180
+    output:
+      source:
+        from: stdout
+        decode: json
+
+  - id: build_module
+    depends: [checkout]
+    action: container.run
+    timeout_sec: 900
+    with:
+      image: sha256:8291380f2a45585e5c1390994041ad39684d0dc68c15cfa05fdc0ee741dde8fc
+      pull: never
+      auto_remove: true
+      container:
+        User: "7051508:1004"
+        WorkingDir: /w/source
+        Labels:
+          io.izoone.project: robotgo
+          io.izoone.run: ${context.run.id}
+        Env:
+          - HOME=/w/home
+          - GOMODCACHE=/w/cache/go/pkg/mod
+          - GOCACHE=/w/cache/go-build
+          - GOTMPDIR=/w/t
+          - GOFLAGS=-mod=readonly -modcacherw -p=1
+          - GOTOOLCHAIN=local
+          - GOENV=off
+          - GOWORK=off
+          - GOTELEMETRY=off
+        Cmd: [bash, scripts/build-go-module-release.sh, "${normalize.output.source.tag}", "${normalize.output.source.commit}", /w/module-release]
+      host:
+        Binds: ["${context.paths.work_dir}:/w:rw,Z"]
+        UsernsMode: keep-id
+        Init: true
+        NanoCpus: 2000000000
+        Memory: 3221225472
+        PidsLimit: 512
+        ReadonlyRootfs: true
+        Tmpfs:
+          /tmp: rw,nosuid,nodev,size=1g
+        CapDrop: [ALL]
+        SecurityOpt: [no-new-privileges]
+
+  - id: retain_module_info
+    depends: [build_module]
+    action: file.copy
+    with:
+      source_root: ${context.paths.work_dir}
+      source: ${context.paths.work_dir}/module-release/go-module.info
+      destination: ${context.paths.artifacts_dir}/module-release/go-module.info
+      create_dirs: true
+
+  - id: retain_module_mod
+    depends: [build_module]
+    action: file.copy
+    with:
+      source_root: ${context.paths.work_dir}
+      source: ${context.paths.work_dir}/module-release/go-module.mod
+      destination: ${context.paths.artifacts_dir}/module-release/go-module.mod
+      create_dirs: true
+
+  - id: retain_module_zip
+    depends: [build_module]
+    action: file.copy
+    with:
+      source_root: ${context.paths.work_dir}
+      source: ${context.paths.work_dir}/module-release/go-module.zip
+      destination: ${context.paths.artifacts_dir}/module-release/go-module.zip
+      create_dirs: true
+
+  - id: retain_release_notes
+    depends: [build_module]
+    action: file.copy
+    with:
+      source_root: ${context.paths.work_dir}
+      source: ${context.paths.work_dir}/module-release/release-notes.md
+      destination: ${context.paths.artifacts_dir}/module-release/release-notes.md
+      create_dirs: true
+
+  - id: retain_source
+    depends: [build_module]
+    action: file.copy
+    with:
+      source_root: ${context.paths.work_dir}
+      source: ${context.paths.work_dir}/module-release/source.json
+      destination: ${context.paths.artifacts_dir}/module-release/source.json
+      create_dirs: true

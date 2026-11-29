@@ -46,22 +46,29 @@ source provenance, retained platform qualification or safe public visibility.
 
 ## Native integration boundary
 
-Current `.dagu/` jobs run Linux CI, security and dependency checks; the watcher
-ignores tags. No native RobotGo release controller or downloads publisher
-exists in this source. The retained release workflow still requires its full
-exact-source check matrix and six-platform snapshots, and its evidence schema
-identifies GitHub Actions. Do not relabel native runs with that provider or
-weaken the old preflight's origin guard to make publication appear qualified.
+Prepare and approve the exact release candidate from canonical Entire
+`main`. Require its successful native CI and the full GitHub Release Evidence
+bundle on its immutable `ci/entire/<sha>` ref. Retain the 29 check names and six
+platform snapshots. Use the native release graph and approved-tag handoff
+after the controller, worker definitions and static routes are admitted.
 
-The next integration decision must reuse the protected Dagu/static publisher
-pattern for a library: one RobotGo release graph, one lock and one immutable
-release root. No binary-app packaging, new daemon, mirror, or cross-repository
-runtime dependency is needed. Keep source credentials on the trusted host and
-publication authority outside test containers. The reviewed graph must bind
-all required approvals, exact source/platform evidence and artifact digests
-before the locked publisher exposes the module trio. Native macOS/Windows and
-desktop/compositor/hardware capacity remain LAB-440/LAB-441 gates; local Linux
-tests and cross-builds do not qualify them.
+The isolated child checks out the annotated tag, builds the module and copies
+five named files into its private artifact directory. The fixed host controller
+checks the approved source and exact tagged build bytes before publishing them
+under its immutable version root. It verifies the public manifest, Go proxy
+checksums and version catalog before writing native source evidence. Existing
+GitHub release tags and assets retain their original publication path.
+
+The operator approval is a root-owned, protected `vX.Y.Z.json` in
+`/etc/entire-dagu/robotgo-release-approvals`. The controller reads the matching
+`vX.Y.Z.evidence.tar.gz` there. The approval's `source` object binds `tag`,
+`tag_object`, `commit`, `tree`, `commit_time` and `go_version`. The `github`
+object binds `run_id`, `attempt` and `bundle_sha256`. Record the successful
+`ovh_run_id` and SHA-256 for `go-module.info`, `go-module.mod`, `go-module.zip`
+and `release-notes.md` in `files`. Set `schema_version` to `1`. Verify the exact
+successful hosted run and independently rebuild the module from the candidate
+before approving those bytes. Install the canonical check manifest alongside
+the reviewed controller.
 
 The approved public protocol is HTTPS vanity discovery with `vcs=mod` and
 static Go proxy `@v/list`, version `.info`, `.mod` and `.zip` responses. The
