@@ -161,14 +161,14 @@ func exerciseDarwinFixtureInput(t *testing.T, fixture *darwinWindowFixture, pid 
 			t.Errorf("restore pointer: %v", err)
 			return
 		}
-		if x, y, err := LocationE(); err != nil || x != originalX || y != originalY {
+		if !waitForDarwinPointerPosition(originalX, originalY) {
 			t.Error("pointer did not return to its initial position")
 		}
 	}()
 	if err := MoveE(targetX, targetY); err != nil {
 		t.Fatalf("move pointer within the owned window: %v", err)
 	}
-	if x, y, err := LocationE(); err != nil || x != targetX || y != targetY {
+	if !waitForDarwinPointerPosition(targetX, targetY) {
 		t.Fatal("pointer did not reach the requested point in the owned window")
 	}
 	fixture.checkPointerPoint(t, targetX, targetY)
@@ -195,6 +195,20 @@ func exerciseDarwinFixtureInput(t *testing.T, fixture *darwinWindowFixture, pid 
 	fixture.waitForState(t, "targeted key up", func(state darwinWindowFixtureState) bool {
 		return state.KeyDown && state.KeyUp
 	})
+}
+
+func waitForDarwinPointerPosition(x, y int) bool {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		actualX, actualY, err := LocationE()
+		if err == nil && actualX == x && actualY == y {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func startDarwinWindowFixture(t *testing.T, ctx context.Context, binary string, args ...string) *darwinWindowFixture {

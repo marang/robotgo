@@ -44,6 +44,7 @@ func (unsupportedSystem) RaiseWindow(windowbackend.Handle) error { return ErrUns
 func (unsupportedSystem) SetMinimized(windowbackend.Handle, bool) error {
 	return ErrUnsupported
 }
+func (unsupportedSystem) RestoreSingleMinimizedWindow(int32) error { return ErrUnsupported }
 func (unsupportedSystem) IsMinimized(windowbackend.Handle) (bool, error) {
 	return false, ErrUnsupported
 }

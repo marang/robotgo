@@ -108,6 +108,152 @@ func TestCopyAttributeRejectsNilSuccessValue(t *testing.T) {
 	}
 }
 
+func TestRestoreSingleMinimizedWindowLocked(t *testing.T) {
+	t.Parallel()
+	const (
+		pid         int32 = 1001
+		application       = uintptr(10)
+		windows           = uintptr(11)
+		window            = uintptr(12)
+		roleValue         = uintptr(13)
+		minimized         = uintptr(14)
+		falseValue        = uintptr(15)
+
+		focusedAttr   = uintptr(21)
+		mainAttr      = uintptr(22)
+		windowsAttr   = uintptr(23)
+		roleAttr      = uintptr(24)
+		minimizedAttr = uintptr(25)
+
+		arrayType   = uintptr(31)
+		elementType = uintptr(32)
+		stringType  = uintptr(33)
+		boolType    = uintptr(34)
+	)
+	for _, test := range []struct {
+		name            string
+		presentAttr     uintptr
+		windowCount     int64
+		foreignOwner    bool
+		malformedWindow bool
+		malformedState  bool
+		wantRestore     bool
+	}{
+		{name: "minimized owned window", windowCount: 1, wantRestore: true},
+		{name: "focused window exists", presentAttr: focusedAttr},
+		{name: "main window exists", presentAttr: mainAttr},
+		{name: "ambiguous candidates", windowCount: 2},
+		{name: "foreign owner", windowCount: 1, foreignOwner: true},
+		{name: "invalid AX window type", windowCount: 1, malformedWindow: true},
+		{name: "invalid minimized state type", windowCount: 1, malformedState: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var releases []uintptr
+			var restored bool
+			api := &nativeAPI{
+				axFocusedWindowAttribute: focusedAttr,
+				axMainWindowAttribute:    mainAttr,
+				axWindowsAttribute:       windowsAttr,
+				axRoleAttribute:          roleAttr,
+				axMinimizedAttribute:     minimizedAttr,
+				cfBooleanFalse:           falseValue,
+				axUIElementCreateApplication: func(target int32) uintptr {
+					if target != pid {
+						t.Fatalf("AX application PID = %d, want %d", target, pid)
+					}
+					return application
+				},
+				axUIElementCopyAttributeValue: func(element, attribute uintptr, value *uintptr) int32 {
+					switch {
+					case element == application && attribute == test.presentAttr:
+						*value = window
+					case element == application && (attribute == focusedAttr || attribute == mainAttr):
+						return axErrorNoValue
+					case element == window && attribute == roleAttr:
+						*value = roleValue
+					case element == window && attribute == minimizedAttr:
+						*value = minimized
+					default:
+						t.Fatalf("unexpected AX attribute %d on %d", attribute, element)
+					}
+					return axErrorSuccess
+				},
+				axUIElementCopyAttributeValues: func(element, attribute uintptr, start, count int64, value *uintptr) int32 {
+					if test.presentAttr != 0 || element != application || attribute != windowsAttr || start != 0 || count != 2 {
+						t.Fatalf("unexpected AX window list request: element=%d attribute=%d start=%d count=%d", element, attribute, start, count)
+					}
+					*value = windows
+					return axErrorSuccess
+				},
+				cfGetTypeID: func(value uintptr) uintptr {
+					switch value {
+					case windows:
+						return arrayType
+					case window:
+						if test.malformedWindow {
+							return arrayType
+						}
+						return elementType
+					case roleValue:
+						return stringType
+					case minimized:
+						if test.malformedState {
+							return stringType
+						}
+						return boolType
+					}
+					t.Fatalf("unexpected CoreFoundation reference %d", value)
+					return 0
+				},
+				cfArrayGetTypeID:     func() uintptr { return arrayType },
+				axUIElementGetTypeID: func() uintptr { return elementType },
+				cfStringGetTypeID:    func() uintptr { return stringType },
+				cfBooleanGetTypeID:   func() uintptr { return boolType },
+				cfArrayGetCount:      func(uintptr) int64 { return test.windowCount },
+				cfArrayGetValueAtIndex: func(_ uintptr, index int64) uintptr {
+					if test.windowCount != 1 || index != 0 {
+						t.Fatal("restore read a candidate from an ambiguous window list")
+					}
+					return window
+				},
+				axUIElementGetPID: func(_ uintptr, owner *int32) int32 {
+					*owner = pid
+					if test.foreignOwner {
+						*owner = pid + 1
+					}
+					return axErrorSuccess
+				},
+				cfStringGetLength: func(uintptr) int64 { return int64(len("AXWindow")) },
+				cfStringGetBytes: func(_ uintptr, _ cfRange, _ uint32, _ byte, _ bool, output *byte, capacity int64, used *int64) int64 {
+					const role = "AXWindow"
+					if output != nil {
+						copy(unsafe.Slice(output, int(capacity)), role)
+					}
+					*used = int64(len(role))
+					return *used
+				},
+				cfBooleanGetValue: func(uintptr) bool { return true },
+				cfRelease:         func(value uintptr) { releases = append(releases, value) },
+				axUIElementSetAttributeValue: func(element, attribute, value uintptr) int32 {
+					if restored || element != window || attribute != minimizedAttr || value != falseValue {
+						t.Fatal("unexpected AX restore mutation")
+					}
+					restored = true
+					return axErrorSuccess
+				},
+			}
+			err := restoreSingleMinimizedWindowLocked(api, pid)
+			if (err == nil) != test.wantRestore || restored != test.wantRestore {
+				t.Fatalf("restore error = %v, mutated = %t, want restore %t", err, restored, test.wantRestore)
+			}
+			if !slices.Contains(releases, application) || slices.Contains(releases, window) != (test.presentAttr != 0) {
+				t.Fatalf("wrong AX reference ownership: released %v", releases)
+			}
+		})
+	}
+}
+
 func TestSemanticOptionalControlValueStateDecodesNativeValues(t *testing.T) {
 	t.Parallel()
 	const (

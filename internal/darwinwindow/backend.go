@@ -29,6 +29,7 @@ type System interface {
 	WindowRect(windowbackend.Handle) (windowbackend.Rect, error)
 	RaiseWindow(windowbackend.Handle) error
 	SetMinimized(windowbackend.Handle, bool) error
+	RestoreSingleMinimizedWindow(int32) error
 	IsMinimized(windowbackend.Handle) (bool, error)
 	CloseWindow(windowbackend.Handle) error
 	Close() error
@@ -272,6 +273,24 @@ func (backend *Backend) SetState(
 	default:
 		return fmt.Errorf("%w: unknown macOS window state %d", windowbackend.ErrOperation, state)
 	}
+}
+
+// RestoreMinimizedByPID resolves the usual window first. AppKit can clear both
+// focused and main attributes when a process minimizes its only window.
+func (backend *Backend) RestoreMinimizedByPID(pid int) error {
+	handle, lookupErr := backend.Resolve(pid, false)
+	if lookupErr == nil {
+		return backend.SetState(handle, windowbackend.StateMinimized, false)
+	}
+	if pid <= 0 || int64(pid) > math.MaxInt32 ||
+		!errors.Is(lookupErr, windowbackend.ErrWindowNotFound) ||
+		errors.Is(lookupErr, windowbackend.ErrPermission) {
+		return lookupErr
+	}
+	if err := backend.system.RestoreSingleMinimizedWindow(int32(pid)); err != nil {
+		return errors.Join(lookupErr, classifySystemError(err))
+	}
+	return nil
 }
 
 // State supports minimized-state queries and explicitly rejects maximized

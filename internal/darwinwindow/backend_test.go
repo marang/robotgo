@@ -27,6 +27,9 @@ type fakeSystem struct {
 	raiseErr  error
 	closeErr  error
 	closed    bool
+
+	restoreErr  error
+	restoredPID int32
 }
 
 func newFakeSystem() *fakeSystem {
@@ -70,6 +73,10 @@ func (system *fakeSystem) SetMinimized(handle windowbackend.Handle, enabled bool
 	}
 	return system.stateErr
 }
+func (system *fakeSystem) RestoreSingleMinimizedWindow(pid int32) error {
+	system.restoredPID = pid
+	return system.restoreErr
+}
 func (system *fakeSystem) IsMinimized(handle windowbackend.Handle) (bool, error) {
 	return system.minimized[handle], system.stateErr
 }
@@ -77,6 +84,29 @@ func (system *fakeSystem) CloseWindow(windowbackend.Handle) error { return syste
 func (system *fakeSystem) Close() error {
 	system.closed = true
 	return nil
+}
+
+func TestBackendRestoresMinimizedWindowWhenFocusedAndMainAreUnavailable(t *testing.T) {
+	system := newFakeSystem()
+	backend := New(system)
+	system.minimized[41] = true
+	if err := backend.RestoreMinimizedByPID(1001); err != nil || system.minimized[41] || system.restoredPID != 0 {
+		t.Fatalf("restore the ordinary target: %v, minimized=%v, fallback PID=%d",
+			err, system.minimized[41], system.restoredPID)
+	}
+	system.findErr = errors.New("focused and main windows are unavailable")
+	if err := backend.RestoreMinimizedByPID(1001); err != nil || system.restoredPID != 1001 {
+		t.Fatalf("restore through singleton lookup: %v, PID=%d", err, system.restoredPID)
+	}
+	system.restoreErr = errors.New("ambiguous minimized window")
+	if err := backend.RestoreMinimizedByPID(1001); !errors.Is(err, system.restoreErr) {
+		t.Fatalf("restore discarded the cause: %v", err)
+	}
+	system.restoredPID = 0
+	system.findErr = ErrPermission
+	if err := backend.RestoreMinimizedByPID(1001); !errors.Is(err, ErrPermission) || system.restoredPID != 0 {
+		t.Fatalf("permission error allowed fallback: %v, PID=%d", err, system.restoredPID)
+	}
 }
 
 func TestBackendIntrospectionAndSelection(t *testing.T) {
