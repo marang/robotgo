@@ -14,8 +14,9 @@ webhook tokens, host display sockets and Podman sockets stay outside containers.
 | `dependencies.yaml` | `robotgo-ovh-dependencies` |
 | `watch.yaml` | `robotgo-ovh-watch` (held after plugin cutover) |
 
-`scripts/ci.sh` owns the test commands. The image recipe and active legacy-state
-retention source/units live under `scripts/ci/`. The former sealed launcher,
+`scripts/ci.sh` owns the test commands. The image recipe lives under
+`scripts/ci/`. The [private OVH operations runbook](https://entire.com/et/marang/automation/files/docs/ovh-operations.md?ref=main)
+links the active host retention sources and tests. The former sealed launcher,
 admission and provisioning implementation is retired from current source;
 its history remains available in native Git. The recipe records the admitted
 image's inputs; mutable distribution packages make a rebuild a new image requiring
@@ -154,8 +155,9 @@ journals. The original dirty cleanup worktree is not an installation source.
 
 1. Validate the four actual installed filenames with the target Dagu version.
    Run `DAGU_BIN=/path/to/dagu python3 -B .dagu/test-watch.py` using Python and
-   PyYAML, plus `python3 -B scripts/ci/retention/test_pruner.py`. The watcher
-   fixtures use only temporary state and credential-free loopback HTTP.
+   PyYAML. Run the retention fixture from the private Automation checkout
+   using the operations runbook. The watcher fixtures use only temporary state
+   and credential-free loopback HTTP.
 2. Install the reviewed CI definition under `robotgo-ovh-ci` with the existing
    images. Pause the polling schedule for the pilot so the same commit arrives
    via one trigger. Keep its cursor, webhook registration and retention intact.
