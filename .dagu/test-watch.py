@@ -12,7 +12,10 @@ if not binary:raise SystemExit('Set DAGU_BIN to the Dagu CLI used by the target 
 print('Native Dagu fixture evidence:',home,flush=True)
 # Validate installed filenames: Dagu infers the DAG name from the filename.
 # Validating only short temporary names misses the real nested-child name gate.
-for template, name in {'pipeline': 'ci', 'watch': 'watch', 'security': 'security', 'dependencies': 'dependencies'}.items():
+for template, name in {
+    'pipeline': 'ci', 'watch': 'watch', 'security': 'security', 'dependencies': 'dependencies',
+    'release': 'release-build', 'release-build': 'module-artifacts',
+}.items():
     path = home / ('robotgo-ovh-' + name + '.yaml')
     path.write_bytes((repo / '.dagu' / (template + '.yaml')).read_bytes())
     checked = subprocess.run([binary, 'validate', str(path), '--dagu-home', str(home),
@@ -72,6 +75,26 @@ rejected=run('native-id-dotted',noop,success=False,run_id='release.v0.10.1')
 assert 'alphanumeric' in rejected.stdout+rejected.stderr
 
 A='a'*40;B='b'*40;C='c'*40;D='d'*40;E='e'*40
+release = yaml.safe_load((repo / '.dagu/release.yaml').read_text())
+release_fixture = {
+    'type': 'graph',
+    'params': release['params'],
+    'steps': [release['steps'][0], {
+        'id': 'verify_normalize',
+        'depends': ['normalize'],
+        'action': 'js.run',
+        'with': {
+            'input': '${normalize.output.source}',
+            'script': f'if (input.commit !== "{A}" || input.tag !== "v1.0.4") throw new Error("wrong release source");',
+        },
+    }],
+}
+release_ref = 'refs/tags/v1.0.4'
+run('release-plugin-handoff', release_fixture, params=(f'commit={A}', f'ref={release_ref}'))
+run('release-manual-tag', release_fixture, params=(f'commit={A}', 'tag=v1.0.4'))
+run('release-ref-tag-conflict', release_fixture, False, params=(f'commit={A}', f'ref={release_ref}', 'tag=v1.0.5'))
+run('release-branch-rejected', release_fixture, False, params=(f'commit={A}', 'ref=refs/heads/main'))
+
 payload={'repository':'et/marang/robotgo','commit':B,'ref':'refs/heads/feature/test','tag':''}
 js_case('ci-manual',ci,{'requested':A,'source_ref':'refs/heads/feature/test','payload':''},'if(input.commit!=="'+A+'"||input.ref!=="refs/heads/feature/test")throw new Error("wrong source");')
 js_case('ci-manual-main',ci,{'requested':'main','payload':''},'if(input.ref!=="refs/heads/main")throw new Error("wrong main ref");')

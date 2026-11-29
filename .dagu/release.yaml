@@ -19,6 +19,10 @@ params:
       type: string
       pattern: ^$|^[0-9a-f]{40}$
       default: ''
+    ref:
+      type: string
+      pattern: ^$|^refs/tags/v1\.0\.(0|[1-9][0-9]*)$
+      default: ''
   required:
   - commit
   - tag
@@ -35,12 +39,23 @@ steps:
     input:
       commit: ${params.commit}
       tag: ${params.tag}
+      ref: ${params.ref}
       payload: ${params.WEBHOOK_PAYLOAD}
     script: |
-      if (typeof input.payload !== 'string') throw new Error('Invalid webhook payload type');
+      if (typeof input.payload !== 'string' || typeof input.ref !== 'string') {
+        throw new Error('Invalid release input type');
+      }
       const hasEvent = input.payload.length > 0;
       const event = hasEvent ? JSON.parse(input.payload) : null;
+      const {ref} = input;
       let {commit, tag} = input;
+      if (ref) {
+        const prefix = 'refs/tags/';
+        if (hasEvent || !ref.startsWith(prefix) || (tag && ref !== prefix + tag)) {
+          throw new Error('Conflicting direct release ref');
+        }
+        tag = ref.slice(prefix.length);
+      }
       if (hasEvent) {
         if (!event || typeof event !== 'object' || Array.isArray(event) ||
             event.repository !== 'et/marang/robotgo' ||
@@ -52,7 +67,7 @@ steps:
         }
         ({commit, tag} = event);
       }
-      if (typeof commit !== 'string' || !/^[0-9a-f]{40}$/.test(commit) ||
+      if (typeof commit !== 'string' || !/^[0-9a-f]{40}$/.test(commit) || /^0+$/.test(commit) ||
           typeof tag !== 'string' || !/^v1\.0\.(0|[1-9][0-9]*)$/.test(tag)) {
         throw new Error('Release requires an exact commit and version tag');
       }
