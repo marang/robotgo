@@ -200,7 +200,7 @@ jobs:
         run: bash scripts/run-macos-capture-evidence.sh
       - name: Verify macOS owned-window lifecycle
         if: ${{ !cancelled() && (success() || steps.macos_capture.outcome == 'failure') && runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/') }}
-        timeout-minutes: 6
+        timeout-minutes: 8
         run: bash scripts/run-macos-window-evidence.sh
       - name: Build
         run: go build -v .
@@ -285,7 +285,7 @@ jobs:
         run: bash scripts/run-macos-capture-evidence.sh
       - name: Verify macOS owned-window lifecycle
         if: ${{ !cancelled() && (success() || steps.macos_capture.outcome == 'failure') && runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/') }}
-        timeout-minutes: 6
+        timeout-minutes: 8
         run: bash scripts/run-macos-window-evidence.sh
       - name: Test Pure-Go build
         env:

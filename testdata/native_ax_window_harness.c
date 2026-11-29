@@ -265,8 +265,8 @@ static void test_pid_range(void) {
     for (unsigned i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
         reset();
         assert(robotgo_ax_copy_pid_window(invalid[i]) == NULL);
-        assert(!robotgo_ax_minimize_pid(invalid[i], true));
-        assert(!robotgo_ax_minimize_pid(invalid[i], false));
+        assert(!robotgo_ax_minimize_pid(invalid[i], true, true));
+        assert(!robotgo_ax_minimize_pid(invalid[i], false, true));
         assert(!robotgo_ax_close_pid(invalid[i]));
         assert(app_calls == 0 && set_calls == 0 && press_calls == 0);
         check_released();
@@ -279,23 +279,23 @@ static void test_pid_range(void) {
 }
 static void test_minimize_restore(void) {
     reset();
-    assert(robotgo_ax_minimize_pid(42, true));
+    assert(robotgo_ax_minimize_pid(42, true, true));
     assert(mutated == focused_window && focused_window->minimized && set_calls == 1);
     check_released();
     reset();
     focus_value = NULL;
     main_window->minimized = true;
-    assert(robotgo_ax_minimize_pid(42, false));
+    assert(robotgo_ax_minimize_pid(42, false, true));
     assert(mutated == main_window && !main_window->minimized && set_calls == 1);
     check_released();
     reset();
     set_error = failure;
-    assert(!robotgo_ax_minimize_pid(42, false));
+    assert(!robotgo_ax_minimize_pid(42, false, true));
     assert(mutated == focused_window && set_calls == 1 && main_calls == 0);
     check_released();
     reset();
     focus_value = main_value = NULL;
-    assert(!robotgo_ax_minimize_pid(42, false) && set_calls == 0);
+    assert(!robotgo_ax_minimize_pid(42, false, true) && set_calls == 0);
     check_released();
 }
 
@@ -312,19 +312,31 @@ static void setup_restore_candidate(void) {
 
 static void test_restore_with_missing_preferred_window(void) {
     setup_restore_candidate();
-    assert(robotgo_ax_minimize_pid(42, false));
+    assert(robotgo_ax_minimize_pid(42, false, true));
     assert(app_calls == 1 && focus_calls == 1 && main_calls == 1 && windows_calls == 1 && minimized_calls == 1);
     assert(mutated == main_window && !main_window->minimized && set_calls == 1);
-    assert(!robotgo_ax_minimize_pid(42, false) && set_calls == 1);
+    assert(!robotgo_ax_minimize_pid(42, false, true) && set_calls == 1);
     check_released();
 
     setup_restore_candidate();
     focus_error = main_error = kAXErrorSuccess;
-    assert(robotgo_ax_minimize_pid(42, false) && mutated == main_window && windows_calls == 1);
+    assert(robotgo_ax_minimize_pid(42, false, true) && mutated == main_window && windows_calls == 1);
     check_released();
 
     setup_restore_candidate();
-    assert(!robotgo_ax_minimize_pid(42, true));
+    assert(!robotgo_ax_minimize_pid(42, false, false));
+    assert(windows_calls == 0 && set_calls == 0 && main_window->minimized);
+    check_released();
+
+    setup_restore_candidate();
+    focus_value = focused_window;
+    focus_error = kAXErrorSuccess;
+    assert(robotgo_ax_minimize_pid(42, false, false));
+    assert(mutated == focused_window && windows_calls == 0);
+    check_released();
+
+    setup_restore_candidate();
+    assert(!robotgo_ax_minimize_pid(42, true, true));
     assert(!robotgo_ax_close_pid(42));
     assert(windows_calls == 0 && set_calls == 0 && press_calls == 0);
     check_released();
@@ -332,7 +344,7 @@ static void test_restore_with_missing_preferred_window(void) {
     setup_restore_candidate();
     focus_value = focused_window;
     focus_error = kAXErrorSuccess;
-    assert(robotgo_ax_minimize_pid(42, false) && mutated == focused_window && windows_calls == 0);
+    assert(robotgo_ax_minimize_pid(42, false, true) && mutated == focused_window && windows_calls == 0);
     check_released();
 
     for (int bad = 0; bad < 4; bad++) {
@@ -343,7 +355,7 @@ static void test_restore_with_missing_preferred_window(void) {
         case 2: focus_error = kAXErrorSuccess; focus_value = focused_window; focused_window->pid = 99; break;
         case 3: main_value = main_window; main_error = kAXErrorSuccess; main_window->pid_error = failure; break;
         }
-        assert(!robotgo_ax_minimize_pid(42, false));
+        assert(!robotgo_ax_minimize_pid(42, false, true));
         assert(windows_calls == 0 && set_calls == 0);
         check_released();
     }
@@ -366,14 +378,14 @@ static void test_restore_with_missing_preferred_window(void) {
         case 12: override_minimized = true; minimized_override = malformed; break;
         case 13: main_window->pid_error = failure; break;
         }
-        assert(!robotgo_ax_minimize_pid(42, false));
+        assert(!robotgo_ax_minimize_pid(42, false, true));
         assert(windows_calls == 1 && set_calls == 0 && mutated == NULL);
         check_released();
     }
 
     setup_restore_candidate();
     set_error = failure;
-    assert(!robotgo_ax_minimize_pid(42, false));
+    assert(!robotgo_ax_minimize_pid(42, false, true));
     assert(windows_calls == 1 && set_calls == 1 && main_window->minimized);
     check_released();
 }

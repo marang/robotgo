@@ -65,8 +65,6 @@ const (
 	maximumExactCoordinate                          = 1 << 53
 )
 
-var errWindowUnavailable = errors.New("macOS window is unavailable")
-
 type processSerialNumber struct {
 	HighLongOfPSN uint32
 	LowLongOfPSN  uint32

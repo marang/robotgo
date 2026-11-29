@@ -137,6 +137,7 @@ func TestRestoreSingleMinimizedWindowLocked(t *testing.T) {
 		foreignOwner    bool
 		malformedWindow bool
 		malformedState  bool
+		stateError      int32
 		wantRestore     bool
 	}{
 		{name: "minimized owned window", windowCount: 1, wantRestore: true},
@@ -146,6 +147,8 @@ func TestRestoreSingleMinimizedWindowLocked(t *testing.T) {
 		{name: "foreign owner", windowCount: 1, foreignOwner: true},
 		{name: "invalid AX window type", windowCount: 1, malformedWindow: true},
 		{name: "invalid minimized state type", windowCount: 1, malformedState: true},
+		{name: "minimized status missing with an output reference", windowCount: 1, stateError: axErrorNoValue},
+		{name: "minimized status unsupported with an output reference", windowCount: 1, stateError: axErrorAttributeUnsupported},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -174,6 +177,7 @@ func TestRestoreSingleMinimizedWindowLocked(t *testing.T) {
 						*value = roleValue
 					case element == window && attribute == minimizedAttr:
 						*value = minimized
+						return test.stateError
 					default:
 						t.Fatalf("unexpected AX attribute %d on %d", attribute, element)
 					}
@@ -249,6 +253,9 @@ func TestRestoreSingleMinimizedWindowLocked(t *testing.T) {
 			}
 			if !slices.Contains(releases, application) || slices.Contains(releases, window) != (test.presentAttr != 0) {
 				t.Fatalf("wrong AX reference ownership: released %v", releases)
+			}
+			if test.stateError != axErrorSuccess && !slices.Equal(releases, []uintptr{roleValue, minimized, windows, application}) {
+				t.Fatalf("failed minimized lookup released the wrong references: %v", releases)
 			}
 		})
 	}

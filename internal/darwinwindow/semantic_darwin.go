@@ -1166,13 +1166,13 @@ func semanticAttributeCount(api *nativeAPI, element, attribute uintptr) (int64, 
 func semanticOptionalAttribute(api *nativeAPI, element, attribute uintptr) (uintptr, bool, error) {
 	var value uintptr
 	result := api.axUIElementCopyAttributeValue(element, attribute, &value)
+	if result != axErrorSuccess && value != 0 {
+		api.cfRelease(value)
+	}
 	if result == axErrorAttributeUnsupported || result == axErrorNoValue {
 		return 0, false, nil
 	}
 	if err := semanticAXResult("copy AX attribute", result); err != nil {
-		if value != 0 {
-			api.cfRelease(value)
-		}
 		return 0, false, err
 	}
 	if value == 0 {

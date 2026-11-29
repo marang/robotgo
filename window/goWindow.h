@@ -15,8 +15,8 @@
 
 bool min_window(uintptr pid, bool state, int8_t isPid){
 	#if defined(IS_MACOSX)
-		(void)isPid; /* macOS retains PID interpretation in both modes. */
-		return robotgo_ax_minimize_pid(pid, state);
+		/* macOS keeps the legacy preferred-window lookup in both modes. */
+		return robotgo_ax_minimize_pid(pid, state, isPid == 0);
 	#elif defined(IS_LINUX)
 		(void)pid; (void)state; (void)isPid;
 		return false;

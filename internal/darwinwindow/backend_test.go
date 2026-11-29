@@ -2,6 +2,7 @@ package darwinwindow
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"testing"
 
@@ -98,9 +99,16 @@ func TestBackendRestoresMinimizedWindowWhenFocusedAndMainAreUnavailable(t *testi
 	if err := backend.RestoreMinimizedByPID(1001); err != nil || system.restoredPID != 1001 {
 		t.Fatalf("restore through singleton lookup: %v, PID=%d", err, system.restoredPID)
 	}
-	system.restoreErr = errors.New("ambiguous minimized window")
-	if err := backend.RestoreMinimizedByPID(1001); !errors.Is(err, system.restoreErr) {
-		t.Fatalf("restore discarded the cause: %v", err)
+	system.restoreErr = fmt.Errorf("%w: ambiguous minimized window", errWindowUnavailable)
+	if err := backend.RestoreMinimizedByPID(1001); !errors.Is(err, system.restoreErr) ||
+		!errors.Is(err, windowbackend.ErrWindowNotFound) {
+		t.Fatalf("restore did not report the missing target: %v", err)
+	}
+	system.findErr = ErrUnsupported
+	system.restoreErr = errors.New("Accessibility setter could not complete")
+	if err := backend.RestoreMinimizedByPID(1001); !errors.Is(err, system.restoreErr) ||
+		!errors.Is(err, windowbackend.ErrOperation) || errors.Is(err, windowbackend.ErrUnsupported) {
+		t.Fatalf("restore reported the initial lookup error instead of the setter error: %v", err)
 	}
 	system.restoredPID = 0
 	system.findErr = ErrPermission

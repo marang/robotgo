@@ -47,7 +47,7 @@ func TestNativeAXWindowC(t *testing.T) {
 // legacy headers. Keep their small public-C routing branches tied to that seam.
 func TestNativeAXWindowRouting(t *testing.T) {
 	for _, test := range []struct{ path, start, end, call string }{
-		{"window/goWindow.h", "bool min_window(", "#elif defined(IS_LINUX)", "return robotgo_ax_minimize_pid(pid, state);"},
+		{"window/goWindow.h", "bool min_window(", "#elif defined(IS_LINUX)", "return robotgo_ax_minimize_pid(pid, state, isPid == 0);"},
 		{"window/window.h", "bool close_window_by_PId(", "// CloseWindow", "return robotgo_ax_close_pid(pid);"},
 		{"window/window.h", "bool close_window_by_Id(MData m_data){", "#elif defined(IS_LINUX)", "return robotgo_ax_close_window(m_data.AxID);"},
 		{"native_adapter_cgo.go", "func nativeMinWindow(", "func nativeMaxWindow(", `runtime.GOOS == "darwin" && !nativeDarwinWindowPIDValid(pid)`},

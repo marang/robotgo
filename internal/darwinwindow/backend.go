@@ -14,7 +14,8 @@ var (
 	// ErrPermission reports missing macOS Accessibility permission.
 	ErrPermission = errors.New("Pure-Go macOS window control requires Accessibility permission")
 	// ErrUnsupported reports a window operation without a trustworthy macOS equivalent.
-	ErrUnsupported = errors.New("Pure-Go macOS window operation is unsupported")
+	ErrUnsupported       = errors.New("Pure-Go macOS window operation is unsupported")
+	errWindowUnavailable = errors.New("macOS window is unavailable")
 )
 
 // System abstracts the macOS Accessibility and CoreGraphics calls used by
@@ -288,7 +289,11 @@ func (backend *Backend) RestoreMinimizedByPID(pid int) error {
 		return lookupErr
 	}
 	if err := backend.system.RestoreSingleMinimizedWindow(int32(pid)); err != nil {
-		return errors.Join(lookupErr, classifySystemError(err))
+		kind := windowbackend.ErrOperation
+		if errors.Is(err, errWindowUnavailable) {
+			kind = windowbackend.ErrWindowNotFound
+		}
+		return fmt.Errorf("%w: restore minimized window for pid %d: %w", kind, pid, classifySystemError(err))
 	}
 	return nil
 }

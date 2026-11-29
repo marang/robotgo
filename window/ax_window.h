@@ -80,8 +80,8 @@ static inline AXUIElementRef robotgo_ax_copy_pid_window(uintptr pid) {
     return robotgo_ax_copy_pid_window_for_mutation(pid, false);
 }
 
-static inline bool robotgo_ax_minimize_pid(uintptr pid, bool state) {
-    AXUIElementRef window = robotgo_ax_copy_pid_window_for_mutation(pid, !state);
+static inline bool robotgo_ax_minimize_pid(uintptr pid, bool state, bool allow_pid_restore) {
+    AXUIElementRef window = robotgo_ax_copy_pid_window_for_mutation(pid, allow_pid_restore && !state);
     if (window == NULL) { return false; }
     AXError status = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute,
         state ? kCFBooleanTrue : kCFBooleanFalse);
