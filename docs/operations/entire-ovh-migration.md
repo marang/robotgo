@@ -2,20 +2,21 @@
 
 This record describes the 2026-10-30/31 migration baseline. Current
 repository-owned definitions, privacy policy and replacement prerequisites are
-in the [LAB-460 delivery guide](../../.dagu/README.md). Its dated evidence JSON
-remains byte-exact; historical resource/profile claims below are not a live
-installation baseline. LAB-429/431/432/463 were subsequently integrated through
-native Trails, and the four legacy PRs were closed as superseded.
+in the [LAB-460 delivery guide](../../.dagu/README.md). The linked public JSON
+files are sanitized historical summaries. For current host details and private
+verification, use the authenticated [OVH operations runbook](https://entire.com/et/marang/automation/files/docs/ovh-operations.md?ref=main).
+LAB-429/431/432/463 were subsequently integrated through native Trails, and the
+four legacy PRs were closed as superseded.
 
 [LAB-437](https://linear.app/riotbox/issue/LAB-437), 2026-10-30.
-Source migration and the current normalized OVH runtime are verified. Actual
-CI/security/dependency runs and an automatic scheduler-watch succeeded after
-the central account/home normalization. Three Dagu schedules and the dedicated
-retention timer are active. Source integration is tracked in
+The source migration and normalized runtime passed qualification at the time.
+Actual CI, security and dependency runs and an automatic scheduler watch
+succeeded after the central account normalization. Qualification also checked
+the Dagu schedules and dedicated retention timer. Source integration is tracked in
 [the native LAB-437 Trail](https://entire.com/et/marang/-/trails/4).
 
-The evidence files below retain the initial qualification snapshot, not a
-permanent live baseline. The closeout also admits exactly the reviewed
+The public summaries retain the historical qualification outcomes. The closeout
+also admits exactly the reviewed
 non-executable `.codex/hooks.json` and `.entire/.gitignore` Git blobs introduced
 by Entire activation; every other capture/session/config path stays denied.
 Worker upgrades after account normalization require explicit reconciliation
@@ -32,23 +33,20 @@ surface, not a reason to weaken native authentication.
 
 ## Central account normalization
 
-The current public worker guide and live accounts now use `izoone_automation`
-(`/home/izoone_automation`) and `izoone_workers` (`/home/izoone_workers`), retaining
-the same UIDs/GIDs. The central transaction completed at 21:13 UTC and preserved
-credentials, holds, history, service identities and image layers. Its actor is
-not identified in this task. RobotGo did not overwrite or undo that transaction.
-The central operator also rewrote live fixed DAG paths, retention paths and the
-sealed launcher/driver. An independent offline Go 1.26.10 rebuild of the locally
-normalized source matches both live code hashes exactly; the immutable CI image
-is unchanged. Current helpers use the new boundary and reject legacy profiles.
+The central normalization preserved controller and worker service identities,
+credentials, holds, history and image layers. The operator updated the fixed
+DAG and retention paths and the sealed launcher and driver. An independent
+offline Go 1.26.10 rebuild matched both deployed code hashes exactly. The CI
+image stayed unchanged. The [worker profile summary](../evidence/2026-10-31-entire-ovh/normalized-worker-profile.json)
+records the verified boundary.
 
 An automatic watch failed before private run initialization at 21:07; its exact
 exception was not captured. A probe queued before normalization subsequently
 failed because its immutable old DAG snapshot referenced the removed old home.
 Those failures are retained. Fresh named runs use the current definitions.
-The qualification table below records the successful **normalized** baseline;
-earlier results remain separately archived. Current verified results are in the
-[runtime record](../evidence/2026-10-31-entire-ovh/runtime-verification.json).
+The qualification table below records the successful normalized baseline.
+The [runtime summary](../evidence/2026-10-31-entire-ovh/runtime-verification.json)
+records its verified outcomes.
 
 ## Source identity and publication
 
@@ -63,8 +61,8 @@ Native repository `/et/marang/robotgo` is public, ID
 (`aws-eu-central-1`, EU jurisdiction). Project `marang` reports the same primary
 processing cell and EU region. The original source-transfer HEAD was `main` at
 `700a70e2a55ee27c2a7dbe4f3de80a967f5775b9`.
-[Exact source evidence](../evidence/2026-10-31-entire-ovh/source-verification.json)
-records the refs.
+The [source verification summary](../evidence/2026-10-31-entire-ovh/source-verification.json)
+records the public refs and their hashes.
 
 Entire's public visibility permits authenticated Entire readers; the actual
 anonymous Git advertisement currently returns HTTP 401. The preserved GitHub
@@ -97,12 +95,10 @@ and [worker execution boundary](https://automation.izoone.com/agents/worker-acco
 Verify current authenticated operational state before shared-host changes. Historical provisioning
 examples are not current installation instructions.
 
-Execution is on the existing OVH London, UK worker `izoone-ovh-01`, an explicitly
-accepted non-EU location. DreamHost retains email, domains and DNS. No application
-deployment or release was made.
+Execution was on an OVH worker in London, UK, an accepted non-EU location.
+DreamHost retains email, domains and DNS. The verification covered CI operation.
 
-Trusted SSH provisioning uses the existing persistent `native-activation.lock`
-and a fresh reviewed snapshot. A concurrent Riotbox migration invalidated the
+Provisioning used the shared activation lock and a fresh reviewed snapshot. A concurrent Riotbox migration invalidated the
 initial thirteen-entry snapshot: RobotGo correctly refused without writes.
 The reviewed replacement baseline contained seventeen entries; RobotGo then
 added four held definitions, retaining all existing definitions, holds, helpers,
@@ -162,14 +158,14 @@ in the runtime evidence, rather than becoming a future scheduling baseline.
 
 ## Qualification and local review
 
-Actual Dagu proofs on `izoone-ovh-01`, all for native `main` at `700a70e2`:
+Actual Dagu results for native `main` at `700a70e2`:
 
-| DAG | Run ID | Result |
-| --- | --- | --- |
-| CI | `robotgo-ci-postrename-20261030` | Succeeded, 10m22s |
-| Security | `robotgo-security-postrename-20261030` | Succeeded, 8.6s |
-| Dependencies | `robotgo-dependencies-postrename-20261030` | Succeeded, 11.1s |
-| Automatic watch | `034p6S0lVS3vXYmm9ZNvdh` | Succeeded, `unchanged`, 0.52s; scheduler trigger; no source checkout/container |
+| DAG | Result |
+| --- | --- |
+| CI | Succeeded, 10m22s |
+| Security | Succeeded, 8.6s |
+| Dependencies | Succeeded, 11.1s |
+| Automatic watch | Succeeded with `unchanged` in 0.52s. The scheduler triggered the run without a checkout or container. |
 
 The existing single worker is shared; other projects' jobs were not interrupted.
 No running or queued state counts as a successful proof or a reason to release
@@ -192,14 +188,12 @@ reports the four RobotGo DAGs unsuspended, with no definition errors:
 - Security: `CRON_TZ=Europe/Vienna 17 4 * * 1`.
 - Dependencies: `CRON_TZ=Europe/Vienna 27 4 * * 1`.
 
-[Current runtime results and boundary evidence](../evidence/2026-10-31-entire-ovh/runtime-verification.json)
-and [the normalized qualification attestation](../evidence/2026-10-31-entire-ovh/post-normalization-proof.json)
-bind the four completed runs to the commit, immutable image, exactly reproduced
-sealed profile and success marker. The successful automatic watch was queued by
-the scheduler at 22:22 Vienna and completed after CI at 21:41:01 UTC.
-[Historical runtime results](../evidence/2026-10-31-entire-ovh/runtime-verification-pre-normalization.json)
-and [the original release attestation](../evidence/2026-10-31-entire-ovh/activation-proof-pre-normalization.json)
-retain earlier outcomes and receipt hashes unchanged. Definition/inline/edit-retry requests still return 403;
+The [runtime summary](../evidence/2026-10-31-entire-ovh/runtime-verification.json)
+and [normalized qualification summary](../evidence/2026-10-31-entire-ovh/post-normalization-proof.json)
+record the four completed runs and their source commit. The
+[historical runtime summary](../evidence/2026-10-31-entire-ovh/runtime-verification-pre-normalization.json)
+and [initial activation summary](../evidence/2026-10-31-entire-ovh/activation-proof-pre-normalization.json)
+record earlier outcomes. Definition/inline/edit-retry requests returned 403;
 unknown named parameters return 400 and terminal access returns 404. Live
 cancellation and credential-expiry/refresh were not forced; offline cancellation
 regressions pass. No application deployment or release was used for verification.
