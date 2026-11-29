@@ -111,7 +111,7 @@ func TestMacOSOwnedWindowEvidenceOnBothHostedArchitectures(t *testing.T) {
 		section := macOSWorkflowSection(t, workflow, "  "+job[0]+":\n", "  "+job[1]+":\n")
 		step := macOSWorkflowSection(t, section, "      - name: Verify macOS owned-window lifecycle\n", "      - ")
 		for _, required := range []string{
-			"if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')",
+			"if: ${{ !cancelled() && (success() || steps.macos_capture.outcome == 'failure') && runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/') }}",
 			"run: bash scripts/run-macos-window-evidence.sh",
 		} {
 			if !strings.Contains(step, required) {

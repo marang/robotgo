@@ -103,6 +103,7 @@ func activateDarwinWindowFixture(t *testing.T, ctx context.Context, binary strin
 	t.Helper()
 	fixture := startDarwinWindowFixture(t, ctx, binary, args...)
 	pid := fixture.cmd.Process.Pid
+	fixture.state(t) // Wait for the AppKit event loop before asking Accessibility.
 	inspectDarwinFixtureWindow(t, ctx, pid)
 	if fixture.state(t).Active {
 		// AppKit can activate a newly launched fixture by itself. Use a second
@@ -121,6 +122,7 @@ func activateDarwinWindowFixture(t *testing.T, ctx context.Context, binary strin
 		if peer.control(t, fmt.Sprintf("yield %d\n", pid)) != "yielded" {
 			t.Fatal("active peer fixture did not yield to the test target")
 		}
+		t.Log("established inactive target with an owned AppKit peer")
 	}
 	fixture.waitForState(t, "an inactive visible window before activation", func(state darwinWindowFixtureState) bool {
 		return !state.Active && state.Visible && !state.Minimized && !state.Closed
