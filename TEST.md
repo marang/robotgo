@@ -47,6 +47,10 @@ It is safe to run from an interactive developer session: real desktop
 mutation is excluded unless the explicit integration tag and environment gate
 are both enabled.
 
+The CGO capture conversion tests use C-owned synthetic bitmaps. They check
+conversion errors, native bitmap release, and context cancellation without
+connecting to a desktop.
+
 Windows clipboard transaction/ownership fixtures run hermetically on every host:
 
 ```bash

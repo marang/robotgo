@@ -27,18 +27,9 @@ func CaptureGo(args ...int) (Bitmap, error) {
 	return ownedBitmapFromC(bit)
 }
 
-// CaptureImg capture the screen and return image.Image, error
+// CaptureImg captures the screen and returns any capture or conversion error.
 func CaptureImg(args ...int) (image.Image, error) {
-	if img, handled, err := platformCaptureImgFallback(args...); handled {
-		return img, err
-	}
-	bit, err := CaptureScreen(args...)
-	if err != nil {
-		return nil, err
-	}
-	defer FreeBitmap(bit)
-
-	return ToImage(bit), nil
+	return captureImg(true, captureScreen, FreeBitmap, args...)
 }
 
 // CaptureImgNative captures through the session's native backend without
@@ -46,16 +37,23 @@ func CaptureImg(args ...int) (image.Image, error) {
 // screencopy only; callers may choose an already-authorized portal fallback
 // explicitly after inspecting the returned error.
 func CaptureImgNative(args ...int) (image.Image, error) {
-	if img, handled, err := platformCaptureImgNativeFallback(args...); handled {
+	return captureImg(false, captureScreen, FreeBitmap, args...)
+}
+
+func captureImg(allowPortal bool, capture func(bool, ...int) (CBitmap, error), release func(CBitmap), args ...int) (image.Image, error) {
+	fallback := platformCaptureImgFallback
+	if !allowPortal {
+		fallback = platformCaptureImgNativeFallback
+	}
+	if img, handled, err := fallback(args...); handled {
 		return img, err
 	}
-	bit, err := captureScreen(false, args...)
+	bit, err := capture(allowPortal, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer FreeBitmap(bit)
-
-	return ToImage(bit), nil
+	defer release(bit)
+	return captureImageFromBitmap(bit)
 }
 
 // CaptureImgNativeContext captures through the native backend while honoring
@@ -71,12 +69,28 @@ func CaptureImgNativeContext(ctx context.Context, args ...int) (image.Image, err
 	if runtime.GOOS != "linux" || selectedDisplayServer() != DisplayServerWayland {
 		return CaptureImgNative(args...)
 	}
+	return captureImgWaylandContext(ctx, captureScreenWaylandNativeContext, FreeBitmap, args...)
+}
 
-	bit, err := captureScreenWaylandNativeContext(ctx, args...)
+func captureImgWaylandContext(ctx context.Context, capture func(context.Context, ...int) (CBitmap, error), release func(CBitmap), args ...int) (image.Image, error) {
+	bit, err := capture(ctx, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer FreeBitmap(bit)
-	img := ToImage(bit)
-	return finishNativeContextCapture(ctx, img)
+	defer release(bit)
+	img, err := captureImageFromBitmap(bit)
+	// Cancellation still takes precedence and discards any converted pixels.
+	img, contextErr := finishNativeContextCapture(ctx, img)
+	if contextErr != nil {
+		return nil, contextErr
+	}
+	return img, err
+}
+
+func captureImageFromBitmap(bit CBitmap) (image.Image, error) {
+	img, err := ToRGBAE(bit)
+	if err != nil {
+		return nil, err
+	}
+	return img, nil
 }

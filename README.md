@@ -889,6 +889,9 @@ coordinate overflow, and a non-zero origin combined with a
 `0x0` full-screen request are rejected before a portal request is created.
 Explicit regions whose 32-bit RGBA buffer would exceed 512 MiB are also
 rejected before a backend allocates capture memory.
+In CGO builds, `CaptureImg`, `CaptureImgNative`, and `CaptureImgNativeContext`
+return a nil image and the conversion error when a native bitmap cannot be
+converted. The legacy `ToImage` helper returns nil for an invalid bitmap.
 
 On Linux, `GetPixelColor` and `GetPxColor` use the selected capture backend for
 a 1x1 region. Out-of-bounds coordinates and capture failures therefore return
