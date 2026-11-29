@@ -23,6 +23,9 @@ NATIVE_CASES = {
     ('nocgo (macOS-latest)', 'macos-26-intel'),
     ('nocgo (windows-latest)', 'windows-latest'),
 }
+MIRROR_CASES = NATIVE_CASES - {('test (macOS-latest)', 'macos-15')} | {
+    ('test (macOS-latest)', 'macos-26'),
+}
 
 
 def expression(value, ref, release_validation=False):
@@ -110,7 +113,7 @@ class NativeWorkflowTests(unittest.TestCase):
 
     def test_exact_commit_mirror_runs_only_four_native_jobs(self):
         ref = 'refs/heads/ci/entire/' + 'a' * 40
-        self.assertEqual(scheduled_cases(self.workflow, ref), NATIVE_CASES)
+        self.assertEqual(scheduled_cases(self.workflow, ref), MIRROR_CASES)
         self.assertEqual(self.workflow['jobs']['test']['runs-on'],
                          '${{ matrix.runner || matrix.os }}')
         self.assertEqual(self.workflow['jobs']['nocgo']['runs-on'],
@@ -118,8 +121,9 @@ class NativeWorkflowTests(unittest.TestCase):
 
     def test_release_validation_keeps_full_matrix_on_the_mirror_ref(self):
         ref = 'refs/heads/ci/entire/' + 'a' * 40
-        expected = scheduled_cases(self.workflow, 'refs/heads/main')
-        self.assertGreater(len(expected), len(NATIVE_CASES))
+        linux = scheduled_cases(self.workflow, 'refs/heads/main') - NATIVE_CASES
+        expected = MIRROR_CASES | linux
+        self.assertGreater(len(expected), len(MIRROR_CASES))
         self.assertEqual(scheduled_cases(self.workflow, ref, release_validation=True), expected)
 
     def test_native_build_modes_and_required_runtime_commands_remain(self):

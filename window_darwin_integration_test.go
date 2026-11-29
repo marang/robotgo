@@ -42,7 +42,8 @@ func TestDarwinWindowRuntime(t *testing.T) {
 		t.Skip("requires an isolated macOS GUI runner with Accessibility granted")
 	}
 	binary := os.Getenv("ROBOTGO_DARWIN_WINDOW_FIXTURE")
-	if !filepath.IsAbs(binary) {
+	peerBinary := os.Getenv("ROBOTGO_DARWIN_FOCUS_FIXTURE")
+	if !filepath.IsAbs(binary) || !filepath.IsAbs(peerBinary) {
 		t.Fatal("run the owned AppKit fixture through scripts/run-macos-window-evidence.sh")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -52,7 +53,7 @@ func TestDarwinWindowRuntime(t *testing.T) {
 	}
 
 	t.Run("owned-window-lifecycle", func(t *testing.T) {
-		fixture := activateDarwinWindowFixture(t, ctx, binary)
+		fixture := activateDarwinWindowFixture(t, ctx, binary, peerBinary)
 		pid := fixture.cmd.Process.Pid
 		if err := MinWindowE(pid, true); err != nil {
 			t.Fatalf("minimize owned fixture: %v", err)
@@ -78,7 +79,7 @@ func TestDarwinWindowRuntime(t *testing.T) {
 	})
 
 	t.Run("owned-input", func(t *testing.T) {
-		fixture := activateDarwinWindowFixture(t, ctx, binary, "--pointer-target")
+		fixture := activateDarwinWindowFixture(t, ctx, binary, peerBinary, "--pointer-target")
 		pid := fixture.cmd.Process.Pid
 		bounds := inspectDarwinFixtureWindow(t, ctx, pid)
 		exerciseDarwinFixtureInput(t, fixture, pid, bounds)
@@ -99,7 +100,7 @@ func TestDarwinWindowRuntime(t *testing.T) {
 	})
 }
 
-func activateDarwinWindowFixture(t *testing.T, ctx context.Context, binary string, args ...string) *darwinWindowFixture {
+func activateDarwinWindowFixture(t *testing.T, ctx context.Context, binary, peerBinary string, args ...string) *darwinWindowFixture {
 	t.Helper()
 	fixture := startDarwinWindowFixture(t, ctx, binary, args...)
 	pid := fixture.cmd.Process.Pid
@@ -108,7 +109,7 @@ func activateDarwinWindowFixture(t *testing.T, ctx context.Context, binary strin
 	if fixture.state(t).Active {
 		// AppKit can activate a newly launched fixture by itself. Use a second
 		// owned process for the focus handoff so ActivePid must change the state.
-		peer := startDarwinWindowFixture(t, ctx, binary)
+		peer := startDarwinWindowFixture(t, ctx, peerBinary)
 		if !peer.state(t).Active {
 			response := fixture.control(t, fmt.Sprintf("yield %d\n", peer.cmd.Process.Pid))
 			if response != "yielded" && response != "inactive" {

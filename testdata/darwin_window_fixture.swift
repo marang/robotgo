@@ -100,8 +100,13 @@ FileHandle.standardInput.readabilityHandler = { handle in
             if parts.count == 2, parts[0] == "yield" {
                 guard #available(macOS 14.0, *), let pid = Int32(parts[1]),
                       let peer = NSRunningApplication(processIdentifier: pid),
-                      let executable = NSRunningApplication.current.executableURL,
-                      peer.executableURL == executable else { exit(1) }
+                      let ownIdentifier = Bundle.main.bundleIdentifier,
+                      let peerIdentifier = peer.bundleIdentifier, let peerBundle = peer.bundleURL,
+                      Set([ownIdentifier, peerIdentifier]) == ["com.izoone.robotgo.test.window",
+                                                               "com.izoone.robotgo.test.focus"],
+                      peerBundle.deletingLastPathComponent().resolvingSymlinksInPath() ==
+                        Bundle.main.bundleURL.deletingLastPathComponent().resolvingSymlinksInPath()
+                else { exit(1) }
                 let active = application.isActive
                 if active { application.yieldActivation(to: peer) }
                 FileHandle.standardOutput.write(Data((active ? "yielded\n" : "inactive\n").utf8))
