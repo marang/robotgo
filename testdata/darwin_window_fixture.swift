@@ -90,12 +90,23 @@ FileHandle.standardInput.readabilityHandler = { handle in
             guard var reply = try? JSONEncoder().encode(state) else { exit(1) }
             reply.append(10)
             FileHandle.standardOutput.write(reply)
-        } else if request == Data("background\n".utf8) {
-            if application.isActive { application.deactivate() }
-            FileHandle.standardOutput.write(Data("backgrounding\n".utf8))
+        } else if request == Data("activate\n".utf8) {
+            guard #available(macOS 14.0, *) else { exit(1) }
+            application.activate()
+            FileHandle.standardOutput.write(Data("requested\n".utf8))
         } else {
             guard let command = String(data: request, encoding: .utf8) else { exit(1) }
             let parts = command.split(whereSeparator: \.isWhitespace)
+            if parts.count == 2, parts[0] == "yield" {
+                guard #available(macOS 14.0, *), let pid = Int32(parts[1]),
+                      let peer = NSRunningApplication(processIdentifier: pid),
+                      let executable = NSRunningApplication.current.executableURL,
+                      peer.executableURL == executable else { exit(1) }
+                let active = application.isActive
+                if active { application.yieldActivation(to: peer) }
+                FileHandle.standardOutput.write(Data((active ? "yielded\n" : "inactive\n").utf8))
+                return
+            }
             guard parts.count == 3, parts[0] == "point",
                   let x = Int(parts[1]), let y = Int(parts[2]) else { exit(1) }
             let reply = pointerVisibility(window, CGPoint(x: CGFloat(x), y: CGFloat(y))) + "\n"

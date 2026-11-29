@@ -102,16 +102,26 @@ func TestDarwinWindowRuntime(t *testing.T) {
 func activateDarwinWindowFixture(t *testing.T, ctx context.Context, binary string, args ...string) *darwinWindowFixture {
 	t.Helper()
 	fixture := startDarwinWindowFixture(t, ctx, binary, args...)
-	if fixture.state(t).Active {
-		if _, err := io.WriteString(fixture.input, "background\n"); err != nil {
-			t.Fatalf("request that the child app deactivate itself: %v", err)
-		}
-		if !fixture.output.Scan() || fixture.output.Text() != "backgrounding" {
-			t.Fatal("child app did not acknowledge its deactivation request")
-		}
-	}
 	pid := fixture.cmd.Process.Pid
 	inspectDarwinFixtureWindow(t, ctx, pid)
+	if fixture.state(t).Active {
+		// AppKit can activate a newly launched fixture by itself. Use a second
+		// owned process for the focus handoff so ActivePid must change the state.
+		peer := startDarwinWindowFixture(t, ctx, binary)
+		if !peer.state(t).Active {
+			response := fixture.control(t, fmt.Sprintf("yield %d\n", peer.cmd.Process.Pid))
+			if response != "yielded" && response != "inactive" {
+				t.Fatalf("unexpected response from the target fixture during focus handoff: %q", response)
+			}
+			if peer.control(t, "activate\n") != "requested" {
+				t.Fatal("peer fixture did not request activation")
+			}
+		}
+		peer.waitForState(t, "peer activation", func(state darwinWindowFixtureState) bool { return state.Active })
+		if peer.control(t, fmt.Sprintf("yield %d\n", pid)) != "yielded" {
+			t.Fatal("active peer fixture did not yield to the test target")
+		}
+	}
 	fixture.waitForState(t, "an inactive visible window before activation", func(state darwinWindowFixtureState) bool {
 		return !state.Active && state.Visible && !state.Minimized && !state.Closed
 	})
@@ -254,6 +264,17 @@ func startDarwinWindowFixture(t *testing.T, ctx context.Context, binary string, 
 func (fixture *darwinWindowFixture) wait() error {
 	fixture.waited = true
 	return fixture.cmd.Wait()
+}
+
+func (fixture *darwinWindowFixture) control(t *testing.T, command string) string {
+	t.Helper()
+	if _, err := io.WriteString(fixture.input, command); err != nil {
+		t.Fatalf("send focus command to owned fixture: %v", err)
+	}
+	if !fixture.output.Scan() {
+		t.Fatal("owned fixture did not respond to focus command")
+	}
+	return fixture.output.Text()
 }
 
 func (fixture *darwinWindowFixture) state(t *testing.T) darwinWindowFixtureState {
