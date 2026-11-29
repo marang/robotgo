@@ -103,7 +103,7 @@ and reviewed. See
 [Public Go API Compatibility](docs/compatibility/public-api.md) for scope,
 exclusions, and the update command.
 
-macOS CI uses one ARM64 VM per PR: `test (macOS-latest)` pins the supported
+macOS CI uses one ARM64 VM per workflow run. `test (macOS-latest)` pins the supported
 `macos-15` ARM64 image and runs its native build, tests and `darwin-cgo` API
 gate, followed by the complete Pure-Go suite
 and input preflight on that same ARM64 host. The separate

@@ -25,11 +25,12 @@ NATIVE_CASES = {
 }
 
 
-def expression(value, ref):
+def expression(value, ref, release_validation=False):
     """Evaluate only the expression subset used for event routing."""
     if not isinstance(value, str) or not value.startswith('${{'):
         return value
     source = value[3:-2].strip().replace('github.ref', 'ref')
+    source = source.replace('inputs.release-validation', 'release_validation')
     source = source.replace('&&', ' and ').replace('||', ' or ')
     source = re.sub(r'!(?!=)', 'not ', source).strip()
     tree = ast.parse(source, mode='eval')
@@ -38,20 +39,21 @@ def expression(value, ref):
     if any(not isinstance(node, allowed) for node in ast.walk(tree)):
         raise AssertionError(f'unsupported routing expression: {value}')
     return eval(compile(tree, '<workflow routing>', 'eval'), {'__builtins__': {}}, {
-        'ref': ref, 'startsWith': str.startswith, 'fromJSON': json.loads,
+        'ref': ref, 'release_validation': release_validation,
+        'startsWith': str.startswith, 'fromJSON': json.loads,
     })
 
 
-def scheduled_cases(workflow, ref):
+def scheduled_cases(workflow, ref, release_validation=False):
     cases = set()
     for job_id, job in workflow['jobs'].items():
-        if not expression(job.get('if', True), ref):
+        if not expression(job.get('if', True), ref, release_validation):
             continue
         matrix = job.get('strategy', {}).get('matrix')
         if matrix is None:
             cases.add((job_id, job['runs-on']))
             continue
-        rows = [{'os': os} for os in expression(matrix['os'], ref)]
+        rows = [{'os': os} for os in expression(matrix['os'], ref, release_validation)]
         for extra in matrix.get('include', []):
             matches = [row for row in rows if row['os'] == extra['os']]
             if not matches:
@@ -60,7 +62,7 @@ def scheduled_cases(workflow, ref):
                 row.update(extra)
         for row in rows:
             name = job['name'].replace('${{ matrix.os }}', row['os'])
-            cases.add((name, expression(row.get('runner', row['os']), ref)))
+            cases.add((name, expression(row.get('runner', row['os']), ref, release_validation)))
     return cases
 
 
@@ -88,10 +90,13 @@ class NativeWorkflowTests(unittest.TestCase):
         cls.workflow = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
 
     def test_original_events_and_explicit_mirror_namespace(self):
-        self.assertEqual(self.workflow['on'], {
-            'push': {'branches': ['main', 'ci/entire/**'], 'tags': ['v*']},
-            'pull_request': '',
-        })
+        on = self.workflow['on']
+        self.assertEqual(set(on), {'push', 'pull_request', 'workflow_call'})
+        self.assertEqual(on['push'], {'branches': ['main', 'ci/entire/**'], 'tags': ['v*']})
+        self.assertEqual(on['pull_request'], '')
+        release_validation = on['workflow_call']['inputs']['release-validation']
+        self.assertEqual(release_validation['type'], 'boolean')
+        self.assertEqual(release_validation['default'], 'false')
         self.assertEqual(self.workflow['permissions'], {'contents': 'read'})
 
     def test_ordinary_events_keep_all_original_cases_and_context_names(self):
@@ -105,14 +110,17 @@ class NativeWorkflowTests(unittest.TestCase):
 
     def test_exact_commit_mirror_runs_only_four_native_jobs(self):
         ref = 'refs/heads/ci/entire/' + 'a' * 40
-        expected = (NATIVE_CASES - {('test (macOS-latest)', 'macos-15')}) | {
-            ('test (macOS-latest)', 'macos-26'),
-        }
-        self.assertEqual(scheduled_cases(self.workflow, ref), expected)
+        self.assertEqual(scheduled_cases(self.workflow, ref), NATIVE_CASES)
         self.assertEqual(self.workflow['jobs']['test']['runs-on'],
                          '${{ matrix.runner || matrix.os }}')
         self.assertEqual(self.workflow['jobs']['nocgo']['runs-on'],
                          '${{ matrix.runner || matrix.os }}')
+
+    def test_release_validation_keeps_full_matrix_on_the_mirror_ref(self):
+        ref = 'refs/heads/ci/entire/' + 'a' * 40
+        expected = scheduled_cases(self.workflow, 'refs/heads/main')
+        self.assertGreater(len(expected), len(NATIVE_CASES))
+        self.assertEqual(scheduled_cases(self.workflow, ref, release_validation=True), expected)
 
     def test_native_build_modes_and_required_runtime_commands_remain(self):
         steps = {
