@@ -183,6 +183,18 @@ jobs:
     if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/hyprland-e2e.yml
 
+  go-checks:
+    name: Release Go checks
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/go.yml
+    with:
+      release-validation: true
+
+  x11-check:
+    name: Release X11 check
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/x11-default-suite.yml
+
   protected-checks:
     if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
     needs:
@@ -191,6 +203,8 @@ jobs:
       - portal-input-evidence
       - hyprland-window-evidence
       - release-evidence-validation
+      - go-checks
+      - x11-check
     runs-on: ubuntu-latest
     timeout-minutes: 12
     permissions:
@@ -216,12 +230,18 @@ jobs:
             : > "$output/rows.jsonl"
             pending=0
             while IFS= read -r check_name; do
-              row="$(jq -c --arg name "$check_name" '
-                [.check_runs[] | select(.name == $name)] |
-                sort_by(.started_at // .completed_at // "") |
-                last |
+              row="$(jq -c --arg name "$check_name" --arg sha "$GITHUB_SHA" \
+                --arg job_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/job/" '
+                [.check_runs[] | select(.head_sha == $sha and .app.slug == "github-actions")] as $checks |
+                ([$checks[] | select(
+                  (.name == ("Release Go checks / " + $name) or
+                   .name == ("Release X11 check / " + $name)) and
+                  ((.html_url // "") | startswith($job_url))
+                )] | sort_by(.started_at // .completed_at // "") | last) //
+                ([$checks[] | select(.name == $name)] |
+                 sort_by(.started_at // .completed_at // "") | last) |
                 if . == null then empty else {
-                  name: .name,
+                  name: $name,
                   conclusion: .conclusion,
                   provider: .app.slug,
                   url: .html_url

@@ -1452,6 +1452,13 @@ The current post-freeze 29-check contract passes on the exact published tag in
 [`v1.0.0-rc.2` Release Evidence run 37110542971](https://github.com/marang/robotgo/actions/runs/37110542971)
 at commit `60aa3a44522492a341e6d5b55df7a2fa99ef57b1`.
 
+For a release candidate on the immutable GitHub CI ref, dispatch
+`sway-e2e.yml` on the same ref before dispatching `release-evidence.yml`.
+The release workflow runs the full Go and X11 suites even on the CI ref,
+where ordinary pushes run only the macOS and Windows Go jobs. Keep all 29
+required check names and all six release snapshot cells. Verify the two
+workflows' head SHA against canonical Entire before using their results.
+
 On a clean Linux native checkout, reproduce the generator/verifier path with:
 
 ```bash

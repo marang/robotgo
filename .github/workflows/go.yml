@@ -4,6 +4,12 @@ on:
     branches: [main, 'ci/entire/**']
     tags: ['v*']
   pull_request:
+  workflow_call:
+    inputs:
+      release-validation:
+        description: Run the full Go matrix for exact-source release evidence
+        type: boolean
+        default: false
 
 env:
   GOLANGCI_LINT_VERSION: v2.15.0
@@ -17,7 +23,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   api-compat:
-    if: ${{ !startsWith(github.ref, 'refs/heads/ci/entire/') }}
+    if: ${{ inputs.release-validation || !startsWith(github.ref, 'refs/heads/ci/entire/') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,7 +54,7 @@ jobs:
             -variant darwin-nocgo \
             -variant darwin-nocgo-amd64
   vet:
-    if: ${{ !startsWith(github.ref, 'refs/heads/ci/entire/') }}
+    if: ${{ inputs.release-validation || !startsWith(github.ref, 'refs/heads/ci/entire/') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,7 +77,7 @@ jobs:
           CGO_ENABLED: "0"
         run: go vet ./...
   race:
-    if: ${{ !startsWith(github.ref, 'refs/heads/ci/entire/') }}
+    if: ${{ inputs.release-validation || !startsWith(github.ref, 'refs/heads/ci/entire/') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -92,7 +98,7 @@ jobs:
       - name: Stress race-testable Pure-Go X11 core
         run: go test -race -count=20 -timeout=2m ./internal/x11input
   sanitizer:
-    if: ${{ !startsWith(github.ref, 'refs/heads/ci/entire/') }}
+    if: ${{ inputs.release-validation || !startsWith(github.ref, 'refs/heads/ci/entire/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -117,7 +123,7 @@ jobs:
       - name: Run hermetic Wayland ownership paths with sanitizers
         run: scripts/run-wayland-sanitizer-tests.sh
   lint:
-    if: ${{ !startsWith(github.ref, 'refs/heads/ci/entire/') }}
+    if: ${{ inputs.release-validation || !startsWith(github.ref, 'refs/heads/ci/entire/') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -150,7 +156,7 @@ jobs:
       fail-fast: false
       matrix:
         # Exact Entire commits use GitHub only for retained native platforms.
-        os: ${{ fromJSON(startsWith(github.ref, 'refs/heads/ci/entire/') && '["macOS-latest", "windows-latest"]' || '["ubuntu-latest", "macOS-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(!inputs.release-validation && startsWith(github.ref, 'refs/heads/ci/entire/') && '["macOS-latest", "windows-latest"]' || '["ubuntu-latest", "macOS-latest", "windows-latest"]') }}
         include:
           - os: macOS-latest
             runner: ${{ startsWith(github.ref, 'refs/heads/ci/entire/') && 'macos-26' || 'macos-15' }}
@@ -236,7 +242,7 @@ jobs:
       fail-fast: false
       matrix:
         # Exact Entire commits use GitHub only for retained native platforms.
-        os: ${{ fromJSON(startsWith(github.ref, 'refs/heads/ci/entire/') && '["macOS-latest", "windows-latest"]' || '["ubuntu-latest", "macOS-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(!inputs.release-validation && startsWith(github.ref, 'refs/heads/ci/entire/') && '["macOS-latest", "windows-latest"]' || '["ubuntu-latest", "macOS-latest", "windows-latest"]') }}
         include:
           - os: macOS-latest
             runner: macos-26-intel
@@ -349,7 +355,7 @@ jobs:
               done
             '
   x11-backend-evidence:
-    if: ${{ !startsWith(github.ref, 'refs/heads/ci/entire/') }}
+    if: ${{ inputs.release-validation || !startsWith(github.ref, 'refs/heads/ci/entire/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -447,7 +453,7 @@ jobs:
             cat "$RUNNER_TEMP/x11-backend-evidence/summary.md" >> "$GITHUB_STEP_SUMMARY"
           fi
   ocr:
-    if: ${{ !startsWith(github.ref, 'refs/heads/ci/entire/') }}
+    if: ${{ inputs.release-validation || !startsWith(github.ref, 'refs/heads/ci/entire/') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -467,7 +473,7 @@ jobs:
       - name: Check OCR public API invariance
         run: go run ./internal/cmd/apicompat -variant linux-cgo-ocr
   wayland-integration:
-    if: ${{ !startsWith(github.ref, 'refs/heads/ci/entire/') }}
+    if: ${{ inputs.release-validation || !startsWith(github.ref, 'refs/heads/ci/entire/') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
