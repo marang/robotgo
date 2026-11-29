@@ -197,6 +197,10 @@ jobs:
         if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
         timeout-minutes: 6
         run: bash scripts/run-macos-capture-evidence.sh
+      - name: Verify macOS owned-window lifecycle
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
+        timeout-minutes: 6
+        run: bash scripts/run-macos-window-evidence.sh
       - name: Build
         run: go build -v .
       - name: Test
@@ -277,6 +281,10 @@ jobs:
         if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
         timeout-minutes: 6
         run: bash scripts/run-macos-capture-evidence.sh
+      - name: Verify macOS owned-window lifecycle
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
+        timeout-minutes: 6
+        run: bash scripts/run-macos-window-evidence.sh
       - name: Test Pure-Go build
         env:
           CGO_ENABLED: "0"
