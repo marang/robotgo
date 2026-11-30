@@ -2,7 +2,9 @@ package scripts
 
 import (
 	"go/build"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -58,47 +60,94 @@ func TestNativeDialogsRequireEachResponse(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("jq not available for shell fixture")
 	}
-	// Neither fake command can discover a display or launch a UI. Drive the
-	// real receipt parser with complete, skipped, and failed Go results.
-	const fixture = `
-export RUNNER_ENVIRONMENT=github-hosted GITHUB_REPOSITORY=marang/robotgo
-export GITHUB_SHA=1234567890123456789012345678901234567890
-export GITHUB_REF=refs/heads/ci/entire/$GITHUB_SHA
-export TEST_OS=$1 TEST_CASE=$2
-git() { if [[ $TEST_CASE == stale ]]; then echo stale; else echo "$GITHUB_SHA"; fi; }
-go() {
-  if [[ $1 == env ]]; then echo "$TEST_OS"; return; fi
-  [[ $CGO_ENABLED == 0 ]] || return 1
-  if [[ $TEST_OS == windows ]]; then
-    [[ $ROBOTGO_REQUIRE_WINDOWS_ALERT_INTEGRATION == 1 ]] || return 1
+	// The command shims cannot discover a display or launch UI. Sourcing the
+	// script in an if condition models shells that suppress errexit in compound
+	// contexts, so every security guard must fail explicitly.
+	const gitShim = `#!/bin/sh
+if [ "$TEST_CASE" = git-error ]; then exit 41; fi
+if [ "$TEST_CASE" = stale ]; then printf '%s\n' stale; else printf '%s\n' "$GITHUB_SHA"; fi
+`
+	const goShim = `#!/bin/sh
+printf '%s\n' go >>"$TEST_TRACE"
+if [ "$1" = env ]; then printf '%s\n' "$TEST_OS"; exit 0; fi
+[ "$CGO_ENABLED" = 0 ] || exit 1
+case "$TEST_OS:$*" in
+  windows:*)
+    [ "$ROBOTGO_REQUIRE_WINDOWS_ALERT_INTEGRATION" = 1 ] || exit 1
     suite=TestPureGoWindowsAlertRuntime
-    cases=("" /Accept /Cancel /TitlebarClose /CancelCleanup)
-  elif [[ ${!#} == ./internal/darwinalert ]]; then
+    cases=' /Accept /Cancel /TitlebarClose /CancelCleanup'
+    ;;
+  darwin:*' ./internal/darwinalert')
     suite=TestPureGoDarwinAlertOwnedNotificationCancel
-    cases=("")
-  else
-    [[ $ROBOTGO_REQUIRE_DARWIN_ALERT_INTEGRATION == 1 ]] || return 1
+    cases=''
+    ;;
+  darwin:*)
+    [ "$ROBOTGO_REQUIRE_DARWIN_ALERT_INTEGRATION" = 1 ] || exit 1
     suite=TestPureGoDarwinAlertIntegration
-    cases=("" /Accept /Reject /CancelCleanup /Abort)
-  fi
-  for scenario in "${cases[@]}"; do
-    action=pass
-    if [[ $TEST_CASE == skip && ( $scenario == /Accept ) ]]; then action=skip; fi
-    printf '{"Action":"%s","Test":"%s%s"}\n' "$action" "$suite" "$scenario"
-  done
-  [[ $TEST_CASE != failure ]]
-}
-export -f git go
-exec bash ./check-native-dialogs.sh
+    cases=' /Accept /Reject /CancelCleanup /Abort'
+    ;;
+esac
+printf '{"Action":"pass","Test":"%s"}\n' "$suite"
+for scenario in $cases; do
+  action=pass
+  if [ "$TEST_CASE" = skip ] && [ "$scenario" = /Accept ]; then action=skip; fi
+  printf '{"Action":"%s","Test":"%s%s"}\n' "$action" "$suite" "$scenario"
+done
+[ "$TEST_CASE" != failure ]
 `
 	for _, osName := range []string{"darwin", "windows"} {
-		for _, condition := range []string{"complete", "skip", "failure", "stale"} {
+		for _, condition := range []string{
+			"complete", "skip", "failure", "runner", "repository", "sha", "ref", "git-error", "stale",
+		} {
 			t.Run(osName+"/"+condition, func(t *testing.T) {
-				cmd := exec.Command("bash", "-c", fixture, "fixture", osName, condition)
+				bin := t.TempDir()
+				writeNativeDialogShim(t, filepath.Join(bin, "git"), gitShim)
+				writeNativeDialogShim(t, filepath.Join(bin, "go"), goShim)
+				trace := filepath.Join(bin, "go-called")
+				sha := "1234567890123456789012345678901234567890"
+				runner, repository, ref := "github-hosted", "marang/robotgo", "refs/heads/ci/entire/"+sha
+				switch condition {
+				case "runner":
+					runner = "self-hosted"
+				case "repository":
+					repository = "foreign/repository"
+				case "sha":
+					sha = "not-a-sha"
+				case "ref":
+					ref = "refs/heads/main"
+				}
+				guardRejected := condition == "runner" || condition == "repository" || condition == "sha" ||
+					condition == "ref" || condition == "git-error" || condition == "stale"
+				command := "exec bash ./check-native-dialogs.sh"
+				if guardRejected {
+					command = "if . ./check-native-dialogs.sh; then exit 0; else exit $?; fi"
+				}
+				cmd := exec.Command("bash", "-c", command)
+				cmd.Env = []string{
+					"PATH=" + bin + ":" + os.Getenv("PATH"),
+					"BASH_COMPAT=32",
+					"RUNNER_ENVIRONMENT=" + runner,
+					"GITHUB_REPOSITORY=" + repository,
+					"GITHUB_SHA=" + sha,
+					"GITHUB_REF=" + ref,
+					"TEST_OS=" + osName,
+					"TEST_CASE=" + condition,
+					"TEST_TRACE=" + trace,
+				}
 				if out, err := cmd.CombinedOutput(); (err == nil) != (condition == "complete") {
 					t.Fatalf("gate: %v: %s", err, out)
 				}
+				if _, err := os.Stat(trace); guardRejected && !os.IsNotExist(err) {
+					t.Fatalf("rejected guard reached go/GUI path: %v", err)
+				}
 			})
 		}
+	}
+}
+
+func writeNativeDialogShim(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
 	}
 }

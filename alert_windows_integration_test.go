@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,6 +94,13 @@ func runWindowsAlertChild(t *testing.T, action string) {
 	}
 	waitErr := cmd.Wait()
 	waited = true
+	failureStage := "not-reported"
+	var exitErr *exec.ExitError
+	if errors.As(waitErr, &exitErr) {
+		if stage, ok := windowsAlertFixtureStageForExitCode(exitErr.ExitCode()); ok {
+			failureStage = stage
+		}
+	}
 	// Keep a waitable handle for the exact process (not a PID lookup after
 	// exit). Win32 termination destroys every window owned by its threads.
 	state, err := windows.WaitForSingleObject(process, 1000)
@@ -100,7 +108,8 @@ func runWindowsAlertChild(t *testing.T, action string) {
 		t.Fatalf("dialog helper remained alive: wait=%d, error=%v", state, err)
 	}
 	if err := scanner.Err(); err != nil || !ready {
-		t.Fatalf("fixture did not verify its modal dialog: read=%v, wait=%v, context=%v", err, waitErr, ctx.Err())
+		t.Fatalf("fixture did not verify its modal dialog: stage=%s read=%v, wait=%v, context=%v",
+			failureStage, err, waitErr, ctx.Err())
 	}
 	if action == "CancelCleanup" {
 		if !errors.Is(ctx.Err(), context.Canceled) || waitErr == nil || received {
@@ -109,7 +118,7 @@ func runWindowsAlertChild(t *testing.T, action string) {
 		return
 	}
 	if waitErr != nil || !received {
-		t.Fatalf("self-owned dialog did not return the expected result: %v", waitErr)
+		t.Fatalf("self-owned dialog did not return the expected result: stage=%s wait=%v", failureStage, waitErr)
 	}
 }
 
@@ -131,7 +140,10 @@ func TestWindowsAlertFixtureChild(t *testing.T) {
 		t.Fatal("invalid fixture action")
 	}
 	go func() { var b [1]byte; _, _ = os.Stdin.Read(b[:]); os.Exit(11) }()
-	guard := time.AfterFunc(12*time.Second, func() { os.Exit(12) })
+	var stage atomic.Uint32
+	guard := time.AfterFunc(12*time.Second, func() {
+		os.Exit(windowsAlertStageExitBase + int(stage.Load()))
+	})
 	defer guard.Stop()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -148,29 +160,41 @@ func TestWindowsAlertFixtureChild(t *testing.T) {
 			return 0
 		}
 		dialog := win.GetActiveWindow()
+		if dialog == 0 {
+			return 0
+		}
+		stage.Store(uint32(windowsAlertStageActiveWindow))
 		if !ownedDialogClass(dialog, tid, pid, "#32770") || !win.IsWindowVisible(dialog) ||
-			!dialogTextMatches(dialog, title) || !ownedDialogMessage(dialog, tid, pid) {
+			!dialogTextMatches(dialog, title) {
 			return 0
 		}
-		ok, cancelButton := win.GetDlgItem(dialog, alertIDOK), win.GetDlgItem(dialog, alertIDCancel)
-		ownedButton := func(button win.HWND) bool {
-			return ownedDialogClass(button, tid, pid, "Button") && win.GetParent(button) == dialog && win.IsWindowVisible(button)
-		}
-		if !ownedButton(ok) || (twoButtons && !ownedButton(cancelButton)) ||
-			(!twoButtons && cancelButton != 0 && win.IsWindowVisible(cancelButton)) {
+		stage.Store(uint32(windowsAlertStageDialogIdentity))
+		if !ownedDialogMessage(dialog, tid, pid) {
 			return 0
 		}
+		stage.Store(uint32(windowsAlertStageDialogMessage))
+		buttons, complete := ownedVisibleDialogButtons(dialog, tid, pid)
+		ok, cancelButton, controlsMatch := selectWindowsAlertFixtureButtons(twoButtons, buttons,
+			windowsAlertFixtureButton(win.GetDlgItem(dialog, alertIDOK)),
+			windowsAlertFixtureButton(win.GetDlgItem(dialog, alertIDCancel)))
+		if !complete || !controlsMatch {
+			return 0
+		}
+		stage.Store(uint32(windowsAlertStageDialogControls))
 		matched = true
 		if _, err := fmt.Fprintln(os.Stdout, nonce+":ready"); err != nil {
 			os.Exit(13)
 		}
 		switch action {
 		case "Accept":
-			queued = win.PostMessage(ok, win.BM_CLICK, 0, 0) != 0
+			queued = win.PostMessage(win.HWND(ok), win.BM_CLICK, 0, 0) != 0
 		case "Cancel":
-			queued = win.PostMessage(cancelButton, win.BM_CLICK, 0, 0) != 0
+			queued = win.PostMessage(win.HWND(cancelButton), win.BM_CLICK, 0, 0) != 0
 		case "TitlebarClose":
 			queued = win.PostMessage(dialog, win.WM_SYSCOMMAND, win.SC_CLOSE, 0) != 0
+		}
+		if queued {
+			stage.Store(uint32(windowsAlertStageActionQueued))
 		}
 		return 0
 	})
@@ -194,6 +218,24 @@ func TestWindowsAlertFixtureChild(t *testing.T) {
 	if _, err := fmt.Fprintln(os.Stdout, nonce+":result"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func ownedVisibleDialogButtons(dialog win.HWND, tid, pid uint32) ([]windowsAlertFixtureButton, bool) {
+	buttons := make([]windowsAlertFixtureButton, 0, 2)
+	child := win.GetWindow(dialog, win.GW_CHILD)
+	for range 32 {
+		if child == 0 {
+			return buttons, true
+		}
+		if ownedDialogClass(child, tid, pid, "Button") && win.GetParent(child) == dialog && win.IsWindowVisible(child) {
+			buttons = append(buttons, windowsAlertFixtureButton(child))
+		}
+		child = win.GetWindow(child, win.GW_HWNDNEXT)
+	}
+	if child != 0 {
+		return nil, false
+	}
+	return buttons, true
 }
 
 func ownedDialogClass(hwnd win.HWND, tid, pid uint32, class string) bool {

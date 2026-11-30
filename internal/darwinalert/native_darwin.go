@@ -22,7 +22,7 @@ func Show(title, message, defaultLabel, cancelLabel string) (accepted bool, err 
 	if handled, result, appErr := tryAppKit(title, message, defaultLabel, cancelLabel); handled || appErr != nil {
 		return result, appErr
 	}
-	f, err := openFoundation()
+	f, err := openNotificationFallback()
 	if err != nil {
 		return false, err
 	}

@@ -13,11 +13,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/ebitengine/purego"
+	"go.izoone.com/robotgo/internal/darwinalert"
 )
 
 const (
@@ -67,19 +69,32 @@ func runDarwinAlertChild(library, selection, token string) int {
 	// AppKit owns every window in this one-purpose process. Close its windows
 	// even if the test parent dies, or our main thread never leaves runModal.
 	go func() { var b [1]byte; _, _ = os.Stdin.Read(b[:]); os.Exit(darwinAlertLeaseLost) }()
-	time.AfterFunc(15*time.Second, func() { os.Exit(23) })
+	// The watchdog can distinguish an unstarted application, a modal loop
+	// that never ran, and a mismatch in our own alert. No AppKit object,
+	// window text, log, or desktop state crosses the process boundary.
+	var progress atomic.Int32
+	time.AfterFunc(15*time.Second, func() { os.Exit(60 + int(progress.Load())) })
+	darwinalert.RequireAppKitForFixture()
 	handle, err := purego.Dlopen(library, purego.RTLD_NOW|purego.RTLD_LOCAL)
 	if err != nil {
 		return 24
 	}
 	// Keep the fixture library loaded until process exit: AppKit can retain
 	// Swift objects and callbacks for the lifetime of its NSApplication.
-	var run func(string, int32, uintptr) int32
+	var run func(string, int32, uintptr, uintptr) int32
 	purego.RegisterLibFunc(&run, handle, "robotgo_test_owned_alert")
+	report := purego.NewCallback(func(stage int32) {
+		if stage > 0 && int(stage) < len(darwinAlertStages) {
+			progress.Store(stage)
+		}
+	})
 	show := purego.NewCallback(func() int32 {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		accepted, err := AlertE("Alert "+token, "Message "+token, "Accept "+token, "Reject "+token)
+		if errors.Is(err, darwinalert.ErrFixtureFallback) {
+			os.Exit(35)
+		}
 		if err != nil {
 			return -1
 		}
@@ -88,11 +103,31 @@ func runDarwinAlertChild(library, selection, token string) int {
 		}
 		return 0
 	})
-	if result := run(token, action, show); result != 0 {
+	if result := run(token, action, show, report); result != 0 {
 		return int(result)
 	}
 	fmt.Print(darwinAlertReceipt)
 	return 0
+}
+
+var darwinAlertStages = [...]string{
+	"loading the fixture", "starting AppKit", "entering the application run loop",
+	"calling AlertE", "waiting for its modal window", "waiting for its visible content",
+	"checking the expected message and buttons", "checking the buttons belong to this window",
+	"waiting for the verified action", "stopping the completed fixture",
+}
+
+func darwinAlertFailure(err error) string {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		if exitErr.ExitCode() == 35 {
+			return "AppKit unavailable; system notification refused"
+		}
+		if stage := exitErr.ExitCode() - 60; stage >= 0 && stage < len(darwinAlertStages) {
+			return "watchdog: " + darwinAlertStages[stage]
+		}
+	}
+	return fmt.Sprint(err)
 }
 
 func TestPureGoDarwinAlertIntegration(t *testing.T) {
@@ -139,7 +174,7 @@ func TestPureGoDarwinAlertIntegration(t *testing.T) {
 			}
 			out, err := child.Output() // waits/reaps, also on cancellation
 			if err != nil || string(out) != darwinAlertReceipt {
-				t.Fatalf("owned %s fixture did not verify the action, response and closed window: %v", selection, err)
+				t.Fatalf("owned %s fixture did not verify the action, response and closed window: %s", selection, darwinAlertFailure(err))
 			}
 		})
 	}
@@ -164,6 +199,6 @@ func verifyDarwinAlertLeaseCleanup(t *testing.T, child *exec.Cmd, lease io.Close
 	var exitErr *exec.ExitError
 	if readErr != nil || string(receipt) != darwinAlertReady || closeErr != nil ||
 		!errors.As(waitErr, &exitErr) || exitErr.ExitCode() != darwinAlertLeaseLost {
-		t.Fatalf("owned modal was not verified and reaped on lease loss: read=%v close=%v wait=%v", readErr, closeErr, waitErr)
+		t.Fatalf("owned modal was not verified and reaped on lease loss: read=%v close=%v wait=%s", readErr, closeErr, darwinAlertFailure(waitErr))
 	}
 }

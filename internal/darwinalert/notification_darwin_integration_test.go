@@ -3,6 +3,7 @@
 package darwinalert
 
 import (
+	"errors"
 	"os"
 	"testing"
 )
@@ -13,6 +14,15 @@ import (
 func TestPureGoDarwinAlertOwnedNotificationCancel(t *testing.T) {
 	if os.Getenv("ROBOTGO_REQUIRE_DARWIN_ALERT_INTEGRATION") != "1" {
 		t.Skip("requires an explicitly isolated macOS GUI runner")
+	}
+	prior := appKitOnly.Load()
+	t.Cleanup(func() { appKitOnly.Store(prior) })
+	RequireAppKitForFixture()
+	if unexpected, err := openNotificationFallback(); unexpected != nil || !errors.Is(err, ErrFixtureFallback) {
+		if unexpected != nil {
+			_ = unexpected.close()
+		}
+		t.Fatal("AppKit-only fixture must not acquire the system notification presenter")
 	}
 	f, err := openFoundation()
 	if err != nil {
