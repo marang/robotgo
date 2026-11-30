@@ -340,7 +340,7 @@ func observedEndpoint(s inputSystem, target, fallback point) (point, error) {
 		return fallback, err
 	}
 	if actual != target {
-		return actual, errors.New("Quartz pointer did not reach the requested endpoint")
+		return actual, errors.New("pointer did not reach the requested Quartz endpoint")
 	}
 	return actual, nil
 }
