@@ -13,6 +13,7 @@ private func report(_ number: UInt8, _ fd: Int32) {
 // Only this private, nonce-bearing non-input event starts a modal. Delegate
 // every other event unchanged to the app; no event monitor or activation.
 @MainActor
+@objc(RobotGoOwnedAlertApplication)
 private final class OwnedAlertApplication: NSApplication {
     var pendingStart: (event: NSEvent, check: AlertCheck)?
 
@@ -152,15 +153,23 @@ private func runOwnedAlert(_ token: String, _ action: Int32, _ show: (() -> Int3
     }
     let check = AlertCheck(token, action, show, stageFD)
     check.stage(1)
-    guard let application = OwnedAlertApplication.shared as? OwnedAlertApplication else { return 32 }
+    // Both the standalone binary and the dylib register the same stable ObjC
+    // name in their respective child. Do not accept a generic NSApplication:
+    // it cannot handle this fixture's private start event.
+    guard Bundle.main.object(forInfoDictionaryKey: "NSPrincipalClass") as? String ==
+              NSStringFromClass(OwnedAlertApplication.self),
+          let application = OwnedAlertApplication.shared as? OwnedAlertApplication else { return 39 }
     // Accessory apps may display an alert, without a Dock icon, menu or
     // forcibly activating another process's desktop.
-    guard application.setActivationPolicy(.accessory) else { return 32 }
+    if application.activationPolicy() != .accessory {
+        guard application.setActivationPolicy(.accessory),
+              application.activationPolicy() == .accessory else { return 40 }
+    }
 
     guard let start = NSEvent.otherEvent(with: .applicationDefined, location: .zero,
             modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, subtype: 0x5247,
             data1: Int(Int32(bitPattern: UInt32(nonce >> 32))),
-            data2: Int(Int32(bitPattern: UInt32(truncatingIfNeeded: nonce)))) else { return 32 }
+            data2: Int(Int32(bitPattern: UInt32(truncatingIfNeeded: nonce)))) else { return 41 }
     application.pendingStart = (start, check)
     application.delegate = check
     check.stage(2)

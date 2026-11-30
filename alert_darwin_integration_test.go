@@ -266,6 +266,7 @@ func makeDarwinAlertBundle(t *testing.T, dir, role string) (binary, id string) {
 <key>CFBundleName</key><string>%s</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
+<key>NSPrincipalClass</key><string>RobotGoOwnedAlertApplication</string>
 <key>LSUIElement</key><true/>
 </dict></plist>`, name, id, name)
 	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(plist), 0600); err != nil {

@@ -67,8 +67,15 @@ func parseDarwinAlertProgress(raw []byte, control bool) (p darwinAlertProgress, 
 }
 
 func darwinAlertExitReason(code int, err error) string {
-	if code == 35 {
+	switch code {
+	case 35:
 		return "AppKit unavailable; system notification refused"
+	case 39:
+		return "private principal application class unavailable"
+	case 40:
+		return "accessory activation policy not established"
+	case 41:
+		return "private start event could not be created"
 	}
 	product := [...]string{"no Go show callback", "Go show callback entered", "AppKit selected", "calling NSAlert.runModal", "NSAlert.runModal returned"}
 	if i := code - darwinWatchdogBase; i >= 0 && i < len(product) {
@@ -95,6 +102,9 @@ func TestDarwinAlertExitReason(t *testing.T) {
 		want string
 	}{
 		{35, "AppKit unavailable; system notification refused"},
+		{39, "private principal application class unavailable"},
+		{40, "accessory activation policy not established"},
+		{41, "private start event could not be created"},
 		{darwinWatchdogBase, "watchdog: no Go show callback"},
 		{darwinWatchdogBase + 3, "watchdog: calling NSAlert.runModal"},
 		{darwinWatchdogBase + 4, "watchdog: NSAlert.runModal returned"},
