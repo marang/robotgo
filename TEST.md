@@ -647,8 +647,11 @@ Pure-Go native dialog qualification runs on the immutable CI ref via
 `bash scripts/check-native-dialogs.sh`. The macOS fixture calls the public
 `AlertE` from its own AppKit run loop and activates the matching button in
 its own modal; aborting that modal programmatically must close it and return
-an error, not a negative user response. A Swift-only control exercises the
-same owned panel without calling Go; it cannot satisfy a public API case.
+an error, not a negative user response. A standalone Swift executable with
+no Go runtime exercises the same owned panel; it cannot satisfy a public API
+case. The parent directly executes each helper inside its own temporary agent
+app bundle, without LaunchServices, forced activation or accessibility access,
+and retains its owner pipe and exact process termination check.
 A separate test creates and cancels exactly one Core Foundation
 notification; that checks cleanup, not an alternate-button press. On Windows
 the fixture checks OK, Cancel, close and cancellation of its own dialog

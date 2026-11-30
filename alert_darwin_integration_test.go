@@ -25,12 +25,8 @@ import (
 const (
 	darwinAlertGate      = "ROBOTGO_REQUIRE_DARWIN_ALERT_INTEGRATION"
 	darwinAlertChild     = "--robotgo-owned-alert-helper"
-	darwinAlertReceipt   = "owned alert dismissed\n"
-	darwinControlReceipt = "owned Swift control dismissed\n"
-	darwinAlertReady     = "owned alert ready; no click\n"
-	darwinAlertLeaseLost = 22
-	darwinAlertControl   = "SwiftNativeControl"
-	darwinWatchdogBase   = 60
+	darwinAlertBundleEnv = "ROBOTGO_TEST_OWNED_ALERT_BUNDLE_ID"
+	darwinAlertStageFD   = 3 // only ExtraFiles entry, write-only
 )
 
 func isDarwinAlertChild() bool {
@@ -66,8 +62,6 @@ func runDarwinAlertChild(library, selection, token string) int {
 		action = 2
 	case "Abort":
 		action = 3
-	case darwinAlertControl:
-		action = 4
 	default:
 		return 21
 	}
@@ -77,8 +71,6 @@ func runDarwinAlertChild(library, selection, token string) int {
 	go func() {
 		var b [1]byte
 		if n, err := os.Stdin.Read(b[:]); n == 0 && errors.Is(err, io.EOF) {
-			// The Swift-only control renders the same synthetic UI. Its ready
-			// receipt alone must never qualify cancellation of the public API.
 			if selection == "CancelCleanup" && !entered.Load() {
 				os.Exit(38)
 			}
@@ -86,26 +78,12 @@ func runDarwinAlertChild(library, selection, token string) int {
 		}
 		os.Exit(36)
 	}()
-	// Swift writes at most one byte per native stage to this private pipe.
-	// Observing a nested modal loop must not itself need a nested Go callback.
-	stages, writer, err := os.Pipe()
-	if err != nil {
-		return 37
-	}
-	defer func() {
-		_ = stages.Close()
-		_ = writer.Close()
-	}()
-	readFD := int(stages.Fd())
-	if err := syscall.SetNonblock(readFD, true); err != nil {
-		return 37
-	}
 	watchdog := time.AfterFunc(15*time.Second, func() {
 		product := 0
 		if entered.Load() {
 			product = 1 + int(darwinalert.FixtureAppKitStage())
 		}
-		os.Exit(darwinAlertWatchdogCode(readFD, product))
+		os.Exit(darwinWatchdogBase + product)
 	})
 	defer watchdog.Stop()
 	darwinalert.RequireAppKitForFixture()
@@ -133,65 +111,14 @@ func runDarwinAlertChild(library, selection, token string) int {
 		}
 		return 0
 	})
-	if result := run(token, action, show, int32(writer.Fd())); result != 0 {
+	if result := run(token, action, show, darwinAlertStageFD); result != 0 {
 		return int(result)
-	}
-	if selection == darwinAlertControl {
-		if entered.Load() {
-			return 38 // A product callback invalidates the independent native control.
-		}
-		fmt.Print(darwinControlReceipt)
-		return 0
 	}
 	if !entered.Load() {
 		return 38
 	}
 	fmt.Print(darwinAlertReceipt)
 	return 0
-}
-
-var darwinAlertStages = [...]string{
-	"loading the fixture", "starting AppKit", "waiting for the private application event",
-	"presenting the alert", "waiting for its modal window", "waiting for its visible content",
-	"checking the expected message and buttons", "checking the buttons belong to this window",
-	"waiting for the verified action", "stopping the completed fixture",
-}
-
-var darwinAlertProductStages = [...]string{
-	"no Go show callback", "Go show callback entered", "AppKit selected", "calling NSAlert.runModal", "NSAlert.runModal returned",
-}
-
-func darwinAlertWatchdogCode(fd, product int) int {
-	var pending [len(darwinAlertStages)]byte
-	for {
-		n, err := syscall.Read(fd, pending[:])
-		if errors.Is(err, syscall.EINTR) {
-			continue
-		}
-		native := 0
-		if n > 0 {
-			native = int(pending[n-1])
-		}
-		if (err != nil && !errors.Is(err, syscall.EAGAIN)) || native >= len(pending) ||
-			product < 0 || product >= len(darwinAlertProductStages) {
-			return 37
-		}
-		return darwinWatchdogBase + product*len(pending) + native
-	}
-}
-
-func darwinAlertFailure(err error) string {
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		if exitErr.ExitCode() == 35 {
-			return "AppKit unavailable; system notification refused"
-		}
-		if code := exitErr.ExitCode() - darwinWatchdogBase; code >= 0 && code < len(darwinAlertStages)*len(darwinAlertProductStages) {
-			return "watchdog: " + darwinAlertStages[code%len(darwinAlertStages)] + "; " +
-				darwinAlertProductStages[code/len(darwinAlertStages)]
-		}
-	}
-	return fmt.Sprint(err)
 }
 
 func TestPureGoDarwinAlertIntegration(t *testing.T) {
@@ -202,21 +129,47 @@ func TestPureGoDarwinAlertIntegration(t *testing.T) {
 	library := filepath.Join(dir, "owned-alert.dylib")
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
-	build := exec.CommandContext(ctx, "/usr/bin/xcrun", "swiftc", "-emit-library", "-module-cache-path",
-		filepath.Join(dir, "modules"), "-o", library, "testdata/darwin_alert_fixture.swift")
-	// A canceled Swift driver must not leave its frontend writing into TempDir.
-	build.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	build.Cancel = func() error {
-		err := syscall.Kill(-build.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
+	control, controlID := makeDarwinAlertBundle(t, dir, "control")
+	product, productID := makeDarwinAlertBundle(t, dir, "product")
+	// Copy the actual executable bytes; a symlink can resolve to the original
+	// unbundled go test executable and defeat the launch comparison.
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := os.Open(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	output, err := os.OpenFile(product, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, copyErr := io.Copy(output, input)
+	if err := errors.Join(copyErr, output.Close()); err != nil {
+		t.Fatal(err)
+	}
+	buildSwift := func(output string, flags ...string) {
+		t.Helper()
+		args := append([]string{"swiftc", "-parse-as-library", "-module-cache-path", filepath.Join(dir, "modules")}, flags...)
+		build := exec.CommandContext(ctx, "/usr/bin/xcrun", append(args, "-o", output, "testdata/darwin_alert_fixture.swift")...)
+		// A canceled Swift driver must not leave its frontend writing into TempDir.
+		build.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		build.Cancel = func() error {
+			err := syscall.Kill(-build.Process.Pid, syscall.SIGKILL)
+			if errors.Is(err, syscall.ESRCH) {
+				return os.ErrProcessDone
+			}
+			return err
 		}
-		return err
+		build.WaitDelay = 2 * time.Second
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build owned AppKit fixture: %v\n%s", err, out)
+		}
 	}
-	build.WaitDelay = 2 * time.Second
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build owned AppKit fixture: %v\n%s", err, out)
-	}
+	buildSwift(control, "-D", "ROBOTGO_STANDALONE_ALERT")
+	buildSwift(library, "-emit-library")
 	for _, selection := range []string{darwinAlertControl, "Accept", "Reject", "CancelCleanup", "Abort"} {
 		t.Run(selection, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -225,48 +178,98 @@ func TestPureGoDarwinAlertIntegration(t *testing.T) {
 			if _, err := rand.Read(nonce[:]); err != nil {
 				t.Fatal(err)
 			}
-			child := exec.CommandContext(ctx, os.Args[0], darwinAlertChild, library, selection, hex.EncodeToString(nonce[:]))
+			token := hex.EncodeToString(nonce[:])
+			id := productID
+			child := exec.CommandContext(ctx, product, darwinAlertChild, library, selection, token)
+			if selection == darwinAlertControl {
+				id = controlID
+				child = exec.CommandContext(ctx, control, "--robotgo-standalone-alert-control", token)
+			}
+			child.Env = append(os.Environ(), darwinAlertBundleEnv+"="+id)
 			child.WaitDelay = 2 * time.Second
+			stages, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stages.Close()
+			defer writer.Close()
+			child.ExtraFiles = []*os.File{writer}
 			owner, err := child.StdinPipe()
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer func() { _ = owner.Close() }()
+			stdout, err := child.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			_ = writer.Close()
+			// A byte limit bounds storage, not time if something inherited a
+			// writer. Make both reads obey the same case deadline as the wait.
+			stop := context.AfterFunc(ctx, func() {
+				_ = stdout.Close()
+				_ = stages.Close()
+			})
+			defer stop()
+			var out []byte
+			var readErr error
 			if selection == "CancelCleanup" {
-				verifyDarwinAlertLeaseCleanup(t, child, owner)
-				return
+				// Wait for the advertised live public modal before withdrawing
+				// the lease; a bad/short receipt still cleans up but never passes.
+				out = make([]byte, len(darwinAlertReady))
+				_, readErr = io.ReadFull(stdout, out)
+				closeErr := owner.Close()
+				extra, err := io.ReadAll(io.LimitReader(stdout, 1))
+				out = append(out, extra...)
+				readErr = errors.Join(readErr, closeErr, err)
+			} else {
+				out, readErr = io.ReadAll(io.LimitReader(stdout, int64(len(darwinControlReceipt)+1)))
 			}
-			out, err := child.Output() // waits/reaps, also on cancellation
-			want := darwinAlertReceipt
-			if selection == darwinAlertControl {
-				want = darwinControlReceipt
+			waitErr := child.Wait() // direct child, including timeout/cancellation
+			code := child.ProcessState.ExitCode()
+			var exitErr *exec.ExitError
+			validWait := waitErr == nil
+			if selection == "CancelCleanup" {
+				validWait = errors.As(waitErr, &exitErr) && exitErr.ExitCode() == darwinAlertLeaseLost
 			}
-			if err != nil || string(out) != want {
-				t.Fatalf("owned %s fixture did not verify the action, response and closed window: %s", selection, darwinAlertFailure(err))
+			raw, stageErr := io.ReadAll(io.LimitReader(stages, darwinAlertMaxProgress+1))
+			progress, err := parseDarwinAlertProgress(raw, selection == darwinAlertControl)
+			if !validWait || ctx.Err() != nil || readErr != nil || stageErr != nil || err != nil ||
+				!darwinAlertQualified(selection, string(out), code, progress) {
+				t.Fatalf("owned %s did not verify action/result/cleanup: %s; %s; receipt I/O=%v, progress I/O=%v (%v)",
+					selection, darwinAlertExitReason(code, waitErr), progress, readErr, stageErr, err)
 			}
 		})
 	}
 }
 
-// Do not inspect the desktop to find a vanished window. Its known AppKit
-// owner must first acknowledge the exact live panel and then exit on loss of
-// the lease, not on a button click, the independent watchdog or a signal.
-func verifyDarwinAlertLeaseCleanup(t *testing.T, child *exec.Cmd, lease io.Closer) {
+func makeDarwinAlertBundle(t *testing.T, dir, role string) (binary, id string) {
 	t.Helper()
-	stdout, err := child.StdoutPipe()
-	if err != nil {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
 		t.Fatal(err)
 	}
-	if err := child.Start(); err != nil {
+	id = "com.izoone.robotgo.alertfixture." + role + "-" + hex.EncodeToString(nonce[:])
+	contents := filepath.Join(dir, role+".app", "Contents")
+	executables := filepath.Join(contents, "MacOS")
+	if err := os.MkdirAll(executables, 0700); err != nil {
 		t.Fatal(err)
 	}
-	receipt := make([]byte, len(darwinAlertReady))
-	_, readErr := io.ReadFull(stdout, receipt)
-	closeErr := lease.Close()
-	waitErr := child.Wait() // always reap, including a bad receipt or broken pipe
-	var exitErr *exec.ExitError
-	if readErr != nil || string(receipt) != darwinAlertReady || closeErr != nil ||
-		!errors.As(waitErr, &exitErr) || exitErr.ExitCode() != darwinAlertLeaseLost {
-		t.Fatalf("owned modal was not verified and reaped on lease loss: read=%v close=%v wait=%s", readErr, closeErr, darwinAlertFailure(waitErr))
+	const name = "RobotGoAlertFixture"
+	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>%s</string>
+<key>CFBundleIdentifier</key><string>%s</string>
+<key>CFBundleName</key><string>%s</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSUIElement</key><true/>
+</dict></plist>`, name, id, name)
+	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(plist), 0600); err != nil {
+		t.Fatal(err)
 	}
+	return filepath.Join(executables, name), id
 }

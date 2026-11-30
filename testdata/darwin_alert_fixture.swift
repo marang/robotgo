@@ -1,5 +1,14 @@
 import AppKit
+import CoreFoundation
 import Darwin
+
+// Fixed progress bytes are diagnostics, never action/cleanup receipts.
+private func report(_ number: UInt8, _ fd: Int32) {
+    var byte = number
+    while Darwin.write(fd, &byte, 1) != 1 {
+        if errno != EINTR { Darwin._exit(37) }
+    }
+}
 
 // Only this private, nonce-bearing non-input event starts a modal. Delegate
 // every other event unchanged to the app; no event monitor or activation.
@@ -23,13 +32,13 @@ private final class OwnedAlertApplication: NSApplication {
 private final class AlertCheck: NSObject, NSApplicationDelegate {
     let token: String
     let action: Int32 // 0: accept, 1: reject, 2: wait for owner loss, 3: abort, 4: Swift control
-    let show: @convention(c) () -> Int32
+    let show: (() -> Int32)?
     let stageFD: Int32
     var lastStage: UInt8 = 0
     var verifiedPanel: NSWindow?
     var result: Int32 = 33
 
-    init(_ token: String, _ action: Int32, _ show: @escaping @convention(c) () -> Int32,
+    init(_ token: String, _ action: Int32, _ show: (() -> Int32)?,
          _ stageFD: Int32) {
         self.token = token
         self.action = action
@@ -40,10 +49,7 @@ private final class AlertCheck: NSObject, NSApplicationDelegate {
     func stage(_ number: UInt8) {
         guard number > lastStage else { return }
         lastStage = number
-        var byte = number
-        while Darwin.write(stageFD, &byte, 1) != 1 {
-            if errno != EINTR { exit(37) }
-        }
+        report(number, stageFD)
     }
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -97,20 +103,29 @@ private final class AlertCheck: NSObject, NSApplicationDelegate {
                             userInfo: nil, repeats: true)
         RunLoop.main.add(inspect, forMode: .modalPanel)
         RunLoop.main.add(inspect, forMode: .common)
+        // A one-shot observer distinguishes entry into the documented modal
+        // mode from failure to invoke this timer. It performs no UI action.
+        let fd = stageFD
+        let mode = RunLoop.Mode.modalPanel.rawValue as CFString
+        guard let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.entry.rawValue,
+                false, 0, { _, _ in report(0x40, fd) }) else { exit(37) }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, mode)
+        defer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, mode) }
         stage(3)
         let response: Int32
-        if action == 4 {
-            // Native control only: same inspector, buttons, run loop and deadline.
-            // Its result is never a receipt for the RobotGo public API.
-            let alert = NSAlert()
-            alert.messageText = "Alert " + token
-            alert.informativeText = "Message " + token
-            alert.addButton(withTitle: "Accept " + token)
-            alert.addButton(withTitle: "Reject " + token).keyEquivalent = "\u{1b}"
-            response = alert.runModal() == .alertFirstButtonReturn ? 1 : -1
-        } else {
-            response = show() // Calls RobotGo.AlertE on this AppKit main thread.
-        }
+        #if ROBOTGO_STANDALONE_ALERT
+        let alert = NSAlert()
+        report(0x41, fd) // Native control returned from NSAlert.init.
+        alert.messageText = "Alert " + token
+        alert.informativeText = "Message " + token
+        alert.addButton(withTitle: "Accept " + token)
+        alert.addButton(withTitle: "Reject " + token).keyEquivalent = "\u{1b}"
+        report(0x42, fd) // Configured; the next call is NSAlert.runModal.
+        response = alert.runModal() == .alertFirstButtonReturn ? 1 : -1
+        #else
+        guard let show = show else { exit(38) }
+        response = show() // Calls RobotGo.AlertE on this AppKit main thread.
+        #endif
         inspect.invalidate()
         let expected: Int32 = action == 3 ? -1 : (action == 1 ? 0 : 1)
         if let panel = verifiedPanel, !panel.isVisible, NSApp.modalWindow == nil,
@@ -121,16 +136,20 @@ private final class AlertCheck: NSObject, NSApplicationDelegate {
     }
 }
 
-// Loaded by a disposable Go test child. All actions target that child's own
-// verified modal or one of its identified buttons.
-@_cdecl("robotgo_test_owned_alert")
+// Both directly executed helpers must actually resolve their private bundle.
 @MainActor
-public func ownedAlert(_ tokenCString: UnsafePointer<CChar>, _ action: Int32,
-                       _ show: @escaping @convention(c) () -> Int32,
-                       _ stageFD: Int32) -> Int32 {
-    let token = String(cString: tokenCString)
-    guard Thread.isMainThread, (0...4).contains(action),
+private func runOwnedAlert(_ token: String, _ action: Int32, _ show: (() -> Int32)?,
+                           _ stageFD: Int32) -> Int32 {
+    let env = ProcessInfo.processInfo.environment
+    guard let expected = env["ROBOTGO_TEST_OWNED_ALERT_BUNDLE_ID"],
+          Bundle.main.bundleIdentifier == expected,
+          Bundle.main.object(forInfoDictionaryKey: "LSUIElement") as? Bool == true,
+          Thread.isMainThread, token.utf8.count == 16,
           let nonce = UInt64(token, radix: 16) else { return 31 }
+    // Nothing AppKit may exec should inherit this fixture's lease/receipts.
+    for fd in [STDIN_FILENO, STDOUT_FILENO, stageFD] {
+        guard fcntl(fd, F_SETFD, FD_CLOEXEC) != -1 else { return 37 }
+    }
     let check = AlertCheck(token, action, show, stageFD)
     check.stage(1)
     guard let application = OwnedAlertApplication.shared as? OwnedAlertApplication else { return 32 }
@@ -148,3 +167,37 @@ public func ownedAlert(_ tokenCString: UnsafePointer<CChar>, _ action: Int32,
     application.run()
     return check.result
 }
+
+#if ROBOTGO_STANDALONE_ALERT
+// Real Swift executable: no Go runtime, dylib entry point or Go callback.
+@main
+private struct SwiftAlertControl {
+    @MainActor static func main() {
+        let args = CommandLine.arguments
+        guard args.count == 3, args[1] == "--robotgo-standalone-alert-control",
+              ProcessInfo.processInfo.environment["ROBOTGO_REQUIRE_DARWIN_ALERT_INTEGRATION"] == "1"
+            else { Darwin._exit(21) }
+        DispatchQueue.global().async {
+            var byte: UInt8 = 0
+            while true {
+                let n = Darwin.read(STDIN_FILENO, &byte, 1)
+                if n < 0 && errno == EINTR { continue }
+                Darwin._exit(n == 0 ? 22 : 36)
+            }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 15) { Darwin._exit(60) }
+        let result = runOwnedAlert(args[2], 4, nil, 3)
+        guard result == 0 else { Darwin._exit(result) }
+        FileHandle.standardOutput.write(Data("owned Swift control dismissed\n".utf8))
+    }
+}
+#else
+@_cdecl("robotgo_test_owned_alert")
+@MainActor
+public func ownedAlert(_ tokenCString: UnsafePointer<CChar>, _ action: Int32,
+                       _ show: @escaping @convention(c) () -> Int32,
+                       _ stageFD: Int32) -> Int32 {
+    guard (0...3).contains(action) else { return 21 }
+    return runOwnedAlert(String(cString: tokenCString), action, { show() }, stageFD)
+}
+#endif
