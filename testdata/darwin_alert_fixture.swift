@@ -3,9 +3,9 @@ import AppKit
 @MainActor
 private final class AlertCheck: NSObject {
     let token: String
-    let action: Int32 // 0: accept, 1: reject, 2: wait for owner loss without clicking
+    let action: Int32 // 0: accept, 1: reject, 2: wait for owner loss, 3: abort modal
     let show: @convention(c) () -> Int32
-    var clicked: NSWindow?
+    var verifiedPanel: NSWindow?
     var result: Int32 = 33
 
     init(_ token: String, _ action: Int32, _ show: @escaping @convention(c) () -> Int32) {
@@ -40,8 +40,12 @@ private final class AlertCheck: NSObject {
             FileHandle.standardOutput.write(Data("owned alert ready; no click\n".utf8))
             return
         }
-        clicked = panel
-        (action == 1 ? rejects[0] : accepts[0]).performClick(nil)
+        verifiedPanel = panel
+        if action == 3 {
+            NSApp.abortModal() // Only this verified modal in the one-purpose app.
+        } else {
+            (action == 1 ? rejects[0] : accepts[0]).performClick(nil)
+        }
     }
 
     @objc func present(_ timer: Timer) {
@@ -51,8 +55,9 @@ private final class AlertCheck: NSObject {
         RunLoop.main.add(inspect, forMode: .modalPanel)
         let response = show() // Calls RobotGo.AlertE on this AppKit main thread.
         inspect.invalidate()
-        if let panel = clicked, !panel.isVisible, NSApp.modalWindow == nil,
-           response == (action == 1 ? 0 : 1) { result = 0 }
+        let expected: Int32 = action == 3 ? -1 : (action == 1 ? 0 : 1)
+        if let panel = verifiedPanel, !panel.isVisible, NSApp.modalWindow == nil,
+           response == expected { result = 0 }
         // NSApplication.stop alone can wait for another event. Wake only
         // this application's queue with an application-defined (non-input) event.
         NSApp.stop(nil)
@@ -64,13 +69,13 @@ private final class AlertCheck: NSObject {
     }
 }
 
-// Loaded by a disposable Go test child. The only UI operation is a semantic
-// click on an identified NSButton of that child's current modal NSWindow.
+// Loaded by a disposable Go test child. All actions target that child's own
+// verified modal or one of its identified buttons.
 @_cdecl("robotgo_test_owned_alert")
 @MainActor
 public func ownedAlert(_ tokenCString: UnsafePointer<CChar>, _ action: Int32,
                        _ show: @escaping @convention(c) () -> Int32) -> Int32 {
-    guard Thread.isMainThread, (0...2).contains(action) else { return 31 }
+    guard Thread.isMainThread, (0...3).contains(action) else { return 31 }
     let application = NSApplication.shared
     // Accessory apps may display an alert, without a Dock icon, menu or
     // forcibly activating another process's desktop.

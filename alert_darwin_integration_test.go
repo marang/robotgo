@@ -59,6 +59,8 @@ func runDarwinAlertChild(library, selection, token string) int {
 		action = 1
 	case "CancelCleanup":
 		action = 2
+	case "Abort":
+		action = 3
 	default:
 		return 21
 	}
@@ -116,7 +118,7 @@ func TestPureGoDarwinAlertIntegration(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build owned AppKit fixture: %v\n%s", err, out)
 	}
-	for _, selection := range []string{"Accept", "Reject", "CancelCleanup"} {
+	for _, selection := range []string{"Accept", "Reject", "CancelCleanup", "Abort"} {
 		t.Run(selection, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
@@ -137,7 +139,7 @@ func TestPureGoDarwinAlertIntegration(t *testing.T) {
 			}
 			out, err := child.Output() // waits/reaps, also on cancellation
 			if err != nil || string(out) != darwinAlertReceipt {
-				t.Fatalf("owned %s fixture did not verify a click, response and closed window: %v", selection, err)
+				t.Fatalf("owned %s fixture did not verify the action, response and closed window: %v", selection, err)
 			}
 		})
 	}

@@ -10,8 +10,10 @@ func appKitResult(response int, hasAlternate bool) (bool, error) {
 		if hasAlternate {
 			return false, nil
 		}
-	case 0, -1001: // NSModalResponseCancel, NSModalResponseAbort: dismissed without accepting.
+	case 0: // NSModalResponseCancel: dismissed without accepting.
 		return false, nil
+	case -1000, -1001: // stopModal or abortModal interrupted the session.
+		return false, fmt.Errorf("AppKit modal session interrupted (response %d)", response)
 	}
 	return false, fmt.Errorf("unexpected AppKit modal response %d", response)
 }

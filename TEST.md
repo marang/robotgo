@@ -646,7 +646,8 @@ The environment variable remains an explicit safety gate for local execution.
 Pure-Go native dialog qualification runs on the immutable CI ref via
 `bash scripts/check-native-dialogs.sh`. The macOS fixture calls the public
 `AlertE` from its own AppKit run loop and activates the matching button in
-its own modal. A separate test creates and cancels exactly one Core Foundation
+its own modal; aborting that modal programmatically must close it and return
+an error, not a negative user response. A separate test creates and cancels exactly one Core Foundation
 notification; that checks cleanup, not an alternate-button press. On Windows
 the fixture checks OK, Cancel, close and cancellation of its own dialog
 process. Missing or skipped cases cannot satisfy the gate. Default tests

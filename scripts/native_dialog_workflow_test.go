@@ -79,7 +79,7 @@ go() {
   else
     [[ $ROBOTGO_REQUIRE_DARWIN_ALERT_INTEGRATION == 1 ]] || return 1
     suite=TestPureGoDarwinAlertIntegration
-    cases=("" /Accept /Reject /CancelCleanup)
+    cases=("" /Accept /Reject /CancelCleanup /Abort)
   fi
   for scenario in "${cases[@]}"; do
     action=pass

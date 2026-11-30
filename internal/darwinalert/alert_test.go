@@ -79,7 +79,7 @@ func TestAppKitModalResults(t *testing.T) {
 	}{
 		{1000, false, true, false}, {1000, true, true, false},
 		{1001, true, false, false}, {1001, false, false, true},
-		{0, true, false, false}, {-1001, true, false, false},
+		{0, true, false, false}, {-1001, true, false, true}, {-1001, false, false, true},
 		{1002, true, false, true}, {-1000, false, false, true},
 	} {
 		got, err := appKitResult(tc.code, tc.alternate)

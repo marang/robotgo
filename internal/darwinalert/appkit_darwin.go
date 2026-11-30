@@ -110,6 +110,14 @@ func tryAppKit(title, message, defaultLabel, cancelLabel string) (handled, accep
 		}
 		setRef(button, sel("setKeyEquivalent:"), escape)
 	}
-	accepted, err = appKitResult(runModal(alert, sel("runModal")), cancelLabel != "")
+	response := runModal(alert, sel("runModal"))
+	accepted, err = appKitResult(response, cancelLabel != "")
+	if err != nil {
+		// An interrupted modal session is not a button dismissal. Withdraw
+		// only this alert's window before releasing it back to the host app.
+		if window := object(alert, sel("window")); window != 0 {
+			setRef(window, sel("orderOut:"), 0)
+		}
+	}
 	return true, accepted, err
 }
