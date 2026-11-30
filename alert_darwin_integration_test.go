@@ -71,11 +71,17 @@ func runDarwinAlertChild(library, selection, token string) int {
 	default:
 		return 21
 	}
+	var entered atomic.Bool
 	// AppKit owns every window in this one-purpose process. Close its windows
 	// even if the test parent dies, or our main thread never leaves runModal.
 	go func() {
 		var b [1]byte
 		if n, err := os.Stdin.Read(b[:]); n == 0 && errors.Is(err, io.EOF) {
+			// The Swift-only control renders the same synthetic UI. Its ready
+			// receipt alone must never qualify cancellation of the public API.
+			if selection == "CancelCleanup" && !entered.Load() {
+				os.Exit(38)
+			}
 			os.Exit(darwinAlertLeaseLost)
 		}
 		os.Exit(36)
@@ -94,7 +100,6 @@ func runDarwinAlertChild(library, selection, token string) int {
 	if err := syscall.SetNonblock(readFD, true); err != nil {
 		return 37
 	}
-	var entered atomic.Bool
 	watchdog := time.AfterFunc(15*time.Second, func() {
 		product := 0
 		if entered.Load() {
