@@ -29,6 +29,24 @@ RUNTIME_PASSES = {
         'TestWindowsUIAInspectsAndActsOnlyOnSelfOwnedBoundedFixture'], 1),
     WINDOWS_PURE: {'TestPureGoWindowsInputRuntime': 1, 'TestPureGoWindowsWindowRuntime': 3},
 }
+DARWIN_DIALOG = tuple('TestPureGoDarwinAlertIntegration' + suffix for suffix in
+                      ('', '/SwiftNativeControl', '/Accept', '/Reject', '/CancelCleanup', '/Abort')
+                      ) + ('TestPureGoDarwinAlertOwnedNotificationCancel',)
+WINDOWS_DIALOG = tuple('TestPureGoWindowsAlertRuntime' + suffix for suffix in
+                       ('', '/Accept', '/Cancel', '/TitlebarClose', '/CancelCleanup'))
+DIALOG_PASSES = {'test (macOS-latest)': DARWIN_DIALOG, 'nocgo (macOS-latest)': DARWIN_DIALOG,
+                 WINDOWS_PURE: WINDOWS_DIALOG}
+DIALOG_STEP = 'Verify Pure-Go native dialogs'
+STAMP = b'2026-11-05T10:00:00.1234567Z '
+
+
+def dialog_log(name):
+    if name not in DIALOG_PASSES:
+        return b''
+    messages = [b'##[group]Run bash scripts/check-native-dialogs.sh', b'shell: fixture', b'##[endgroup]']
+    messages.extend(('PASS: ' + test).encode() for test in DIALOG_PASSES[name])
+    messages.append(b'##[group]Run go test -count=1 -v ./...')
+    return b''.join(STAMP + message + b'\r\n' for message in messages)
 
 
 def successful_run():
@@ -50,13 +68,13 @@ def successful_jobs():
          'runner_name': 'disposable-native-runner', 'labels': ['fixture'],
          'html_url': 'https://github.com/marang/robotgo/actions/jobs/' + str(900 + index),
          'steps': [{'name': step, 'status': 'completed', 'conclusion': 'success'}
-                   for step in sorted(steps)]}
+                   for step in sorted(steps | ({DIALOG_STEP} if name in DIALOG_PASSES else set()))]}
         for index, (name, (steps, _)) in enumerate(native.REQUIRED.items())
     ]
 
 
 def successful_log(name):
-    return ''.join('2026-11-05T10:00:00Z --- PASS: %s (0.01s)\n' % test
+    return dialog_log(name) + ''.join('2026-11-05T10:00:00Z --- PASS: %s (0.01s)\n' % test
                    for test, minimum in RUNTIME_PASSES[name].items()
                    for _ in range(minimum)).encode()
 
@@ -131,7 +149,8 @@ class IdentityAndEvidenceTests(unittest.TestCase):
                          ('github-actions', 801, 2))
         self.assertEqual({job['name'] for job in result['jobs']}, set(RUNTIME_PASSES))
         for job in result['jobs']:
-            self.assertEqual(job['tests'], RUNTIME_PASSES[job['name']])
+            self.assertEqual(job['tests'], RUNTIME_PASSES[job['name']] |
+                             dict.fromkeys(DIALOG_PASSES.get(job['name'], ()), 1))
         self.assertEqual(next(job for job in result['jobs'] if job['name'] == WINDOWS_PURE)
                          ['tests']['TestPureGoWindowsWindowRuntime'], 3)
         self.assertIn('/repos/marang/robotgo/actions/runs/801/attempts/2/jobs?per_page=100',
@@ -178,6 +197,45 @@ class IdentityAndEvidenceTests(unittest.TestCase):
             with self.subTest(mode=mode), self.assertRaises(native.NativeError):
                 native.verify_jobs(successful_run(), jobs)
 
+    def test_exact_dialog_step_required_only_on_the_three_pure_go_lanes(self):
+        for lane in RUNTIME_PASSES:
+            for mode in ('missing', 'skipped', 'duplicate'):
+                jobs = successful_jobs()
+                job = next(job for job in jobs if job['name'] == lane)
+                job['steps'] = [s for s in job['steps'] if s['name'] != DIALOG_STEP]
+                if mode != 'missing':
+                    job['steps'].extend([{'name': DIALOG_STEP, 'status': 'completed',
+                                          'conclusion': 'skipped' if mode == 'skipped' else 'success'}]
+                                        * (2 if mode == 'duplicate' else 1))
+                with self.subTest(lane=lane, mode=mode):
+                    if lane in DIALOG_PASSES:
+                        with self.assertRaisesRegex(native.NativeError, DIALOG_STEP):
+                            native.verify_jobs(successful_run(), jobs)
+                    else:
+                        native.verify_jobs(successful_run(), jobs)
+
+    def test_dialog_receipts_are_separate_exact_and_emitted_by_the_qualified_step(self):
+        for lane, names in DIALOG_PASSES.items():
+            good = successful_log(lane)
+            for name in names:
+                marker = ('PASS: ' + name).encode()
+                line = STAMP + marker + b'\r\n'
+                without = good.replace(line, b'', 1)
+                for index, bad in enumerate((without, good.replace(line, line + line, 1),
+                            good.replace(line, STAMP + b'--- ' + marker + b' (0.01s)\n', 1),
+                            good.replace(line, STAMP + b'echo ' + marker + b'\n', 1),
+                            good.replace(line, STAMP + marker + b'/other\n', 1),
+                            good.replace(line, STAMP + marker + b' extra\n', 1),
+                            without + line, without + STAMP + marker)):
+                    with self.subTest(lane=lane, name=name, variant=index), self.assertRaises(native.NativeError):
+                        native.verify_log(lane, bad)
+            for bad in (good.replace(b'##[endgroup]', b'not the end of the command header'),
+                        dialog_log(lane) + good, good.replace(b'check-native-dialogs.sh', b'unrelated.sh')):
+                with self.subTest(lane=lane), self.assertRaises(native.NativeError):
+                    native.verify_log(lane, bad)
+            self.assertEqual(native.verify_log(lane, good + STAMP + b'--- SKIP: ' +
+                                               names[0].encode() + b' (0.00s)\n')[names[0]], 1)
+
     def test_unrelated_skipped_jobs_are_accepted_but_provide_no_native_evidence(self):
         jobs = successful_jobs()
         jobs.append({'name': 'linux-only', 'run_id': 801, 'run_attempt': 2,
@@ -197,7 +255,7 @@ class IdentityAndEvidenceTests(unittest.TestCase):
                     native.verify_log(lane, missing)
 
     def test_windows_window_runtime_requires_three_complete_passes(self):
-        base = b'--- PASS: TestPureGoWindowsInputRuntime (0.01s)\n'
+        base = dialog_log(WINDOWS_PURE) + b'--- PASS: TestPureGoWindowsInputRuntime (0.01s)\n'
         window = b'--- PASS: TestPureGoWindowsWindowRuntime (0.01s)\n'
         for count in (0, 1, 2):
             with self.subTest(count=count), self.assertRaises(native.NativeError):

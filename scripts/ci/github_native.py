@@ -19,6 +19,17 @@ ENTIRE = 'entire://aws-eu-central-1.entire.io/et/marang/robotgo'
 GITHUB = 'https://github.com/marang/robotgo.git'
 SHA = re.compile(r'^[0-9a-f]{40}$')
 LIMIT = 4 * 1024 * 1024
+DIALOG_STEP = 'Verify Pure-Go native dialogs'
+DARWIN_DIALOGS = tuple('TestPureGoDarwinAlertIntegration' + suffix for suffix in
+                       ('', '/SwiftNativeControl', '/Accept', '/Reject', '/CancelCleanup', '/Abort')
+                       ) + ('TestPureGoDarwinAlertOwnedNotificationCancel',)
+WINDOWS_DIALOGS = tuple('TestPureGoWindowsAlertRuntime' + suffix for suffix in
+                        ('', '/Accept', '/Cancel', '/TitlebarClose', '/CancelCleanup'))
+DIALOG_RECEIPTS = {'test (macOS-latest)': DARWIN_DIALOGS, 'nocgo (macOS-latest)': DARWIN_DIALOGS,
+                   'nocgo (windows-latest)': WINDOWS_DIALOGS}
+# Downloaded Actions job logs prefix each record with a UTC timestamp. Keep
+# the shell wrapper's exact receipt distinct from Go's duration-bearing result.
+PROVIDER_LINE = re.compile(r'(?m)^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ([^\r\n]*)\r?\n')
 REQUIRED = {
     'test (macOS-latest)': (
         {'Verify native macOS ARM64 runner', 'Build', 'Test',
@@ -162,7 +173,8 @@ def verify_jobs(run, jobs):
         require(job.get('status') == 'completed' and job.get('conclusion') == 'success',
                 'native GitHub lane failed or incomplete: ' + name)
         steps = job.get('steps', [])
-        for expected in REQUIRED[name][0]:
+        required_steps = REQUIRED[name][0] | ({DIALOG_STEP} if name in DIALOG_RECEIPTS else set())
+        for expected in required_steps:
             selected = [step for step in steps if step.get('name') == expected]
             require(len(selected) == 1 and selected[0].get('status') == 'completed'
                     and selected[0].get('conclusion') == 'success',
@@ -170,6 +182,32 @@ def verify_jobs(run, jobs):
         native[name] = job
     require(set(native) == set(REQUIRED), 'missing required native GitHub lanes')
     return native
+
+
+def dialog_counts(name, text):
+    expected = DIALOG_RECEIPTS.get(name)
+    if not expected:
+        return {}
+    counts = dict.fromkeys(expected, 0)
+    phase = 'outside'
+    starts = 0
+    for record in PROVIDER_LINE.finditer(text):
+        line = record[1]
+        if line.startswith('##[group]'):
+            if line == '##[group]Run bash scripts/check-native-dialogs.sh':
+                starts += 1
+                phase = 'command header'
+            else:
+                phase = 'outside'
+        elif phase == 'command header' and line == '##[endgroup]':
+            phase = 'output'
+        elif line.startswith('PASS: ') and (case := line[6:]) in counts:
+            require(phase == 'output', 'dialog receipt outside the qualification step: ' + case)
+            counts[case] += 1
+    require(starts == 1, 'dialog command absent or duplicated in ' + name)
+    for case, count in counts.items():
+        require(count == 1, 'dialog shell PASS missing or duplicated: ' + case)
+    return counts
 
 
 def verify_log(name, data):
@@ -181,6 +219,7 @@ def verify_log(name, data):
         count = len(re.findall(r'--- PASS: ' + re.escape(test) + r'(?:\s|$)', text))
         require(count >= minimum, 'required runtime PASS missing: ' + test)
         counts[test] = count
+    counts.update(dialog_counts(name, text))
     return counts
 
 
