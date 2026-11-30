@@ -298,6 +298,14 @@ func (backend *Backend) executeSmoothMoveLocked(
 
 // MoveSmooth performs a bounded eased movement.
 func (backend *Backend) MoveSmooth(x, y int, relative bool, lowDelay, highDelay float64) error {
+	return backend.moveSmooth(x, y, relative, lowDelay, highDelay, false)
+}
+
+func (backend *Backend) MoveSmoothChecked(x, y int, relative bool, lowDelay, highDelay float64) error {
+	return backend.moveSmooth(x, y, relative, lowDelay, highDelay, true)
+}
+
+func (backend *Backend) moveSmooth(x, y int, relative bool, lowDelay, highDelay float64, checked bool) error {
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
 	system, err := backend.readyLocked()
@@ -308,7 +316,47 @@ func (backend *Backend) MoveSmooth(x, y int, relative bool, lowDelay, highDelay 
 	if err != nil {
 		return err
 	}
-	return backend.executeSmoothMoveLocked(system, plan, eventMouseMoved, buttonLeft)
+	if checked {
+		if err := system.CheckPointerTarget(plan.endpoint()); err != nil {
+			return err
+		}
+	}
+	if err := backend.executeSmoothMoveLocked(system, plan, eventMouseMoved, buttonLeft); err != nil || !checked {
+		return err
+	}
+	_, err = observedEndpoint(system, plan.endpoint(), point{})
+	return err
+}
+
+func (p smoothMovePlan) endpoint() point {
+	return point{X: float64(p.targetX), Y: float64(p.targetY)}
+}
+
+// A Quartz up event carries coordinates. Prefer the actual cursor on a
+// clipped move; if it cannot be read, use the last observed starting point.
+func observedEndpoint(s inputSystem, target, fallback point) (point, error) {
+	actual, err := checkedQuartzPosition(s)
+	if err != nil {
+		return fallback, err
+	}
+	if actual != target {
+		return actual, errors.New("Quartz pointer did not reach the requested endpoint")
+	}
+	return actual, nil
+}
+
+func checkedQuartzPosition(s inputSystem) (point, error) {
+	p, err := s.CursorPosition()
+	if err != nil {
+		return point{}, err
+	}
+	if _, err := integralCoordinate(p.X); err != nil {
+		return point{}, err
+	}
+	if _, err := integralCoordinate(p.Y); err != nil {
+		return point{}, err
+	}
+	return p, nil // Preserve fractional coordinates for comparison and for releasing.
 }
 
 func resolveMouseButton(name string) (mouseButton, error) {
@@ -463,8 +511,12 @@ func (backend *Backend) Drag(x, y int, name string) (err error) {
 	if err != nil {
 		return err
 	}
-	start, err := system.CursorPosition()
+	start, err := checkedQuartzPosition(system)
 	if err != nil {
+		return err
+	}
+	target := point{X: float64(x), Y: float64(y)}
+	if err := system.CheckPointerTarget(target); err != nil {
 		return err
 	}
 	if err := backend.buttonAvailableLocked(system, button); err != nil {
@@ -474,12 +526,9 @@ func (backend *Backend) Drag(x, y int, name string) (err error) {
 		return err
 	}
 	defer backend.markDragReleaseLocked(button, &err)
-	target := point{X: float64(x), Y: float64(y)}
 	moveErr := system.PostMouse(button.dragType, target, button.code, 1)
-	if moveErr != nil {
-		target = start
-	}
-	return errors.Join(moveErr, backend.releaseLocked(system, button, target, 1))
+	actual, observeErr := observedEndpoint(system, target, start)
+	return errors.Join(moveErr, observeErr, backend.releaseLocked(system, button, actual, 1))
 }
 
 func (backend *Backend) markDragReleaseLocked(button mouseButton, result *error) {
@@ -490,6 +539,14 @@ func (backend *Backend) markDragReleaseLocked(button mouseButton, result *error)
 
 // DragSmooth owns the left button for the complete drag transaction.
 func (backend *Backend) DragSmooth(x, y int, lowDelay, highDelay float64) (err error) {
+	return backend.dragSmooth(x, y, lowDelay, highDelay, false)
+}
+
+func (backend *Backend) DragSmoothChecked(x, y int, lowDelay, highDelay float64) error {
+	return backend.dragSmooth(x, y, lowDelay, highDelay, true)
+}
+
+func (backend *Backend) dragSmooth(x, y int, lowDelay, highDelay float64, checked bool) (err error) {
 	button, _ := resolveMouseButton("left")
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
@@ -501,6 +558,11 @@ func (backend *Backend) DragSmooth(x, y int, lowDelay, highDelay float64) (err e
 	if err != nil {
 		return err
 	}
+	if checked {
+		if err := system.CheckPointerTarget(plan.endpoint()); err != nil {
+			return err
+		}
+	}
 	if err := backend.buttonAvailableLocked(system, button); err != nil {
 		return err
 	}
@@ -511,7 +573,11 @@ func (backend *Backend) DragSmooth(x, y int, lowDelay, highDelay float64) (err e
 	defer backend.markDragReleaseLocked(button, &err)
 	backend.sleep(dragStartDelay)
 	moveErr := backend.executeSmoothMoveLocked(system, plan, button.dragType, button.code)
-	releaseLocation := point{X: float64(plan.targetX), Y: float64(plan.targetY)}
+	releaseLocation := plan.endpoint()
+	if checked {
+		actual, observeErr := observedEndpoint(system, releaseLocation, start)
+		return errors.Join(moveErr, observeErr, backend.releaseLocked(system, button, actual, 1))
+	}
 	if moveErr != nil {
 		if current, locationErr := system.CursorPosition(); locationErr == nil {
 			releaseLocation = current

@@ -48,7 +48,13 @@ func checkedDrag(x, y int, button string, smooth *checkedSmoothMoveOptions) erro
 			if err != nil {
 				return err
 			}
-			movement = func() error { return nativeCheckedSmoothStep(tx, ty, button, server) }
+			movement = func() error {
+				moveErr := nativeCheckedSmoothStep(tx, ty, button, server)
+				if server == DisplayServerWayland {
+					return moveErr // Native Wayland has no global cursor observation.
+				}
+				return errors.Join(moveErr, nativeObservePointerEndpoint(tx, ty))
+			}
 		}
 		return runCheckedDragLocked(button, server, nativeCheckedDragToggle, movement)
 	})

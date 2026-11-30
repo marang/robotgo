@@ -3,9 +3,66 @@
 package robotgo
 
 import (
+	"context"
+	"errors"
 	"math"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 )
+
+func TestNativePhysicalButtonObservation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cc, err := exec.CommandContext(ctx, "go", "env", "CC").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := splitNativeScaleCompiler(strings.TrimSpace(string(cc)))
+	if err != nil || len(cmd) == 0 {
+		t.Fatalf("invalid compiler %q: %v", cc, err)
+	}
+	for _, platform := range []string{"WINDOWS", "MACOSX"} {
+		t.Run(platform, func(t *testing.T) {
+			bin := filepath.Join(t.TempDir(), "button")
+			if runtime.GOOS == "windows" {
+				bin += ".exe"
+			}
+			args := append(slices.Clone(cmd[1:]), "-std=c11", "-Wall", "-Wextra", "-Werror", "-DIS_"+platform, "testdata/native_checked_desktop_button.c", "-o", bin)
+			if out, err := exec.CommandContext(ctx, cmd[0], args...).CombinedOutput(); err != nil {
+				t.Fatalf("compile: %v\n%s", err, out)
+			}
+			if out, err := exec.CommandContext(ctx, bin).CombinedOutput(); err != nil {
+				t.Fatalf("run: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+func TestNativeClickPlansRejectPhysicalHoldBeforeMotion(t *testing.T) {
+	for _, smooth := range []bool{false, true} {
+		p, err := planCheckedMoveClick(1, 2, []interface{}{"right"}, smooth, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		preheld := true
+		probe := func() error {
+			if preheld {
+				return ErrInputOwnership
+			}
+			return nil
+		}
+		move := func() error { t.Fatal("moved the already-held pointer"); return nil }
+		click := func() error { t.Fatal("pulsed the already-held button"); return nil }
+		if err := p.runNative(probe, move, click); !errors.Is(err, ErrInputOwnership) {
+			t.Fatal(err)
+		}
+	}
+}
 
 func TestCheckedScrollOriginDoesNotWrapOrSubstituteZero(t *testing.T) {
 	for _, tc := range []struct {

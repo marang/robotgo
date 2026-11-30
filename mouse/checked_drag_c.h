@@ -1,6 +1,7 @@
 /* Included only by the owning mouse translation unit, after mouse_c.h. */
 #ifndef ROBOTGO_CHECKED_DRAG_C_H
 #define ROBOTGO_CHECKED_DRAG_C_H
+#include "checked_desktop_button.h"
 
 enum rg_checked_x11_action { RG_X11_VALIDATE, RG_X11_PRESS, RG_X11_RELEASE, RG_X11_PULSE };
 
@@ -128,20 +129,16 @@ static int rg_checked_pointer_toggle_at(bool wayland, MMMouseButton button, bool
 	}
 	return rg_checked_x11_toggle(button, down, false, 0, 0);
 #elif defined(IS_WINDOWS)
-	POINT current;
 	if (down) {
-		if (!GetCursorPos(&current)) return GetLastError() == ERROR_ACCESS_DENIED ?
-			ROBOTGO_MOUSE_PERMISSION_DENIED : ROBOTGO_MOUSE_INJECTION_FAILED;
-		if (point && (current.x != point->x || current.y != point->y))
-			return ROBOTGO_MOUSE_INJECTION_FAILED;
+		int status = rg_desktop_button_available(button, point);
+		if (status != ROBOTGO_MOUSE_OK) return status;
 	}
-	int key = button == LEFT_BUTTON ? VK_LBUTTON : button == RIGHT_BUTTON ? VK_RBUTTON : VK_MBUTTON;
-	if (down && (GetAsyncKeyState(key) & 0x8000)) return ROBOTGO_MOUSE_OWNERSHIP_CONFLICT;
 	return toggleMouse(down, button);
 #elif defined(IS_MACOSX)
-	if (!AXIsProcessTrusted()) return ROBOTGO_MOUSE_PERMISSION_DENIED;
-	if (down && CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, (CGMouseButton)button))
-		return ROBOTGO_MOUSE_OWNERSHIP_CONFLICT;
+	if (down) {
+		int status = rg_desktop_button_available(button, point);
+		if (status != ROBOTGO_MOUSE_OK) return status;
+	} else if (!AXIsProcessTrusted()) return ROBOTGO_MOUSE_PERMISSION_DENIED;
 	CGPoint pos;
 	if (point) {
 		pos = CGPointFromMMPointInt32((*point));

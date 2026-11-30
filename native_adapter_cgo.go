@@ -644,6 +644,14 @@ func nativeCheckSmoothEndpoint(x, y int) error {
 	return nativeMouseStatusError(status, "validate smooth pointer endpoint")
 }
 
+func nativeObservePointerEndpoint(x, y int) error {
+	return nativeMouseStatusError(C.rg_observe_pointer_endpoint(C.MMPointInt32Make(C.int32_t(x), C.int32_t(y))), "observe pointer endpoint")
+}
+
+func nativeDesktopButtonAvailable(button string) error {
+	return nativeMouseStatusError(C.rg_desktop_button_available(CheckMouse(button), nil), "check physical pointer button")
+}
+
 func (p checkedNativeSmoothPlan) run(drag bool) error {
 	backend := C.rg_smooth_backend{wayland: C.bool(p.waylandDelta), relative: C.bool(p.waylandDelta), drag: C.bool(drag), button: C.LEFT_BUTTON}
 	status := C.rg_run_smooth(C.MMPointInt32Make(C.int32_t(p.startX), C.int32_t(p.startY)),

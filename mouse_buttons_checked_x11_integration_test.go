@@ -55,6 +55,24 @@ func TestNativeX11CheckedButtons(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.drainEvents()
+	run("confined_drag_reports_missed_endpoint_and_releases", func(t *testing.T) {
+		reply, err := xproto.GrabPointer(h.conn, false, h.window, 0, xproto.GrabModeAsync, xproto.GrabModeAsync, h.window, 0, xproto.TimeCurrentTime).Reply()
+		if err != nil || reply == nil || reply.Status != xproto.GrabStatusSuccess {
+			t.Fatalf("private pointer confinement: %v", err)
+		}
+		defer func() {
+			if err := xproto.UngrabPointerChecked(h.conn, xproto.TimeCurrentTime).Check(); err != nil {
+				t.Error(err)
+			}
+		}()
+		// This pixel exists on the root display, but the live grab clips the submitted position.
+		err = robotgo.DragE(x11WindowX-1, y, "right")
+		state := h.inputState()
+		if err == nil || errors.Is(err, robotgo.ErrInputReleasePending) || state.pointerX == x11WindowX-1 || state.pointerMask&xproto.ButtonMask3 != 0 {
+			t.Fatalf("clipped drag: err=%v final_x=%d mask=%x", err, state.pointerX, state.pointerMask)
+		}
+	})
+	h.drainEvents()
 	original, err := xproto.GetPointerMapping(h.conn).Reply()
 	if err != nil || original == nil || len(original.Map) < 5 {
 		t.Fatalf("read fixture button map: %v", err)

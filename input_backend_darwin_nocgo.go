@@ -100,10 +100,14 @@ func (backend *darwinInputBackend) DragSmooth(x, y int, lowDelay, highDelay floa
 	return translatePureGoDarwinInputError(backend.core.DragSmooth(x, y, lowDelay, highDelay))
 }
 
+func (backend *darwinInputBackend) checkedSmooth(x, y int, relative bool, lowDelay, highDelay float64) error {
+	return translatePureGoDarwinInputError(backend.core.MoveSmoothChecked(x, y, relative, lowDelay, highDelay))
+}
+
 func (backend *darwinInputBackend) checkedDrag(x, y int, button string, smooth *checkedSmoothMoveOptions) error {
 	var err error
 	if smooth != nil {
-		err = backend.core.DragSmooth(x, y, smooth.low, smooth.high)
+		err = backend.core.DragSmoothChecked(x, y, smooth.low, smooth.high)
 	} else {
 		err = backend.core.Drag(x, y, button)
 	}

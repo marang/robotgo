@@ -25,10 +25,13 @@ func (p checkedClickPlan) execute(server DisplayServer) error {
 		return fmt.Errorf("%w: use scrolling for wheel input on this backend", ErrNotSupported)
 	}
 	ready, err := runCheckedNativePointerOperation(server, func() error {
+		var beforeMove func() error
 		if x11 {
 			if err := nativeCheckedX11ButtonPreflight(name); err != nil {
 				return err
 			}
+		} else if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+			beforeMove = func() error { return nativeDesktopButtonAvailable(name) }
 		}
 		var move func() error
 		var tx, ty int
@@ -58,7 +61,7 @@ func (p checkedClickPlan) execute(server DisplayServer) error {
 			}
 			move = func() error { return nativeCheckedSmoothStep(tx, ty, "", server) }
 		}
-		return p.run(move, func() error {
+		return p.runNative(beforeMove, move, func() error {
 			count := 1
 			if p.double {
 				count = 2
@@ -71,12 +74,8 @@ func (p checkedClickPlan) execute(server DisplayServer) error {
 					return errCheckedPointerAffinity
 				}
 				if !wayland {
-					x, y, err := nativeCheckedSmoothLocation()
-					if err != nil {
+					if err := nativeObservePointerEndpoint(tx, ty); err != nil {
 						return err
-					}
-					if x != tx || y != ty {
-						return errors.New("robotgo: pointer did not remain at the requested click target")
 					}
 				}
 				if standard {
@@ -97,7 +96,7 @@ func (p checkedClickPlan) execute(server DisplayServer) error {
 				}
 			}
 			return nil
-		}, waitCheckedPointer, true)
+		})
 	})
 	// A move (or even the first button of a double click) may already have
 	// succeeded. Never replay any part of an admitted operation on the portal.
@@ -107,4 +106,15 @@ func (p checkedClickPlan) execute(server DisplayServer) error {
 		}
 	}
 	return err
+}
+
+func (p checkedClickPlan) runNative(beforeMove, move, click func() error) error {
+	// A per-press ownership check is still necessary, but it comes too
+	// late to prevent motion of a pointer whose button was already held.
+	if beforeMove != nil {
+		if err := beforeMove(); err != nil {
+			return err
+		}
+	}
+	return p.run(move, click, waitCheckedPointer, true)
 }

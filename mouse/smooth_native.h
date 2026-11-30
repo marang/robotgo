@@ -3,8 +3,8 @@
 #pragma once
 #include "smooth_path.h"
 
-static int rg_smooth_location(MMPointInt32 *pos) {
 #if defined(IS_MACOSX)
+static int rg_quartz_cursor(CGPoint *actual) {
 	if (!AXIsProcessTrusted()) { return ROBOTGO_MOUSE_PERMISSION_DENIED; }
 	CGEventRef sample = CGEventCreate(NULL);
 	if (!sample) { return ROBOTGO_MOUSE_INJECTION_FAILED; }
@@ -12,6 +12,16 @@ static int rg_smooth_location(MMPointInt32 *pos) {
 	CFRelease(sample);
 	if (!isfinite(p.x) || !isfinite(p.y) || p.x < INT32_MIN || p.x > INT32_MAX ||
 	    p.y < INT32_MIN || p.y > INT32_MAX) { return ROBOTGO_MOUSE_INVALID; }
+	*actual = p;
+	return ROBOTGO_MOUSE_OK;
+}
+#endif
+
+static int rg_smooth_location(MMPointInt32 *pos) {
+#if defined(IS_MACOSX)
+	CGPoint p;
+	int status = rg_quartz_cursor(&p);
+	if (status != ROBOTGO_MOUSE_OK) return status;
 	*pos = MMPointInt32FromCGPoint(p);
 #elif defined(IS_WINDOWS)
 	POINT p;
@@ -33,6 +43,20 @@ static int rg_smooth_location(MMPointInt32 *pos) {
 	return ROBOTGO_MOUSE_UNSUPPORTED;
 #endif
 	return ROBOTGO_MOUSE_OK;
+}
+
+static int rg_observe_pointer_endpoint(MMPointInt32 target) {
+#if defined(IS_MACOSX)
+	/* Do not turn a fractional Quartz mismatch into an apparent hit. */
+	CGPoint actual;
+	int status = rg_quartz_cursor(&actual);
+#else
+	MMPointInt32 actual;
+	int status = rg_smooth_location(&actual);
+#endif
+	if (status != ROBOTGO_MOUSE_OK) return status;
+	return actual.x == target.x && actual.y == target.y ?
+		ROBOTGO_MOUSE_OK : ROBOTGO_MOUSE_INJECTION_FAILED;
 }
 
 /* These APIs otherwise clamp out-of-bounds motion but report successful
