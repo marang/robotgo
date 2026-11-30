@@ -89,6 +89,24 @@ func darwinAlertQualified(selection, receipt string, code int, p darwinAlertProg
 	return false
 }
 
+func TestDarwinAlertExitReason(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		want string
+	}{
+		{35, "AppKit unavailable; system notification refused"},
+		{darwinWatchdogBase, "watchdog: no Go show callback"},
+		{darwinWatchdogBase + 3, "watchdog: calling NSAlert.runModal"},
+		{darwinWatchdogBase + 4, "watchdog: NSAlert.runModal returned"},
+		{darwinWatchdogBase + 5, "exit 65 (child stopped)"},
+		{darwinAlertLeaseLost, "exit 22 (child stopped)"},
+	} {
+		if got := darwinAlertExitReason(tc.code, errors.New("child stopped")); got != tc.want {
+			t.Errorf("exit %d: %q, want %q", tc.code, got, tc.want)
+		}
+	}
+}
+
 func TestDarwinAlertFixtureProtocol(t *testing.T) {
 	// No AppKit, UI, network or timeouts; the negative cases must stay red
 	// even when a native control or product returns a plausible status.
