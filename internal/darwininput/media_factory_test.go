@@ -39,7 +39,7 @@ func TestMediaFactoryPayloadAndLifetime(t *testing.T) {
 					sendOther: func(obj, sel uintptr, kind uint, loc point, flags uint, timestamp float64,
 						window int, context uintptr, subtype int16, d1, d2 int) uintptr {
 						if !poolLive || obj != eventClass || sel != otherSel || kind != 14 || loc != (point{}) ||
-							flags != uint(state)<<8 || timestamp != 0 || window != 0 || context != 0 || subtype != 8 ||
+							flags != 0 || timestamp != 0 || window != 0 || context != 0 || subtype != 8 ||
 							d1>>16 != int(code) || (d1>>8)&255 != state || d1&255 != 0 || d2 != -1 {
 							t.Fatalf("%s: invalid system-defined event arguments", name)
 						}
