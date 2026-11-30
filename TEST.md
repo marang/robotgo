@@ -643,6 +643,15 @@ go test -tags windowsintegration -run "^TestPureGoWindowsInputRuntime$" -count=1
 
 The environment variable remains an explicit safety gate for local execution.
 
+Pure-Go native dialog qualification runs on the immutable CI ref via
+`bash scripts/check-native-dialogs.sh`. The macOS fixture calls the public
+`AlertE` from its own AppKit run loop and activates the matching button in
+its own modal. A separate test creates and cancels exactly one Core Foundation
+notification; that checks cleanup, not an alternate-button press. On Windows
+the fixture checks OK, Cancel, close and cancellation of its own dialog
+process. Missing or skipped cases cannot satisfy the gate. Default tests
+validate options, Unicode and errors without opening a dialog.
+
 Pure-Go Windows window control uses a self-owned Win32 top-level window, so the
 hosted runner can validate the full window contract and clipboard-assisted
 keyboard injection without typing into another application. The test covers

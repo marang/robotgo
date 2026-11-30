@@ -193,6 +193,11 @@ jobs:
         run: |
           go mod download
 
+      - name: Verify Pure-Go native dialogs
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
+        timeout-minutes: 7
+        run: bash scripts/check-native-dialogs.sh
+
       - name: Verify macOS synthetic capture pixels
         id: macos_capture
         if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
@@ -278,6 +283,10 @@ jobs:
         run: |
           test "$(uname -m)" = x86_64
           test "$(go env GOARCH)" = amd64
+      - name: Verify Pure-Go native dialogs
+        if: (runner.os == 'macOS' || runner.os == 'Windows') && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
+        timeout-minutes: 7
+        run: bash scripts/check-native-dialogs.sh
       - name: Verify macOS synthetic capture pixels
         id: macos_capture
         if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')

@@ -313,6 +313,13 @@ Legacy APIs remain available for source compatibility. Their signatures may be
 unable to report all backend failures, so new reliability-sensitive code should
 use variants such as `MoveE`, `MoveRelativeE`, `ClickE`, `ScrollE`, `LocationE`,
 `TypeStrE`, `UnicodeTypeE`, `AlertE`, and the error-returning window APIs.
+In Pure-Go builds on macOS and Windows, `AlertE(title, message, ok, cancel)`
+returns `true, nil` for the default button, `false, nil` for rejection and a
+non-nil error for backend failure. Omit `cancel` for a one-button dialog.
+macOS uses custom labels; it shows an AppKit modal when called on a running
+app's main thread, and a Core Foundation notification for other callers.
+Windows uses its localized stock OK/Cancel captions. Used dialog strings
+must be valid UTF-8 without NUL; the API does not silently truncate them.
 On Linux, `AlertE` tries `zenity`, `kdialog`, and `xmessage` before using
 `notify-send` for an OK-only informational alert. A cancel-capable alert never
 silently degrades to a non-interactive notification; missing or failed backends
