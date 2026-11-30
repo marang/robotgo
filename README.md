@@ -764,6 +764,9 @@ These coordinates are not capture pixel offsets: output origins, scales and
 transforms may differ from the captured image. On Wayland, `GetLocationColor`
 returns `ErrNotSupported` without capturing or requesting portal consent, even
 when `LocationE` succeeds. Explicit pixel and capture APIs are unchanged.
+If the environment indicates a Wayland session but the CGO input backend
+selects X11, `MoveSmoothRelative` and `ScrollRelative` send no input:
+the observed and target coordinate systems cannot be matched.
 
 Global foreign-window control is not universally available in Wayland core;
 unsupported window operations return `ErrNotSupported`. Sway, Hyprland,
