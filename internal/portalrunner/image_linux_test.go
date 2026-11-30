@@ -133,6 +133,13 @@ func TestComputeImageIdentityBindsEveryBuildInput(t *testing.T) {
 	if secondID == thirdID {
 		t.Fatal("builder input change did not change image identity")
 	}
+	if err := os.WriteFile(filepath.Join(repositoryRoot, sharedSnapshotAPT), []byte("updated acquisition\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fourthID, _, _, err := computeImageIdentity(manifestPath, repositoryRoot, guestRoot, portalLaneGNOME)
+	if err != nil || fourthID == thirdID {
+		t.Fatalf("shared package acquisition change did not invalidate the image: %v", err)
+	}
 }
 
 func TestComputeImageIdentityBindsExecutableMode(t *testing.T) {
@@ -748,6 +755,19 @@ func TestRepositoryKDEGuestActivatesPortalFrontendAndBackend(t *testing.T) {
 func TestRepositoryGuestProvisioningRetriesBoundedDownloads(t *testing.T) {
 	t.Parallel()
 
+	helper, err := os.ReadFile(filepath.Join("..", "..", sharedSnapshotAPT))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []string{
+		"Acquire::Retries=5", "Acquire::Languages=none", "Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false",
+		"Acquire::IndexTargets::deb::CNF::DefaultEnabled=false", "Acquire::http::Timeout=30",
+		"Acquire::https::Timeout=30", "DPkg::Lock::Timeout=60", "--error-on=any update",
+	} {
+		if !strings.Contains(string(helper), required) {
+			t.Errorf("shared installer omits %q", required)
+		}
+	}
 	for _, desktop := range []string{"gnome", "kde"} {
 		desktop := desktop
 		t.Run(desktop, func(t *testing.T) {
@@ -767,15 +787,9 @@ func TestRepositoryGuestProvisioningRetriesBoundedDownloads(t *testing.T) {
 			}
 			script := string(data)
 			for _, required := range []string{
-				"Acquire::Retries=5",
-				"Acquire::Languages=none",
-				"Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false",
-				"Acquire::IndexTargets::deb::CNF::DefaultEnabled=false",
-				"Acquire::http::Timeout=30",
-				"Acquire::https::Timeout=30",
-				"DPkg::Lock::Timeout=60",
-				`apt-get "${apt_options[@]}" update`,
-				`apt-get "${apt_options[@]}" install`,
+				`source "$(dirname "$0")/../snapshot-apt.sh"`,
+				`with_snapshot_apt "$apt_snapshot" https://mirrors.edge.kernel.org/ubuntu/`,
+				"snapshot_apt_get install",
 				`--connect-timeout 15 --max-time "$maximum_time"`,
 				`--retry 5 --retry-delay 2 --retry-max-time "$maximum_time"`,
 				"--retry-all-errors",
@@ -787,7 +801,7 @@ func TestRepositoryGuestProvisioningRetriesBoundedDownloads(t *testing.T) {
 				`"$kernel_modules_url" "$kernel_modules_sha256" "$kernel_archive" 180`,
 				"'.packages[] | select(. != $package)'",
 				`install -y --no-install-recommends "$kernel_archive"`,
-				`trap 'rm -f -- "$kernel_archive"' EXIT`,
+				`local kernel_archive="$snapshot_apt_dir/robotgo-linux-modules-extra.deb"`,
 			} {
 				if !strings.Contains(script, required) {
 					t.Errorf(
@@ -804,6 +818,13 @@ func TestRepositoryGuestProvisioningRetriesBoundedDownloads(t *testing.T) {
 func writeImageIdentityFixture(t *testing.T, repositoryRoot, guestRoot string) {
 	t.Helper()
 
+	shared := filepath.Join(repositoryRoot, sharedSnapshotAPT)
+	if err := os.MkdirAll(filepath.Dir(shared), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shared, []byte("acquisition\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(
 		filepath.Join(repositoryRoot, "internal", "portalrunner"),
 		0o700,

@@ -36,6 +36,7 @@ const (
 	buildLogTailLimit    = 64 * 1024
 	maximumBuildInput    = 1024 * 1024
 	imageIdentitySchema  = "1"
+	sharedSnapshotAPT    = "infrastructure/portal-runner/guest/snapshot-apt.sh"
 )
 
 var commonGuestImageFiles = []string{
@@ -442,6 +443,7 @@ func BuildImage(
 		scpArguments,
 		"-r",
 		filepath.Join(options.GuestFiles, "guest"),
+		filepath.Join(options.RepositoryRoot, sharedSnapshotAPT),
 		options.ManifestPath,
 		remoteRoot,
 	)
@@ -855,7 +857,7 @@ func computeImageIdentity(
 		return "", nil, nil, err
 	}
 	inputPaths := append(
-		[]string{"internal/portalrunner/image_linux.go"},
+		[]string{"internal/portalrunner/image_linux.go", sharedSnapshotAPT},
 		guestImageFiles...,
 	)
 	inputs := make([]imageBuildInput, 0, len(inputPaths))

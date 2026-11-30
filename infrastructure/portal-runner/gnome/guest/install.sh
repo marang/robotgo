@@ -24,13 +24,10 @@ test "$ID" = ubuntu
 test "$VERSION_ID" = 24.04
 
 apt_snapshot=$(jq -r '.apt_snapshot' "$manifest")
-case "$apt_snapshot" in
-  https://snapshot.ubuntu.com/ubuntu/*/) ;;
-  *)
-    echo "manifest does not contain a pinned Ubuntu snapshot" >&2
-    exit 1
-    ;;
-esac
+if [[ ! $apt_snapshot =~ ^https://snapshot\.ubuntu\.com/ubuntu/[0-9]{8}T[0-9]{6}Z/$ ]]; then
+  echo "manifest does not contain a timestamped Ubuntu snapshot" >&2
+  exit 1
+fi
 
 download_verified() {
   local url=$1
@@ -78,36 +75,30 @@ case "$kernel_release" in
     exit 1
     ;;
 esac
-kernel_archive=/var/tmp/robotgo-linux-modules-extra.deb
 
 mapfile -t packages < <(
   jq -r --arg package "$kernel_modules_package" \
     '.packages[] | select(. != $package)' "$manifest"
 )
 test "${#packages[@]}" -gt 0
-apt_options=(
-  -o Acquire::Retries=5
-  -o Acquire::Languages=none
-  -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false
-  -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
-  -o Acquire::http::Timeout=30
-  -o Acquire::https::Timeout=30
-  -o DPkg::Lock::Timeout=60
-)
-apt-get "${apt_options[@]}" update
-apt-get "${apt_options[@]}" install -y --no-install-recommends \
-  ca-certificates curl
-trap 'rm -f -- "$kernel_archive"' EXIT
-if ! download_verified \
-  "$kernel_modules_url" "$kernel_modules_sha256" "$kernel_archive" 180; then
-  rm -f -- "$kernel_archive"
-  download_verified \
-    "$kernel_modules_fallback_url" "$kernel_modules_sha256" "$kernel_archive"
-fi
-apt-get "${apt_options[@]}" install -y --no-install-recommends "${packages[@]}"
-apt-get "${apt_options[@]}" install -y --no-install-recommends "$kernel_archive"
-rm -f -- "$kernel_archive"
-trap - EXIT
+install_guest_packages() {
+  local kernel_archive="$snapshot_apt_dir/robotgo-linux-modules-extra.deb"
+  snapshot_apt_get install -y --no-install-recommends ca-certificates curl
+  if ! download_verified \
+    "$kernel_modules_url" "$kernel_modules_sha256" "$kernel_archive" 180; then
+    rm -f -- "$kernel_archive"
+    download_verified \
+      "$kernel_modules_fallback_url" "$kernel_modules_sha256" "$kernel_archive"
+  fi
+  chmod 0644 "$kernel_archive"
+  snapshot_apt_get install -y --no-install-recommends "${packages[@]}"
+  snapshot_apt_get install -y --no-install-recommends "$kernel_archive"
+}
+source "$(dirname "$0")/../snapshot-apt.sh"
+with_snapshot_apt "$apt_snapshot" https://mirrors.edge.kernel.org/ubuntu/ \
+  /usr/share/keyrings/ubuntu-archive-keyring.gpg \
+  'noble noble-updates noble-backports noble-security' 'main universe restricted multiverse' \
+  install_guest_packages
 test "$(dpkg-query -W -f='${db:Status-Status}' ubuntu-session)" = installed
 test "$(dpkg-query -W -f='${db:Status-Status}' \
   xdg-desktop-portal-gnome)" = installed
