@@ -112,6 +112,9 @@ func zeroInputDelays(t *testing.T) {
 }
 
 func TestNonCGOInputDispatchUsesSelectedPlatformBackend(t *testing.T) {
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("WAYLAND_SOCKET", "")
+	t.Setenv("XDG_SESSION_TYPE", "")
 	backend := &fakePureGoInputBackend{location: Point{X: -12, Y: 34}}
 	installFakePureGoInputBackend(t, backend)
 	zeroInputDelays(t)

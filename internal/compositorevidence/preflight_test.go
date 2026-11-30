@@ -114,14 +114,14 @@ func validPreflightConfig(lane Lane, cell Cell) PreflightConfig {
 	}
 	requireSway := lane == LaneWlroots
 	requireHyprland := false
-	if cell == CellHyprlandWindow {
+	if cell.requiresHyprland() {
 		desktop = "Hyprland"
 		workflow = "Hyprland E2E"
 		requireSway = false
 		requireHyprland = true
 	}
 	outputCount := 2
-	if cell == CellHyprlandWindow {
+	if cell.requiresHyprland() {
 		outputCount = 1
 	}
 	return PreflightConfig{

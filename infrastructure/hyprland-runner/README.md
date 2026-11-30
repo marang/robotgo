@@ -1,6 +1,6 @@
-# GitHub-Hosted Hyprland Window Runner
+# GitHub-Hosted Hyprland Runner
 
-This directory defines RobotGo's isolated Hyprland window-geometry evidence
+This directory defines RobotGo's isolated Hyprland window and pointer evidence
 image. The `Hyprland E2E` workflow runs it only on a fresh GitHub-hosted Ubuntu
 runner.
 
@@ -13,13 +13,15 @@ container never receives the runner's complete temporary directory or GitHub
 Actions command files. The host revalidates transferred evidence before it
 publishes the summary or uploads artifacts.
 The evidence supervisor owns a private seat manager. Hyprland owns one virtual
-1280x720 output, and RobotGo controls only a self-created `wev` window. This
-native, portal-free cell deliberately has no session bus.
+1280x720 output, a self-created `wev` window and a synthetic pointer.
+These native, portal-free cells deliberately have no session bus.
 
 The runtime proves:
 
 - active title and PID lookup through Hyprland;
 - exact active-window bounds at `(120,80) 480x320`;
+- independently observed logical pointer coordinates at two fixture positions
+  from fresh CGO and Pure-Go consumers (separate `hyprland-location` artifact);
 - legacy/error-returning bounds parity;
 - explicit unsupported contracts for portable handles, client bounds, and
   PID-targeted geometry;

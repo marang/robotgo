@@ -199,6 +199,7 @@ func TestGetLocationColorPropagatesWaylandLocationError(t *testing.T) {
 		t.Skip("Wayland location failure is Linux-specific")
 	}
 	t.Setenv(envWaylandDisplay, "robotgo-location-color-test")
+	t.Setenv(envHyprlandSignature, "")
 	t.Setenv(envDisplay, "")
 	color, err := GetLocationColor()
 	if !errors.Is(err, ErrNotSupported) {
