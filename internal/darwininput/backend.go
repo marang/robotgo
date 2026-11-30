@@ -48,6 +48,9 @@ type inputSystem interface {
 	PostMouse(eventType uint32, location point, button uint32, clickState int64) error
 	PostScroll(horizontal, vertical int32) error
 	PostKey(key uint16, down bool, flags uint64, pid int32) error
+	createMediaEvent(code uint16, down bool) (uintptr, error)
+	postMediaEvent(event uintptr) error
+	releaseMediaEvent(event uintptr)
 	PostUnicode(units []uint16, down bool, flags uint64, pid int32) error
 	Close() error
 }
@@ -66,6 +69,7 @@ type Backend struct {
 	ownedOrder    []uint32
 	ownedKeys     map[uint16]ownedKey
 	ownedKeyOrder []uint16
+	ownedMedia    []mediaHold // Separate namespace: NX sound-up and physical A are both zero.
 	lastLocation  point
 	hasLocation   bool
 }
@@ -515,10 +519,13 @@ func (backend *Backend) Close() error {
 	}
 	system := backend.system
 	var closeErr error
+	for i := len(backend.ownedMedia) - 1; i >= 0; i-- {
+		closeErr = errors.Join(closeErr, backend.releaseMediaLocked(system, i))
+	}
 	if len(backend.ownedKeys) > 0 {
 		flags, flagsErr := system.ModifierFlags()
 		if flagsErr != nil {
-			return flagsErr
+			return errors.Join(closeErr, flagsErr)
 		}
 		flags |= backend.ownedModifierFlagsLocked()
 		ownedOrder := append([]uint16(nil), backend.ownedKeyOrder...)
@@ -550,7 +557,7 @@ func (backend *Backend) Close() error {
 			locationErr = nil
 		}
 		if locationErr != nil {
-			return locationErr
+			return errors.Join(closeErr, locationErr)
 		}
 		ownedOrder := append([]uint32(nil), backend.ownedOrder...)
 		for index := len(ownedOrder) - 1; index >= 0; index-- {
@@ -562,7 +569,7 @@ func (backend *Backend) Close() error {
 			closeErr = errors.Join(closeErr, backend.releaseLocked(system, button, location, 1))
 		}
 	}
-	if len(backend.ownedKeys) > 0 || len(backend.ownedButtons) > 0 {
+	if len(backend.ownedMedia) > 0 || len(backend.ownedKeys) > 0 || len(backend.ownedButtons) > 0 {
 		return closeErr
 	}
 	closeErr = errors.Join(closeErr, system.Close())

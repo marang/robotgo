@@ -250,6 +250,14 @@ does not monitor or inject input or require Accessibility consent. The native
 Apple Silicon suite runs this test by default. On the Intel runner the workflow
 enables CGO for this fixture separately from the Pure-Go suite.
 
+For Pure-Go media keys, both macOS architectures run
+`bash scripts/check-macos-media-construction.sh`. AppKit decodes down and up
+events for all 11 supported native codes after the constructor's autorelease
+pool has drained. The check requires the named round trip to pass. No event
+is posted, no player is started and no volume or brightness setting changes.
+This checks native event construction, not global delivery: registering a
+player's command handlers does not give the test exclusive routing.
+
 The macOS CGO PID-window helpers also run against hermetic AX/CoreFoundation
 C mocks on every CGO test host, without loading Apple frameworks or querying
 windows. They cover focused/main precedence, PID range/type/role/owner checks,

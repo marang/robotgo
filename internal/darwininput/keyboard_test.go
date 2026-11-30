@@ -348,7 +348,7 @@ func TestTextRejectsUnsafeStateAndInvalidInput(t *testing.T) {
 }
 
 func TestUnsupportedQuartzKeysFailExplicitly(t *testing.T) {
-	for _, name := range []string{"f21", "menu", "audio_play", "é"} {
+	for _, name := range []string{"f21", "menu", "audio_stop", "é"} {
 		var sleeps []time.Duration
 		backend := testBackend(&fakeInputSystem{}, &sleeps)
 		if err := backend.Key(KeyEvent{Key: name, Tap: true}); !errors.Is(err, ErrUnsupported) {
