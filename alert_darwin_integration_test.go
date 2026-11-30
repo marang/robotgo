@@ -26,8 +26,11 @@ const (
 	darwinAlertGate      = "ROBOTGO_REQUIRE_DARWIN_ALERT_INTEGRATION"
 	darwinAlertChild     = "--robotgo-owned-alert-helper"
 	darwinAlertReceipt   = "owned alert dismissed\n"
+	darwinControlReceipt = "owned Swift control dismissed\n"
 	darwinAlertReady     = "owned alert ready; no click\n"
 	darwinAlertLeaseLost = 22
+	darwinAlertControl   = "SwiftNativeControl"
+	darwinWatchdogBase   = 60
 )
 
 func isDarwinAlertChild() bool {
@@ -63,6 +66,8 @@ func runDarwinAlertChild(library, selection, token string) int {
 		action = 2
 	case "Abort":
 		action = 3
+	case darwinAlertControl:
+		action = 4
 	default:
 		return 21
 	}
@@ -75,11 +80,29 @@ func runDarwinAlertChild(library, selection, token string) int {
 		}
 		os.Exit(36)
 	}()
-	// The watchdog can distinguish an unstarted application, a modal loop
-	// that never ran, and a mismatch in our own alert. No AppKit object,
-	// window text, log, or desktop state crosses the process boundary.
-	var progress atomic.Int32
-	time.AfterFunc(15*time.Second, func() { os.Exit(60 + int(progress.Load())) })
+	// Swift writes at most one byte per native stage to this private pipe.
+	// Observing a nested modal loop must not itself need a nested Go callback.
+	stages, writer, err := os.Pipe()
+	if err != nil {
+		return 37
+	}
+	defer func() {
+		_ = stages.Close()
+		_ = writer.Close()
+	}()
+	readFD := int(stages.Fd())
+	if err := syscall.SetNonblock(readFD, true); err != nil {
+		return 37
+	}
+	var entered atomic.Bool
+	watchdog := time.AfterFunc(15*time.Second, func() {
+		product := 0
+		if entered.Load() {
+			product = 1 + int(darwinalert.FixtureAppKitStage())
+		}
+		os.Exit(darwinAlertWatchdogCode(readFD, product))
+	})
+	defer watchdog.Stop()
 	darwinalert.RequireAppKitForFixture()
 	handle, err := purego.Dlopen(library, purego.RTLD_NOW|purego.RTLD_LOCAL)
 	if err != nil {
@@ -87,14 +110,10 @@ func runDarwinAlertChild(library, selection, token string) int {
 	}
 	// Keep the fixture library loaded until process exit: AppKit can retain
 	// Swift objects and callbacks for the lifetime of its NSApplication.
-	var run func(string, int32, uintptr, uintptr) int32
+	var run func(string, int32, uintptr, int32) int32
 	purego.RegisterLibFunc(&run, handle, "robotgo_test_owned_alert")
-	report := purego.NewCallback(func(stage int32) {
-		if stage > 0 && int(stage) < len(darwinAlertStages) {
-			progress.Store(stage)
-		}
-	})
 	show := purego.NewCallback(func() int32 {
+		entered.Store(true)
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		accepted, err := AlertE("Alert "+token, "Message "+token, "Accept "+token, "Reject "+token)
@@ -109,18 +128,51 @@ func runDarwinAlertChild(library, selection, token string) int {
 		}
 		return 0
 	})
-	if result := run(token, action, show, report); result != 0 {
+	if result := run(token, action, show, int32(writer.Fd())); result != 0 {
 		return int(result)
+	}
+	if selection == darwinAlertControl {
+		if entered.Load() {
+			return 38 // A product callback invalidates the independent native control.
+		}
+		fmt.Print(darwinControlReceipt)
+		return 0
+	}
+	if !entered.Load() {
+		return 38
 	}
 	fmt.Print(darwinAlertReceipt)
 	return 0
 }
 
 var darwinAlertStages = [...]string{
-	"loading the fixture", "starting AppKit", "entering the application run loop",
-	"calling AlertE", "waiting for its modal window", "waiting for its visible content",
+	"loading the fixture", "starting AppKit", "waiting for the private application event",
+	"presenting the alert", "waiting for its modal window", "waiting for its visible content",
 	"checking the expected message and buttons", "checking the buttons belong to this window",
 	"waiting for the verified action", "stopping the completed fixture",
+}
+
+var darwinAlertProductStages = [...]string{
+	"no Go show callback", "Go show callback entered", "AppKit selected", "calling NSAlert.runModal", "NSAlert.runModal returned",
+}
+
+func darwinAlertWatchdogCode(fd, product int) int {
+	var pending [len(darwinAlertStages)]byte
+	for {
+		n, err := syscall.Read(fd, pending[:])
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		native := 0
+		if n > 0 {
+			native = int(pending[n-1])
+		}
+		if (err != nil && !errors.Is(err, syscall.EAGAIN)) || native >= len(pending) ||
+			product < 0 || product >= len(darwinAlertProductStages) {
+			return 37
+		}
+		return darwinWatchdogBase + product*len(pending) + native
+	}
 }
 
 func darwinAlertFailure(err error) string {
@@ -129,8 +181,9 @@ func darwinAlertFailure(err error) string {
 		if exitErr.ExitCode() == 35 {
 			return "AppKit unavailable; system notification refused"
 		}
-		if stage := exitErr.ExitCode() - 60; stage >= 0 && stage < len(darwinAlertStages) {
-			return "watchdog: " + darwinAlertStages[stage]
+		if code := exitErr.ExitCode() - darwinWatchdogBase; code >= 0 && code < len(darwinAlertStages)*len(darwinAlertProductStages) {
+			return "watchdog: " + darwinAlertStages[code%len(darwinAlertStages)] + "; " +
+				darwinAlertProductStages[code/len(darwinAlertStages)]
 		}
 	}
 	return fmt.Sprint(err)
@@ -159,7 +212,7 @@ func TestPureGoDarwinAlertIntegration(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build owned AppKit fixture: %v\n%s", err, out)
 	}
-	for _, selection := range []string{"Accept", "Reject", "CancelCleanup", "Abort"} {
+	for _, selection := range []string{darwinAlertControl, "Accept", "Reject", "CancelCleanup", "Abort"} {
 		t.Run(selection, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
@@ -179,7 +232,11 @@ func TestPureGoDarwinAlertIntegration(t *testing.T) {
 				return
 			}
 			out, err := child.Output() // waits/reaps, also on cancellation
-			if err != nil || string(out) != darwinAlertReceipt {
+			want := darwinAlertReceipt
+			if selection == darwinAlertControl {
+				want = darwinControlReceipt
+			}
+			if err != nil || string(out) != want {
 				t.Fatalf("owned %s fixture did not verify the action, response and closed window: %s", selection, darwinAlertFailure(err))
 			}
 		})

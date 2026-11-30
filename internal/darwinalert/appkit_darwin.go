@@ -14,6 +14,12 @@ const (
 	appKit      = "/System/Library/Frameworks/AppKit.framework/AppKit"
 )
 
+const (
+	appKitSelected uint32 = iota + 1
+	appKitCallingModal
+	appKitReturnedModal
+)
+
 // Only send AppKit messages from a real main-thread caller. In particular,
 // never dispatch synchronously to a main queue a CLI application may not run.
 func tryAppKit(title, message, defaultLabel, cancelLabel string) (handled, accepted bool, err error) {
@@ -60,6 +66,7 @@ func tryAppKit(title, message, defaultLabel, cancelLabel string) (handled, accep
 	if !isRunning(app, sel("isRunning")) {
 		return false, false, nil
 	}
+	recordFixtureAppKitStage(appKitSelected)
 
 	// Fixed ABI signatures (all scalars); no global ObjC or AppKit setup.
 	var object func(uintptr, uintptr) uintptr
@@ -110,7 +117,10 @@ func tryAppKit(title, message, defaultLabel, cancelLabel string) (handled, accep
 		}
 		setRef(button, sel("setKeyEquivalent:"), escape)
 	}
-	response := runModal(alert, sel("runModal"))
+	runModalSelector := sel("runModal")
+	recordFixtureAppKitStage(appKitCallingModal)
+	response := runModal(alert, runModalSelector)
+	recordFixtureAppKitStage(appKitReturnedModal)
 	accepted, err = appKitResult(response, cancelLabel != "")
 	if err != nil {
 		// An interrupted modal session is not a button dismissal. Withdraw

@@ -84,21 +84,26 @@ case "$TEST_OS:$*" in
   darwin:*)
     [ "$ROBOTGO_REQUIRE_DARWIN_ALERT_INTEGRATION" = 1 ] || exit 1
     suite=TestPureGoDarwinAlertIntegration
-    cases=' /Accept /Reject /CancelCleanup /Abort'
+    cases=' /SwiftNativeControl /Accept /Reject /CancelCleanup /Abort'
     ;;
 esac
 printf '{"Action":"pass","Test":"%s"}\n' "$suite"
 for scenario in $cases; do
   action=pass
   if [ "$TEST_CASE" = skip ] && [ "$scenario" = /Accept ]; then action=skip; fi
+  if [ "$TEST_CASE" = no-control ] && [ "$scenario" = /SwiftNativeControl ]; then action=skip; fi
   printf '{"Action":"%s","Test":"%s%s"}\n' "$action" "$suite" "$scenario"
 done
 [ "$TEST_CASE" != failure ]
 `
 	for _, osName := range []string{"darwin", "windows"} {
-		for _, condition := range []string{
+		conditions := []string{
 			"complete", "skip", "failure", "runner", "repository", "sha", "ref", "git-error", "stale",
-		} {
+		}
+		if osName == "darwin" {
+			conditions = append(conditions, "no-control")
+		}
+		for _, condition := range conditions {
 			t.Run(osName+"/"+condition, func(t *testing.T) {
 				bin := t.TempDir()
 				writeNativeDialogShim(t, filepath.Join(bin, "git"), gitShim)

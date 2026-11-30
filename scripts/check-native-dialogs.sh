@@ -47,7 +47,8 @@ case "$(go env GOHOSTOS)" in
   darwin)
     export ROBOTGO_REQUIRE_DARWIN_ALERT_INTEGRATION=1
     suite=TestPureGoDarwinAlertIntegration
-    require_cases . darwinintegration "$suite" 180s "$suite/Accept" "$suite/Reject" "$suite/CancelCleanup" "$suite/Abort"
+    require_cases . darwinintegration "$suite" 180s "$suite/SwiftNativeControl" \
+      "$suite/Accept" "$suite/Reject" "$suite/CancelCleanup" "$suite/Abort"
     require_cases ./internal/darwinalert darwinintegration TestPureGoDarwinAlertOwnedNotificationCancel 30s
     ;;
   windows)

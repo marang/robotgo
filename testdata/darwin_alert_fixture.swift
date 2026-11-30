@@ -1,27 +1,55 @@
 import AppKit
+import Darwin
+
+// Only this private, nonce-bearing non-input event starts a modal. Delegate
+// every other event unchanged to the app; no event monitor or activation.
+@MainActor
+private final class OwnedAlertApplication: NSApplication {
+    var pendingStart: (event: NSEvent, check: AlertCheck)?
+
+    override func sendEvent(_ event: NSEvent) {
+        if let pending = pendingStart, event.type == .applicationDefined,
+           event.windowNumber == 0, event.subtype == pending.event.subtype,
+           event.data1 == pending.event.data1, event.data2 == pending.event.data2 {
+            pendingStart = nil
+            pending.check.present()
+            return
+        }
+        super.sendEvent(event)
+    }
+}
 
 @MainActor
-private final class AlertCheck: NSObject {
+private final class AlertCheck: NSObject, NSApplicationDelegate {
     let token: String
-    let action: Int32 // 0: accept, 1: reject, 2: wait for owner loss, 3: abort modal
+    let action: Int32 // 0: accept, 1: reject, 2: wait for owner loss, 3: abort, 4: Swift control
     let show: @convention(c) () -> Int32
-    let report: @convention(c) (Int32) -> Void
-    var lastStage: Int32 = 0
+    let stageFD: Int32
+    var lastStage: UInt8 = 0
     var verifiedPanel: NSWindow?
     var result: Int32 = 33
 
     init(_ token: String, _ action: Int32, _ show: @escaping @convention(c) () -> Int32,
-         _ report: @escaping @convention(c) (Int32) -> Void) {
+         _ stageFD: Int32) {
         self.token = token
         self.action = action
         self.show = show
-        self.report = report
+        self.stageFD = stageFD
     }
 
-    func stage(_ number: Int32) {
+    func stage(_ number: UInt8) {
         guard number > lastStage else { return }
         lastStage = number
-        report(number)
+        var byte = number
+        while Darwin.write(stageFD, &byte, 1) != 1 {
+            if errno != EINTR { exit(37) }
+        }
+    }
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        guard let app = note.object as? OwnedAlertApplication,
+              let pending = app.pendingStart, pending.check === self else { exit(34) }
+        app.postEvent(pending.event, atStart: false)
     }
 
     @objc func inspect(_ timer: Timer) {
@@ -63,27 +91,33 @@ private final class AlertCheck: NSObject {
         }
     }
 
-    @objc func present(_ timer: Timer) {
+    func present() {
         guard Thread.isMainThread, NSApp.isRunning, NSApp.modalWindow == nil else { exit(34) }
         let inspect = Timer(timeInterval: 0.05, target: self, selector: #selector(AlertCheck.inspect(_:)),
                             userInfo: nil, repeats: true)
         RunLoop.main.add(inspect, forMode: .modalPanel)
         RunLoop.main.add(inspect, forMode: .common)
         stage(3)
-        let response = show() // Calls RobotGo.AlertE on this AppKit main thread.
+        let response: Int32
+        if action == 4 {
+            // Native control only: same inspector, buttons, run loop and deadline.
+            // Its result is never a receipt for the RobotGo public API.
+            let alert = NSAlert()
+            alert.messageText = "Alert " + token
+            alert.informativeText = "Message " + token
+            alert.addButton(withTitle: "Accept " + token)
+            alert.addButton(withTitle: "Reject " + token).keyEquivalent = "\u{1b}"
+            response = alert.runModal() == .alertFirstButtonReturn ? 1 : -1
+        } else {
+            response = show() // Calls RobotGo.AlertE on this AppKit main thread.
+        }
         inspect.invalidate()
         let expected: Int32 = action == 3 ? -1 : (action == 1 ? 0 : 1)
         if let panel = verifiedPanel, !panel.isVisible, NSApp.modalWindow == nil,
            response == expected { result = 0 }
         stage(9)
-        // NSApplication.stop alone can wait for another event. Wake only
-        // this application's queue with an application-defined (non-input) event.
+        // Returning from the private start event lets the outer loop see stop.
         NSApp.stop(nil)
-        if let wake = NSEvent.otherEvent(with: .applicationDefined, location: .zero,
-                modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
-                subtype: 0, data1: 0, data2: 0) {
-            NSApp.postEvent(wake, atStart: true)
-        }
     }
 }
 
@@ -93,18 +127,23 @@ private final class AlertCheck: NSObject {
 @MainActor
 public func ownedAlert(_ tokenCString: UnsafePointer<CChar>, _ action: Int32,
                        _ show: @escaping @convention(c) () -> Int32,
-                       _ report: @escaping @convention(c) (Int32) -> Void) -> Int32 {
-    guard Thread.isMainThread, (0...3).contains(action) else { return 31 }
-    report(1)
-    let application = NSApplication.shared
+                       _ stageFD: Int32) -> Int32 {
+    let token = String(cString: tokenCString)
+    guard Thread.isMainThread, (0...4).contains(action),
+          let nonce = UInt64(token, radix: 16) else { return 31 }
+    let check = AlertCheck(token, action, show, stageFD)
+    check.stage(1)
+    guard let application = OwnedAlertApplication.shared as? OwnedAlertApplication else { return 32 }
     // Accessory apps may display an alert, without a Dock icon, menu or
     // forcibly activating another process's desktop.
     guard application.setActivationPolicy(.accessory) else { return 32 }
 
-    let check = AlertCheck(String(cString: tokenCString), action, show, report)
-    let present = Timer(timeInterval: 0.01, target: check, selector: #selector(AlertCheck.present(_:)),
-                        userInfo: nil, repeats: false)
-    RunLoop.main.add(present, forMode: .default)
+    guard let start = NSEvent.otherEvent(with: .applicationDefined, location: .zero,
+            modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, subtype: 0x5247,
+            data1: Int(Int32(bitPattern: UInt32(nonce >> 32))),
+            data2: Int(Int32(bitPattern: UInt32(truncatingIfNeeded: nonce)))) else { return 32 }
+    application.pendingStart = (start, check)
+    application.delegate = check
     check.stage(2)
     application.run()
     return check.result
