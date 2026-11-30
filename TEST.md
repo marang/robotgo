@@ -241,6 +241,13 @@ CGO_ENABLED=0 go test -run '^Test(ToUCUnicodeAndEscapes|UnicodeScalarBoundaries)
 These mocks do not establish real macOS/Windows application delivery or
 permission-granted runtime support; native CI still compiles against each SDK.
 
+`go test -run '^TestNativeDarwinKeyEvents$' -count=1 -v .` checks the CGO
+keyboard constructor with fake Quartz objects on every CGO host. It covers
+event type, remaining modifier masks, zero suppression, and failure before
+either half of a tap is sent. On macOS the same fixture also inspects real
+CoreGraphics event objects before posting; its sink only releases them. It
+does not monitor or inject input or require Accessibility consent.
+
 The macOS CGO PID-window helpers also run against hermetic AX/CoreFoundation
 C mocks on every CGO test host, without loading Apple frameworks or querying
 windows. They cover focused/main precedence, PID range/type/role/owner checks,

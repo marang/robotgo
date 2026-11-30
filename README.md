@@ -196,6 +196,11 @@ xcode-select --install
 Grant Accessibility and Screen Recording permissions to the application or
 terminal that runs RobotGo when macOS requests them.
 
+The CGO Quartz keyboard path preserves native modifier event types. On a
+Command, Option, Control, or Shift release, the supplied modifiers are the
+remaining mask, including an empty mask on final release. Sources for physical
+keys and Unicode text set their local-event suppression interval to zero.
+
 ### Windows
 
 Install Go and a CGO-compatible compiler such as LLVM-MinGW or MinGW-w64. The
