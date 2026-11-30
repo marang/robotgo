@@ -1,6 +1,8 @@
 package scripts
 
 import (
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -147,4 +149,50 @@ func macOSWorkflowSection(t *testing.T, text, start, end string) string {
 		t.Fatalf("workflow section %q has no boundary %q", start, end)
 	}
 	return rest[:last]
+}
+
+func TestMacOSMediaConstructionRequiresAnActualRoundTrip(t *testing.T) {
+	t.Parallel()
+	workflow := readWorkflow(t, "../.github/workflows/go.yml")
+	for _, job := range [][2]string{{"test", "nocgo"}, {"nocgo", "x11-backend-evidence"}} {
+		section := macOSWorkflowSection(t, workflow, "  "+job[0]+":\n", "  "+job[1]+":\n")
+		step := macOSWorkflowSection(t, section, "      - name: Verify Pure-Go macOS media event construction\n", "      - ")
+		if !strings.Contains(step, "if: runner.os == 'macOS'") || !strings.Contains(step, "run: bash scripts/check-macos-media-construction.sh") {
+			t.Fatalf("%s is missing the native media construction check", job[0])
+		}
+	}
+	if runtime.GOOS == "windows" {
+		return // Go runs the shell fixture on Unix; both lane definitions are checked everywhere.
+	}
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not installed for the shell fixture")
+	}
+	const fixture = `
+uname() { echo Darwin; }
+go() {
+  [[ $CGO_ENABLED == 0 && $ROBOTGO_REQUIRE_DARWIN_MEDIA_CONSTRUCTION == 1 ]] || return 2
+  printf '%s\n' "$TEST_EVENTS"
+  return "$TEST_EXIT"
+}
+export -f uname go
+export TEST_EVENTS="$1" TEST_EXIT="$2"
+exec bash ./check-macos-media-construction.sh
+`
+	const pass = `{"Action":"pass","Test":"TestDarwinMediaEventConstruction/AppKitRoundTrip"}`
+	for _, tc := range []struct {
+		name, events, exit string
+		wantPass           bool
+	}{
+		{"round-trip", pass, "0", true},
+		{"suite-only", `{"Action":"pass","Test":"TestDarwinMediaEventConstruction"}`, "0", false},
+		{"skipped", strings.Replace(pass, "pass", "skip", 1), "0", false},
+		{"failed-command", pass, "1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command("bash", "-c", fixture, "fixture", tc.events, tc.exit)
+			if out, err := cmd.CombinedOutput(); (err == nil) != tc.wantPass {
+				t.Fatalf("qualification: %v: %s", err, out)
+			}
+		})
+	}
 }
