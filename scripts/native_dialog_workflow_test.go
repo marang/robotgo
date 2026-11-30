@@ -1,11 +1,36 @@
 package scripts
 
 import (
+	"go/build"
 	"os/exec"
 	"runtime"
 	"strings"
 	"testing"
 )
+
+func TestPureGoAlertPlatformSelection(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		os, adapter string
+		desktop     bool
+	}{
+		{"darwin", "darwin", true}, {"windows", "windows", true},
+		// iOS satisfies Go's darwin tag but must keep its unsupported result.
+		{"ios", "unsupported", false}, {"freebsd", "unsupported", false},
+		{"linux", "", false}, {"android", "", false},
+	} {
+		t.Run(tc.os, func(t *testing.T) {
+			ctx := build.Default
+			ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled = tc.os, "arm64", false
+			for _, name := range []string{"desktop", "darwin", "windows", "unsupported"} {
+				included, err := ctx.MatchFile("..", "robotgo_nocgo_alert_"+name+".go")
+				if err != nil || included != (name == tc.adapter || (name == "desktop" && tc.desktop)) {
+					t.Errorf("adapter %s: included=%t err=%v", name, included, err)
+				}
+			}
+		})
+	}
+}
 
 func TestNativeDialogsOnlyRunOnIsolatedCI(t *testing.T) {
 	t.Parallel()

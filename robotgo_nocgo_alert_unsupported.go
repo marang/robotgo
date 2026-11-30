@@ -1,4 +1,4 @@
-//go:build !cgo && !linux && !darwin && !windows
+//go:build !cgo && !linux && (!darwin || ios) && !windows
 
 package robotgo
 

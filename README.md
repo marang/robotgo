@@ -318,7 +318,9 @@ returns `true, nil` for the default button, `false, nil` for rejection and a
 non-nil error for backend failure. Omit `cancel` for a one-button dialog.
 macOS uses custom labels; it shows an AppKit modal when called on a running
 app's main thread, and a Core Foundation notification for other callers.
-Windows uses its localized stock OK/Cancel captions. Used dialog strings
+Windows uses its localized stock OK/Cancel captions. An OK-only Windows
+message box can also return OK when dismissed with Escape; supply a cancel
+label whenever a distinct rejection is needed. Used dialog strings
 must be valid UTF-8 without NUL; the API does not silently truncate them.
 On Linux, `AlertE` tries `zenity`, `kdialog`, and `xmessage` before using
 `notify-send` for an OK-only informational alert. A cancel-capable alert never

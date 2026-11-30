@@ -1,4 +1,4 @@
-//go:build darwin && !cgo && darwinintegration
+//go:build darwin && !ios && !cgo && darwinintegration
 
 package darwinalert
 
