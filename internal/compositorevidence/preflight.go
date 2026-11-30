@@ -290,7 +290,7 @@ func validatePreflightConfig(config PreflightConfig) error {
 		return errors.New("headless Hyprland isolation requires the wlroots Hyprland cell")
 	}
 	if config.Cell.requiresHyprland() && !config.RequireHeadlessHyprland {
-		return errors.New("Hyprland evidence requires headless Hyprland isolation")
+		return errors.New("headless Hyprland isolation is required for this evidence")
 	}
 	if config.RequireHeadlessHyprland {
 		if !strings.HasPrefix(config.VirtualDRMDevice, "/dev/dri/card") ||

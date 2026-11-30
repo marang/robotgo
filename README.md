@@ -760,6 +760,10 @@ unverifiable endpoints (including inherited `WAYLAND_SOCKET` descriptors),
 and malformed replies return an error matching `ErrNotSupported`. The query
 does not move the pointer, use cached input, or open a portal or X11 display.
 See [the one-shot example](examples/hyprland_location/main.go).
+These coordinates are not capture pixel offsets: output origins, scales and
+transforms may differ from the captured image. On Wayland, `GetLocationColor`
+returns `ErrNotSupported` without capturing or requesting portal consent, even
+when `LocationE` succeeds. Explicit pixel and capture APIs are unchanged.
 
 Global foreign-window control is not universally available in Wayland core;
 unsupported window operations return `ErrNotSupported`. Sway, Hyprland,

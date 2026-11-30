@@ -1308,8 +1308,10 @@ AddressSanitizer and LeakSanitizer.
 The same isolated fixture places the virtual pointer at two known logical
 targets. Separate, fresh native-CGO and Pure-Go example processes must match
 the independent compositor query exactly. The separate `hyprland-location`
-artifact proves this check; existing `hyprland-window` evidence keeps its
-original meaning. Local regression tests use private synthetic sockets only:
+artifact covers one scale-1 output at origin (0,0), not mixed-scale or
+negative-origin layouts or a mapping to screenshot pixels. Existing
+`hyprland-window` evidence keeps its original meaning. Local regression tests
+use private synthetic sockets only:
 `go test -run 'TestHyprland(Location|CursorReply)' .` (repeat with
 `-tags wayland` and `CGO_ENABLED=0`).
 

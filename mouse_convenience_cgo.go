@@ -92,8 +92,18 @@ func MoveSmoothRelative(x, y int, args ...interface{}) {
 	if _, _, _, ok := parseSmoothMoveArguments(args); !ok {
 		return
 	}
-	mx, my := MoveArgs(x, y)
+	mx, my := legacyRelativeInputArgs(x, y)
 	MoveSmooth(mx, my, args...)
+}
+
+func legacyRelativeInputArgs(x, y int) (int, int) {
+	// Before Wayland pointer observation these wrappers passed x and y through.
+	// Neither scroll units nor the native smoothing loop's cached input frame
+	// should acquire a compositor-global origin as a side effect of LocationE.
+	if waylandLocationSelected() {
+		return x, y
+	}
+	return MoveArgs(x, y)
 }
 
 // MoveClick move and click the mouse
@@ -203,6 +213,6 @@ func scrollSmoothWith(to int, args []int, scroll func(int, int, ...int) error, w
 //
 //	robotgo.ScrollRelative(10, 10)
 func ScrollRelative(x, y int, args ...int) {
-	mx, my := MoveArgs(x, y)
+	mx, my := legacyRelativeInputArgs(x, y)
 	Scroll(mx, my, args...)
 }

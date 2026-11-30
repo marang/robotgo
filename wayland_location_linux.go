@@ -50,9 +50,10 @@ func hyprPathComponent(name string) bool {
 		return false
 	}
 	for _, ch := range name {
-		if !(ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-' || ch == '.') {
-			return false
+		if ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-' || ch == '.' {
+			continue
 		}
+		return false
 	}
 	return true
 }
@@ -89,7 +90,7 @@ func hyprPointerLocation(runtimeDir, display, signature string, deadline time.Ti
 		c := conn.(*net.UnixConn)
 		cred, err := hyprPeer(c)
 		if err != nil || !hyprTrustedPeer(cred, uid) {
-			c.Close()
+			closeHyprSocket(c)
 			return nil, nil, errors.New("unverified socket peer")
 		}
 		return c, cred, nil
@@ -100,12 +101,12 @@ func hyprPointerLocation(runtimeDir, display, signature string, deadline time.Ti
 	if err != nil {
 		return 0, 0, err
 	}
-	defer wl.Close()
+	defer closeHyprSocket(wl)
 	ipc, peer, err := connect(filepath.Join(instance, hyprCommandSocket))
 	if err != nil {
 		return 0, 0, err
 	}
-	defer ipc.Close()
+	defer closeHyprSocket(ipc)
 	if peer.Pid != compositor.Pid {
 		return 0, 0, errors.New("different compositor peers")
 	}
@@ -121,6 +122,12 @@ func hyprPointerLocation(runtimeDir, display, signature string, deadline time.Ti
 		return 0, 0, errors.New("incomplete or oversized reply")
 	}
 	return decodeHyprCursor(data)
+}
+
+func closeHyprSocket(c *net.UnixConn) {
+	// No pending writes are committed by Close: the identity connection sends
+	// nothing, and the one-shot request must receive its complete reply or fail.
+	_ = c.Close()
 }
 
 func hyprOwnedPath(path string, uid, kind, forbidden uint32) bool {

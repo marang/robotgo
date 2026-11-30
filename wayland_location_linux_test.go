@@ -46,6 +46,13 @@ func newCursorFixture(t *testing.T) cursorFixture {
 	return f
 }
 
+func closeCursorFixture(t *testing.T, c io.Closer) {
+	t.Helper()
+	if err := c.Close(); err != nil {
+		t.Errorf("close fixture resource: %v", err)
+	}
+}
+
 func serveCursorFixture(t *testing.T, path string, serve func(net.Conn)) {
 	t.Helper()
 	l, err := net.Listen("unix", path)
@@ -62,10 +69,10 @@ func serveCursorFixture(t *testing.T, path string, serve func(net.Conn)) {
 			}
 			_ = c.SetDeadline(time.Now().Add(3 * time.Second))
 			serve(c)
-			c.Close()
+			closeCursorFixture(t, c)
 		}
 	}()
-	t.Cleanup(func() { l.Close(); <-done })
+	t.Cleanup(func() { closeCursorFixture(t, l); <-done })
 }
 
 func (f cursorFixture) serveDisplay(t *testing.T) {
@@ -116,6 +123,40 @@ func TestHyprlandCursorReply(t *testing.T) {
 		`{"x":0,"y":0,"error":"denied"}`} {
 		if _, _, err := decodeHyprCursor([]byte(invalid)); err == nil {
 			t.Errorf("accepted %q", invalid)
+		}
+	}
+}
+
+func fixedCursorFixture(t *testing.T, x, y int) cursorFixture {
+	t.Helper()
+	f := newCursorFixture(t)
+	f.serveDisplay(t)
+	serveCursorFixture(t, f.socket, func(c net.Conn) {
+		request := make([]byte, len(hyprCursorRequest))
+		if _, err := io.ReadFull(c, request); err != nil || string(request) != hyprCursorRequest {
+			t.Error("unexpected compositor request")
+			return
+		}
+		_, _ = fmt.Fprintf(c, `{"x":%d,"y":%d}`, x, y)
+	})
+	return f
+}
+
+func TestHyprlandLocationColorDoesNotCapture(t *testing.T) {
+	f := fixedCursorFixture(t, -310, 47)
+	bus := filepath.Join(f.dir, "bus")
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+bus)
+	serveCursorFixture(t, bus, func(net.Conn) { t.Error("pointer color contacted the portal bus") })
+	if x, y, err := LocationE(); err != nil || x != -310 || y != 47 {
+		t.Fatalf("logical pointer = (%d,%d), %v", x, y, err)
+	}
+	t.Setenv(envForcePortal, "")
+	for _, backend := range []string{"", "wl_shm", "dmabuf", waylandBackendPortalName, waylandBackendScreenCast} {
+		t.Setenv(envWaylandBackend, backend)
+		for _, display := range [][]int{nil, {1}} {
+			if color, err := GetLocationColor(display...); color != "" || !errors.Is(err, ErrNotSupported) {
+				t.Errorf("backend %q display %v: got (%q, %v), want empty color and ErrNotSupported", backend, display, color, err)
+			}
 		}
 	}
 }
@@ -198,10 +239,10 @@ func TestHyprlandLocationWrongSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer l.Close()
+		defer closeCursorFixture(t, l)
 		ready := os.NewFile(3, "ready")
 		_, err = ready.Write([]byte{1})
-		ready.Close()
+		closeCursorFixture(t, ready)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -209,7 +250,7 @@ func TestHyprlandLocationWrongSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer c.Close()
+		defer closeCursorFixture(t, c)
 		var b [1]byte
 		if n, err := c.Read(b[:]); n != 0 || err != io.EOF {
 			t.Fatal("unverified peer received request bytes")
@@ -224,22 +265,25 @@ func TestHyprlandLocationWrongSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
-	defer w.Close()
+	defer closeCursorFixture(t, r)
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHyprlandLocationWrongSession$", "--", f.socket)
 	cmd.Env = append(os.Environ(), marker+"=1")
 	cmd.ExtraFiles = []*os.File{w}
-	if err := cmd.Start(); err != nil {
+	err = cmd.Start()
+	closeCursorFixture(t, w) // Only the child should keep the write end.
+	if err != nil {
 		t.Fatal(err)
 	}
 	waited := false
 	defer func() {
 		if !waited {
 			cancel()
-			_ = cmd.Wait()
+			var exitErr *exec.ExitError
+			if err := cmd.Wait(); err != nil && !errors.As(err, &exitErr) && !errors.Is(err, ctx.Err()) {
+				t.Errorf("reap canceled fixture: %v", err)
+			}
 		}
 	}()
-	w.Close()
 	var ready [1]byte
 	if _, err := io.ReadFull(r, ready[:]); err != nil {
 		t.Fatal(err)
