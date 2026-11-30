@@ -366,7 +366,9 @@ func TestNobleAPTContainerOnly(t *testing.T) {
 					}
 					_, _ = w.Write(b)
 				}))
-				s.Listener.Close()
+				if err := s.Listener.Close(); err != nil {
+					t.Fatalf("close unused fixture listener: %v", err)
+				}
 				var err error
 				s.Listener, err = net.Listen("tcp4", address)
 				if err != nil {
