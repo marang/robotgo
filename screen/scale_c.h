@@ -17,11 +17,11 @@ static inline double x11_resource_dpi(XrmValue value, double fallback) {
     char *end;
     errno = 0;
     double dpi = strtod_l(value.addr, &end, numeric);
-    int overflow = errno == ERANGE && dpi >= DBL_MAX;
+    int out_of_range = errno == ERANGE && (dpi >= DBL_MAX || dpi <= DBL_TRUE_MIN);
     while (isspace_l((unsigned char)*end, numeric)) { ++end; }
     freelocale(numeric);
     if ((size_t)(end - value.addr) + 1 != value.size || *end != '\0' ||
-        overflow || !isfinite(dpi) || !(dpi / 96.0 > 0.0)) {
+        out_of_range || !isfinite(dpi) || !(dpi / 96.0 > 0.0)) {
         return fallback;
     }
     return dpi;

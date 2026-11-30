@@ -1,5 +1,7 @@
 /* Exercise the production Xrm lookup on synthetic resources, without a server. */
-#define _GNU_SOURCE
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1
+#endif
 #undef NDEBUG
 #include <assert.h>
 #include <fenv.h>
@@ -57,6 +59,14 @@ int main(void) {
         session = 0;
         fixture_width_mm = 0;
         resources = "Xft.dpi: 1e999";
+        assert(sys_scale(-1) == 1.0);
+    }
+#endif
+#ifdef FE_UPWARD
+    if (fesetround(FE_UPWARD) == 0) {
+        session = 0;
+        fixture_width_mm = 0;
+        resources = "Xft.dpi: 1e-999";
         assert(sys_scale(-1) == 1.0);
     }
 #endif
