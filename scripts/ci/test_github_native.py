@@ -95,7 +95,7 @@ class GitHubFixture:
         self.step_logs = [(f"{job['name']}/{s['number']}_{DIALOG_STEP}.txt", dialog_log(job['name']))
                           for job in self.jobs for s in job['steps'] if s['name'] == DIALOG_STEP]
 
-    def api(self, path, env, *, pages=False):
+    def api(self, path, env, *, pages=False, bounded=False):
         self.paths.append(path)
         if '/actions/workflows/go.yml/runs?' in path:
             return [{'workflow_runs': [copy.deepcopy(self.run)]}]
@@ -104,6 +104,8 @@ class GitHubFixture:
         if path.endswith('/actions/runs/801'):
             return copy.deepcopy(self.latest)
         if path == f'/repos/marang/robotgo/compare/{ANCHOR}...{SOURCE}?per_page=1&page=2':
+            if not bounded:
+                raise AssertionError('comparison metadata needs a byte limit as well as pagination')
             return copy.deepcopy(self.relationship)
         if '/git/commits/' in path or '/commits/' in path:
             return {'sha': SOURCE, 'tree': {'sha': self.tree},
@@ -273,6 +275,19 @@ class IdentityAndEvidenceTests(unittest.TestCase):
             fixture.relationship.update(change)
             with self.subTest(change=change), self.assertRaisesRegex(native.NativeError, 'dialog source ancestry'):
                 self.collect(fixture)
+
+    def test_compare_spool_rejects_an_oversized_response(self):
+        run = native.subprocess.run
+
+        def excessive_response(argv, *args, **kwargs):
+            self.assertIn(f'/compare/{ANCHOR}...{SOURCE}?per_page=1&page=2', argv[-1])
+            self.assertNotIn('capture_output', kwargs)
+            script = 'import sys; sys.stdout.buffer.write(b"X" * %d)' % (native.LIMIT + 1)
+            return run(['/usr/bin/python3', '-IB', '-c', script], *args, **kwargs)
+
+        with mock.patch.object(native.subprocess, 'run', side_effect=excessive_response):
+            with self.assertRaisesRegex(native.NativeError, 'bounded GitHub download'):
+                native.dialog_contract(SOURCE, native.environment(TOKEN))
 
     def test_full_matching_dialog_block_from_wrong_step_cannot_pass(self):
         for mode in ('missing', 'wrong-step', 'wrong-lane', 'duplicate', 'oversized'):

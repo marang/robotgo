@@ -93,7 +93,7 @@ def command(argv, env, *, cwd=None, timeout=120, log=False):
                                     timeout=timeout, preexec_fn=bound)
             out.seek(0); data = out.read(LIMIT + 1)
             require(result.returncode == 0 and len(data) < LIMIT,
-                    'GitHub job log unavailable or exceeds the download limit')
+                    'bounded GitHub download unavailable or exceeds the size limit')
             return data
     result = subprocess.run(argv, env=env, cwd=cwd, capture_output=True, timeout=timeout)
     require(result.returncode == 0, 'trusted Git/GitHub command failed (exit %s)' % result.returncode)
@@ -145,13 +145,13 @@ def mirror(sha, token):
     return {'source': sha, 'tree': tree, 'branch': branch(sha), 'already_mirrored': bool(previous)}
 
 
-def api(path, env, *, pages=False):
+def api(path, env, *, pages=False, bounded=False):
     args = ['/usr/bin/gh', 'api', '--hostname', 'github.com',
             '-H', 'Accept: application/vnd.github+json',
             '-H', 'X-GitHub-Api-Version: 2026-03-10', path]
     if pages:
         args.extend(['--paginate', '--slurp'])
-    return json.loads(command(args, env))
+    return json.loads(command(args, env, **({'log': True} if bounded else {})))
 
 
 def verify_run(run, sha):
@@ -222,7 +222,7 @@ def dialog_contract(sha, env):
     # Page 2 omits the potentially large changed-file list. The comparison
     # metadata still binds the canonical policy anchor to the verified SHA.
     path = '/repos/' + REPOSITORY + '/compare/' + DIALOGS_FROM + '...' + sha
-    comparison = api(path + '?per_page=1&page=2', env)
+    comparison = api(path + '?per_page=1&page=2', env, bounded=True)
     ancestor = comparison.get('merge_base_commit', {}).get('sha', '')
     status = comparison.get('status')
     ahead, behind = comparison.get('ahead_by'), comparison.get('behind_by')
