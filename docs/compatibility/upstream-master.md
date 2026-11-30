@@ -6,6 +6,12 @@ RobotGo tracks useful changes from
 fork's explicit error, lifecycle, platform-boundary, and test contracts.
 
 Last audited upstream revision:
+[`513810704bd4d5a624db272ecb8537d614f99a54`](https://github.com/go-vgo/robotgo/commit/513810704bd4d5a624db272ecb8537d614f99a54)
+(upstream 2026-11-19; audited 2026-11-30 against fork
+`df238117d15d4856dddca0122767bf3272689e1e`). See the
+[November decisions](#november-2026-refresh) for scope and qualification.
+
+Previous audited upstream revision:
 [`16930bad397dcd8c5c295dd0c9c70177a135d66f`](https://github.com/go-vgo/robotgo/commit/16930bad397dcd8c5c295dd0c9c70177a135d66f)
 (upstream 2026-10-27; audited 2026-10-28 in
 [LAB-426](https://linear.app/riotbox/issue/LAB-426), under
@@ -16,6 +22,23 @@ against `12f16b7c5d82b317f81da8b45a6984de2a740ec4` and fork
 implementation ledger below links the subsequent ports. Those ports do not
 change the v1.0.3 release or imply a new release.
 Coordination: [P012 — Upstream Compatibility Refresh](https://linear.app/riotbox/project/robotgo-p012-upstream-compatibility-refresh-4078787a22a8).
+
+## November 2026 refresh
+
+The [pinned delta](https://github.com/go-vgo/robotgo/compare/16930bad397dcd8c5c295dd0c9c70177a135d66f...513810704bd4d5a624db272ecb8537d614f99a54)
+contains three integrations across five files. It introduces no public API.
+
+| Upstream change | Fork decision |
+|---|---|
+| [#815](https://github.com/go-vgo/robotgo/pull/815), [#816](https://github.com/go-vgo/robotgo/pull/816): dependency updates | [LAB-573](https://linear.app/riotbox/issue/LAB-573) qualifies `screenshot v0.40.1` with its required `purego v0.11.3`, `x/sys v0.50.0` and `x/exp a52e3aef5920`. The latter requires the fork's direct `x/tools` pin to advance to `v0.52.1-0.20261106145633-d407941a339a`. The separate `plan9stats be84dd9509a0` update changes only that dependency's CI. `gopsutil v4.26.10` was already qualified by [LAB-463](https://linear.app/riotbox/issue/LAB-463). Preserve the fork module identity, Go 1.26.11 minimum, Go 1.27.4 toolchain and `x/image` pin; overlapping [legacy PR #191](https://github.com/marang/robotgo/pull/191) is not qualification of a native candidate. |
+| [#816](https://github.com/go-vgo/robotgo/pull/816): ignore rules | Do not port upstream's `.codg`, `test0`, or removal of `test/tmp` and `test/logs` rules. These are checkout conventions, not RobotGo runtime or cleanup behavior. |
+| [#817](https://github.com/go-vgo/robotgo/pull/817): nonfinite Xft DPI | [LAB-572](https://linear.app/riotbox/issue/LAB-572) adapts the guard to the fork's native X11 path: invalid DPI must not override valid geometry. Keep the Pure-Go and Wayland paths independent. |
+
+Two separate tickets cover earlier **October** findings, not new November
+changes: [LAB-574](https://linear.app/riotbox/issue/LAB-574) for the macOS
+clipboard subprocess locale, and [LAB-575](https://linear.app/riotbox/issue/LAB-575)
+for native macOS modifier event construction. The tickets track delivery;
+an audit decision alone is not evidence of a port or release.
 
 ## September compatibility baseline
 
