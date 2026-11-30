@@ -79,14 +79,16 @@ func runWindowsAlertChild(t *testing.T, action string) {
 		}
 	}()
 	ready, received := false, false
+	var closeLeaseErr error
 	scanner := bufio.NewScanner(out)
 	for scanner.Scan() {
 		switch scanner.Text() {
 		case nonce + ":ready":
 			ready = true
 			if action == "CancelCleanup" {
-				// Cancel with the verified modal dialog still open.
-				cancel()
+				// Withdraw the owner's lease with the verified modal still open.
+				// The deadline remains a backstop, not a cleanup receipt.
+				closeLeaseErr = parentLease.Close()
 			}
 		case nonce + ":result":
 			received = true
@@ -95,9 +97,11 @@ func runWindowsAlertChild(t *testing.T, action string) {
 	waitErr := cmd.Wait()
 	waited = true
 	failureStage := "not-reported"
+	exitCode := -1
 	var exitErr *exec.ExitError
 	if errors.As(waitErr, &exitErr) {
-		if stage, ok := windowsAlertFixtureStageForExitCode(exitErr.ExitCode()); ok {
+		exitCode = exitErr.ExitCode()
+		if stage, ok := windowsAlertFixtureStageForExitCode(exitCode); ok {
 			failureStage = stage
 		}
 	}
@@ -112,8 +116,9 @@ func runWindowsAlertChild(t *testing.T, action string) {
 			failureStage, err, waitErr, ctx.Err())
 	}
 	if action == "CancelCleanup" {
-		if !errors.Is(ctx.Err(), context.Canceled) || waitErr == nil || received {
-			t.Fatal("cancellation did not terminate the open dialog")
+		if closeLeaseErr != nil || ctx.Err() != nil || !windowsAlertHasLeaseReceipt(exitCode, received) {
+			t.Fatalf("open dialog did not exit on lease loss: close=%v context=%v exit=%d result=%t",
+				closeLeaseErr, ctx.Err(), exitCode, received)
 		}
 		return
 	}
@@ -139,7 +144,13 @@ func TestWindowsAlertFixtureChild(t *testing.T) {
 	default:
 		t.Fatal("invalid fixture action")
 	}
-	go func() { var b [1]byte; _, _ = os.Stdin.Read(b[:]); os.Exit(11) }()
+	go func() {
+		var b [1]byte
+		if n, err := os.Stdin.Read(b[:]); n == 0 && errors.Is(err, io.EOF) {
+			os.Exit(windowsAlertLeaseLost)
+		}
+		os.Exit(14)
+	}()
 	var stage atomic.Uint32
 	guard := time.AfterFunc(12*time.Second, func() {
 		os.Exit(windowsAlertStageExitBase + int(stage.Load()))

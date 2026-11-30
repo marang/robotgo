@@ -68,7 +68,13 @@ func runDarwinAlertChild(library, selection, token string) int {
 	}
 	// AppKit owns every window in this one-purpose process. Close its windows
 	// even if the test parent dies, or our main thread never leaves runModal.
-	go func() { var b [1]byte; _, _ = os.Stdin.Read(b[:]); os.Exit(darwinAlertLeaseLost) }()
+	go func() {
+		var b [1]byte
+		if n, err := os.Stdin.Read(b[:]); n == 0 && errors.Is(err, io.EOF) {
+			os.Exit(darwinAlertLeaseLost)
+		}
+		os.Exit(36)
+	}()
 	// The watchdog can distinguish an unstarted application, a modal loop
 	// that never ran, and a mismatch in our own alert. No AppKit object,
 	// window text, log, or desktop state crosses the process boundary.

@@ -19,6 +19,21 @@ const (
 )
 
 const windowsAlertStageExitBase = 60
+const windowsAlertLeaseLost = 11
+
+func windowsAlertHasLeaseReceipt(exitCode int, gotResult bool) bool {
+	return !gotResult && exitCode == windowsAlertLeaseLost
+}
+
+func TestWindowsAlertLeaseReceipt(t *testing.T) {
+	for _, code := range []int{-1, 0, 1, windowsAlertLeaseLost, windowsAlertStageExitBase, windowsAlertStageExitBase + 5} {
+		for _, result := range []bool{false, true} {
+			if got := windowsAlertHasLeaseReceipt(code, result); got != (code == windowsAlertLeaseLost && !result) {
+				t.Fatalf("unexpected lease receipt for exit=%d result=%t", code, result)
+			}
+		}
+	}
+}
 
 func windowsAlertFixtureStageName(stage windowsAlertFixtureStage) string {
 	switch stage {
