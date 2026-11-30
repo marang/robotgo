@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 import unittest
 from unittest import mock
+import warnings
+import zipfile
 
 import github_native as native
 
@@ -37,15 +39,14 @@ WINDOWS_DIALOG = tuple('TestPureGoWindowsAlertRuntime' + suffix for suffix in
 DIALOG_PASSES = {'test (macOS-latest)': DARWIN_DIALOG, 'nocgo (macOS-latest)': DARWIN_DIALOG,
                  WINDOWS_PURE: WINDOWS_DIALOG}
 DIALOG_STEP = 'Verify Pure-Go native dialogs'
+ANCHOR = 'cb13401d11499b95e35ff8505b17626d84133e1d'
 STAMP = b'2026-11-05T10:00:00.1234567Z '
 
 
 def dialog_log(name):
     if name not in DIALOG_PASSES:
         return b''
-    messages = [b'##[group]Run bash scripts/check-native-dialogs.sh', b'shell: fixture', b'##[endgroup]']
-    messages.extend(('PASS: ' + test).encode() for test in DIALOG_PASSES[name])
-    messages.append(b'##[group]Run go test -count=1 -v ./...')
+    messages = [('PASS: ' + test).encode() for test in DIALOG_PASSES[name]]
     return b''.join(STAMP + message + b'\r\n' for message in messages)
 
 
@@ -67,8 +68,9 @@ def successful_jobs():
          'status': 'completed', 'conclusion': 'success',
          'runner_name': 'disposable-native-runner', 'labels': ['fixture'],
          'html_url': 'https://github.com/marang/robotgo/actions/jobs/' + str(900 + index),
-         'steps': [{'name': step, 'status': 'completed', 'conclusion': 'success'}
-                   for step in sorted(steps | ({DIALOG_STEP} if name in DIALOG_PASSES else set()))]}
+         'steps': [{'name': step, 'number': number, 'status': 'completed', 'conclusion': 'success'}
+                   for number, step in enumerate(
+                       sorted(steps | ({DIALOG_STEP} if name in DIALOG_PASSES else set())), 1)]}
         for index, (name, (steps, _)) in enumerate(native.REQUIRED.items())
     ]
 
@@ -88,6 +90,10 @@ class GitHubFixture:
         self.tree = TREE
         self.paths = []
         self.logs = {job['id']: successful_log(job['name']) for job in self.jobs}
+        self.relationship = {'base_commit': {'sha': ANCHOR}, 'merge_base_commit': {'sha': ANCHOR},
+                             'status': 'ahead', 'ahead_by': 2, 'behind_by': 0}
+        self.step_logs = [(f"{job['name']}/{s['number']}_{DIALOG_STEP}.txt", dialog_log(job['name']))
+                          for job in self.jobs for s in job['steps'] if s['name'] == DIALOG_STEP]
 
     def api(self, path, env, *, pages=False):
         self.paths.append(path)
@@ -97,6 +103,8 @@ class GitHubFixture:
             return [{'jobs': copy.deepcopy(self.jobs)}]
         if path.endswith('/actions/runs/801'):
             return copy.deepcopy(self.latest)
+        if path == f'/repos/marang/robotgo/compare/{ANCHOR}...{SOURCE}?per_page=1&page=2':
+            return copy.deepcopy(self.relationship)
         if '/git/commits/' in path or '/commits/' in path:
             return {'sha': SOURCE, 'tree': {'sha': self.tree},
                     'commit': {'tree': {'sha': self.tree}}}
@@ -104,6 +112,14 @@ class GitHubFixture:
 
     def command(self, argv, env, **kwargs):
         self.assert_log_command(argv, kwargs)
+        if argv[-1] == '/repos/marang/robotgo/actions/runs/801/attempts/2/logs':
+            self.paths.append(argv[-1])
+            data = io.BytesIO()
+            with warnings.catch_warnings(), zipfile.ZipFile(data, 'w') as archive:
+                warnings.simplefilter('ignore', UserWarning)
+                for path, body in self.step_logs:
+                    archive.writestr(path, body)
+            return data.getvalue()
         return self.logs[int(argv[-1].split('/')[-2])]
 
     @staticmethod
@@ -210,13 +226,13 @@ class IdentityAndEvidenceTests(unittest.TestCase):
                 with self.subTest(lane=lane, mode=mode):
                     if lane in DIALOG_PASSES:
                         with self.assertRaisesRegex(native.NativeError, DIALOG_STEP):
-                            native.verify_jobs(successful_run(), jobs)
+                            native.verify_jobs(successful_run(), jobs, require_dialogs=True)
                     else:
-                        native.verify_jobs(successful_run(), jobs)
+                        native.verify_jobs(successful_run(), jobs, require_dialogs=True)
 
     def test_dialog_receipts_are_separate_exact_and_emitted_by_the_qualified_step(self):
         for lane, names in DIALOG_PASSES.items():
-            good = successful_log(lane)
+            good = dialog_log(lane)
             for name in names:
                 marker = ('PASS: ' + name).encode()
                 line = STAMP + marker + b'\r\n'
@@ -226,15 +242,54 @@ class IdentityAndEvidenceTests(unittest.TestCase):
                             good.replace(line, STAMP + b'echo ' + marker + b'\n', 1),
                             good.replace(line, STAMP + marker + b'/other\n', 1),
                             good.replace(line, STAMP + marker + b' extra\n', 1),
-                            without + line, without + STAMP + marker)):
+                            without + STAMP + marker)):
                     with self.subTest(lane=lane, name=name, variant=index), self.assertRaises(native.NativeError):
-                        native.verify_log(lane, bad)
-            for bad in (good.replace(b'##[endgroup]', b'not the end of the command header'),
-                        dialog_log(lane) + good, good.replace(b'check-native-dialogs.sh', b'unrelated.sh')):
+                        native.dialog_counts(lane, bad)
+            for bad in (dialog_log(lane) + good, b''):
                 with self.subTest(lane=lane), self.assertRaises(native.NativeError):
-                    native.verify_log(lane, bad)
-            self.assertEqual(native.verify_log(lane, good + STAMP + b'--- SKIP: ' +
-                                               names[0].encode() + b' (0.00s)\n')[names[0]], 1)
+                    native.dialog_counts(lane, bad)
+            self.assertEqual(native.dialog_counts(lane, good)[names[0]], 1)
+
+    def test_exact_contract_does_not_change_legacy_and_unrelated_branches(self):
+        for relation, ancestor, ahead, behind in (
+                ('behind', SOURCE, 0, 3), ('diverged', '3' * 40, 4, 3)):
+            fixture = GitHubFixture()
+            fixture.relationship.update(status=relation, merge_base_commit={'sha': ancestor},
+                                        ahead_by=ahead, behind_by=behind)
+            for job in fixture.jobs:
+                job['steps'] = [step for step in job['steps'] if step['name'] != DIALOG_STEP]
+            fixture.step_logs = []
+            with self.subTest(relation=relation):
+                result = self.collect(fixture)
+                self.assertEqual(result['status'], 'passed')
+                self.assertFalse(any(path.endswith('/attempts/2/logs') for path in fixture.paths))
+                for job in result['jobs']:
+                    self.assertEqual(job['tests'], RUNTIME_PASSES[job['name']])
+
+    def test_ambiguous_source_policy_cannot_fall_back_to_legacy(self):
+        for change in ({'base_commit': {}}, {'merge_base_commit': {'sha': SOURCE}},
+                       {'status': 'identical'}, {'ahead_by': True}, {'behind_by': 1}):
+            fixture = GitHubFixture()
+            fixture.relationship.update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(native.NativeError, 'dialog source ancestry'):
+                self.collect(fixture)
+
+    def test_full_matching_dialog_block_from_wrong_step_cannot_pass(self):
+        for mode in ('missing', 'wrong-step', 'wrong-lane', 'duplicate', 'oversized'):
+            fixture = GitHubFixture()
+            path, raw = fixture.step_logs.pop()
+            # The combined job log still includes the correct complete
+            # receipt block. Only the exact provider step is authoritative.
+            if mode == 'wrong-step':
+                fixture.step_logs.append((path.replace('_' + DIALOG_STEP, '_elsewhere-' + DIALOG_STEP), raw))
+            elif mode == 'wrong-lane':
+                fixture.step_logs.append(('another lane/' + path.split('/', 1)[1], raw))
+            elif mode == 'duplicate':
+                fixture.step_logs.extend([(path, raw)] * 2)
+            elif mode == 'oversized':
+                fixture.step_logs.append((path, b'x' * native.LIMIT))
+            with self.subTest(mode=mode), self.assertRaisesRegex(native.NativeError, 'dialog step log'):
+                self.collect(fixture)
 
     def test_unrelated_skipped_jobs_are_accepted_but_provide_no_native_evidence(self):
         jobs = successful_jobs()
