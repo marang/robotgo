@@ -91,6 +91,15 @@ func TestMacOSPureGoWorkflowUsesIntelWithoutRenamingProtectedChecks(t *testing.T
 	if strings.Contains(pureGo, "continue-on-error:") {
 		t.Fatal("Pure-Go failures must remain blocking")
 	}
+	quartz := macOSWorkflowSection(t, pureGo, "      - name: Test Quartz key construction on Intel\n", "      - ")
+	for _, required := range []string{
+		"if: runner.os == 'macOS'", `CGO_ENABLED: "1"`,
+		"-run '^TestNativeDarwinKeyEvents$/^CoreGraphics$'", `.Action == "pass" and .Test == "TestNativeDarwinKeyEvents/CoreGraphics"`,
+	} {
+		if !strings.Contains(quartz, required) {
+			t.Errorf("Intel CGO create-only fixture omits %q", required)
+		}
+	}
 	intel := macOSWorkflowSection(t, pureGo,
 		"      - name: Verify Pure-Go macOS Intel runner\n", "      - ")
 	for _, required := range []string{

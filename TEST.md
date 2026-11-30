@@ -246,7 +246,9 @@ keyboard constructor with fake Quartz objects on every CGO host. It covers
 event type, remaining modifier masks, zero suppression, and failure before
 either half of a tap is sent. On macOS the same fixture also inspects real
 CoreGraphics event objects before posting; its sink only releases them. It
-does not monitor or inject input or require Accessibility consent.
+does not monitor or inject input or require Accessibility consent. The native
+Apple Silicon suite runs this test by default. On the Intel runner the workflow
+enables CGO for this fixture separately from the Pure-Go suite.
 
 The macOS CGO PID-window helpers also run against hermetic AX/CoreFoundation
 C mocks on every CGO test host, without loading Apple frameworks or querying

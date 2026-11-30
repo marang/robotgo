@@ -278,6 +278,17 @@ jobs:
         run: |
           test "$(uname -m)" = x86_64
           test "$(go env GOARCH)" = amd64
+      - name: Test Quartz key construction on Intel
+        if: runner.os == 'macOS'
+        env:
+          CGO_ENABLED: "1"
+        shell: bash
+        run: |
+          if ! events=$(go test -json -count=1 -run '^TestNativeDarwinKeyEvents$/^CoreGraphics$' .); then
+            printf '%s\n' "$events"
+            exit 1
+          fi
+          jq -es 'any(.[]; .Action == "pass" and .Test == "TestNativeDarwinKeyEvents/CoreGraphics")' <<<"$events"
       - name: Verify macOS synthetic capture pixels
         id: macos_capture
         if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
