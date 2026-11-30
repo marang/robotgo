@@ -1414,10 +1414,13 @@ installs the explicit Plasma Workspace/Wayland contract and rejects
 manifest is the only source of package indexes: its signed Release metadata
 determines which versions and hashes APT may install. The kernel.org Ubuntu
 mirror supplies package bytes, not indexes. Each install downloads its full
-package set before invoking dpkg. If acquisition fails, APT keeps this set's
-verified archives and retries missing bytes from the timestamped snapshot
-alone, with one transient retry. Unavailable or mismatched bytes fail the
-build; installation runs once without downloading and is never retried.
+package set before invoking dpkg. If acquisition fails, the installer keeps
+verified archives. For missing packages with a reviewed Launchpad Librarian
+file ID for this snapshot, it tries that ID within a shared 90-second budget.
+Only bytes matching the signed APT selection's size and SHA-256 enter the
+cache. APT then fetches any remaining bytes from the timestamped snapshot
+with one transient retry. A missing signed index cannot be replaced by a file
+ID. Installation runs once, without downloading, after all archives verify.
 This applies only while building the image; it does not grant network access
 to the running test session. The large kernel-extra package remains
 version- and SHA-256-pinned but is fetched first from an Ubuntu-listed HTTPS

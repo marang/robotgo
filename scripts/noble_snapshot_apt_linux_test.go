@@ -4,10 +4,17 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"maps"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -26,8 +33,8 @@ import (
 
 // Run with a local Noble image, GnuPG, rootless bubblewrap and Podman:
 // CGO_ENABLED=0 ROBOTGO_REQUIRE_NOBLE_APT_FIXTURE=1 go test -count=1 -run '^TestOfflineNobleSnapshotAPT$' ./scripts
-// The static Go test executable is also the two private HTTP origins inside
-// the network-less container. There is no host HTTP listener or package install.
+// The static Go test executable serves the private snapshot, mirror and TLS
+// byte origin inside the networkless container. Nothing listens or installs on the host.
 const (
 	aptFixtureImage = "ubuntu:24.04"
 	aptGuestFlag    = "ROBOTGO_INSIDE_NOBLE_APT_FIXTURE"
@@ -36,9 +43,17 @@ const (
 )
 
 var aptFixtureNames = [...]string{"robotgo-apt-fixture-dep", "robotgo-apt-fixture"}
-var aptFixtureCases = [...]string{"mirror-bytes", "snapshot-fallback", "local-deb", "missing", "wrong-hash", "truncated", "bad-signature", "bad-index", "missing-index", "interrupted", "mixed", "recover-after-both", "permanent503", "reset-origins", "postinst-fails"}
+var aptFixtureCases = [...]string{"mirror-bytes", "snapshot-fallback", "local-deb", "missing", "wrong-hash", "truncated", "bad-signature", "bad-index", "missing-index", "interrupted", "mixed", "recover-after-both", "permanent503", "reset-origins", "postinst-fails",
+	"librarian-recovery", "librarian-corrupt", "librarian-oversize", "librarian-redirect", "librarian-unmapped", "librarian-wrong-snapshot", "librarian-invalid-map", "librarian-interrupted", "librarian-postinst"}
 
 func aptFixtureFilename(name string) string { return name + "_1.0_all.deb" }
+
+func aptFixtureVersion(name string) string {
+	if name == aptFixtureNames[1] {
+		return "1:1.0" // APT's cache name includes the epoch; the pool name does not.
+	}
+	return "1.0"
+}
 
 func TestOfflineNobleSnapshotAPT(t *testing.T) {
 	if os.Getenv("ROBOTGO_REQUIRE_NOBLE_APT_FIXTURE") != "1" {
@@ -113,7 +128,7 @@ func TestOfflineNobleSnapshotAPT(t *testing.T) {
 	var index strings.Builder
 	const localPackage = "robotgo-apt-fixture-local"
 	for _, name := range append(aptFixtureNames[:], localPackage) {
-		control := "Package: " + name + "\nVersion: 1.0\nArchitecture: all\nMaintainer: RobotGo <test@example.invalid>\nDescription: synthetic offline fixture\n"
+		control := "Package: " + name + "\nVersion: " + aptFixtureVersion(name) + "\nArchitecture: all\nMaintainer: RobotGo <test@example.invalid>\nDescription: synthetic offline fixture\n"
 		if name != aptFixtureNames[0] {
 			control += "Depends: robotgo-apt-fixture-dep (= 1.0)\n"
 		}
@@ -171,7 +186,9 @@ dpkg-deb -Znone --build /tmp/pkg /tmp/out.deb >/dev/null; cat /tmp/out.deb`)
 	}
 	// Only APT needs to switch to _apt and manage its files; KILL lets the
 	// interruption case stop its own process group across the two container UIDs.
-	args := container([]string{"CHOWN", "DAC_OVERRIDE", "SETGID", "SETUID", "KILL"}, "--add-host=snapshot.test:127.0.0.2", "--add-host=bytes.test:127.0.0.3", "-v", public+":"+aptFixtureDir+":ro", "-v", self+":/fixture-runner:ro", "-v", helper+":/snapshot-apt.sh:ro", "-e", aptGuestFlag+"=1", aptFixtureImage, "/fixture-runner", "-test.v", "-test.run=^TestNobleAPTContainerOnly$", "-test.timeout=75s")
+	// Port 443 is unprivileged only in this container's private network
+	// namespace; the exact public hostname resolves to loopback, with no route out.
+	args := container([]string{"CHOWN", "DAC_OVERRIDE", "SETGID", "SETUID", "KILL"}, "--sysctl=net.ipv4.ip_unprivileged_port_start=443", "--add-host=snapshot.test:127.0.0.2", "--add-host=bytes.test:127.0.0.3", "--add-host=launchpadlibrarian.net:127.0.0.4", "-v", public+":"+aptFixtureDir+":ro", "-v", self+":/fixture-runner:ro", "-v", helper+":/snapshot-apt.sh:ro", "-e", aptGuestFlag+"=1", aptFixtureImage, "/fixture-runner", "-test.v", "-test.run=^TestNobleAPTContainerOnly$", "-test.timeout=75s")
 	out := hostCommand("podman", nil, args...)
 	for _, name := range aptFixtureCases {
 		if !bytes.Contains(out, []byte("--- PASS: TestNobleAPTContainerOnly/"+name+" (")) {
@@ -326,6 +343,8 @@ func TestNobleAPTContainerOnly(t *testing.T) {
 						snapshotDeps.Add(1)
 					}
 					switch {
+					case strings.HasPrefix(mode, "librarian-") && mirror && dep:
+						// Only the target needs the numeric byte locator.
 					case mode == "mixed" && mirror == dep:
 						// Dependency from the mirror, target from the snapshot.
 					case mode == "recover-after-both" && mirror && dep:
@@ -380,43 +399,105 @@ func TestNobleAPTContainerOnly(t *testing.T) {
 				return s
 			}
 			snapshot, mirror := server(false), server(true)
+			var numericBytes atomic.Int32
+			target := aptFixtureFilename(aptFixtureNames[1])
+			nobleFixtureLibrarian(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Host != "launchpadlibrarian.net" || r.URL.RequestURI() != "/123/"+target || r.Header.Get("Authorization") != "" || r.Method != "GET" {
+					t.Errorf("unexpected numeric byte request: %s %s", r.Method, r.URL.EscapedPath())
+					http.NotFound(w, r)
+					return
+				}
+				numericBytes.Add(1)
+				b := archives["/"+aptPool+target]
+				switch mode {
+				case "librarian-corrupt":
+					b = bytes.Clone(b)
+					b[len(b)-1] ^= 1
+				case "librarian-oversize":
+					w.(http.Flusher).Flush() // chunked, so Content-Length cannot enforce a limit
+					b = append(bytes.Clone(b), make([]byte, 4096)...)
+				case "librarian-redirect":
+					http.Redirect(w, r, mirror.URL+"unexpected-redirect", http.StatusFound)
+					return
+				case "librarian-interrupted":
+					w.Header().Set("Content-Length", fmt.Sprint(len(b)))
+					_, _ = w.Write(b[:len(b)/2])
+					w.(http.Flusher).Flush()
+					select {
+					case <-r.Context().Done():
+					case <-time.After(4 * time.Second):
+						t.Error("numeric transfer was not canceled with its transaction")
+					}
+					return
+				}
+				_, _ = w.Write(b)
+			}))
+			scope := "https://snapshot.ubuntu.com/ubuntu/20260705T000000Z/"
+			if strings.HasPrefix(mode, "librarian-") || mode == "bad-signature" || mode == "bad-index" || mode == "missing-index" {
+				scope = snapshot.URL
+			}
+			rows := target + "\t123\n"
+			switch mode {
+			case "librarian-wrong-snapshot":
+				scope = strings.Replace(scope, "20260705", "20260704", 1)
+			case "librarian-unmapped":
+				rows = "other_1_all.deb\t123\n"
+			case "librarian-invalid-map":
+				rows += target + "\t124\n"
+			}
+			if err := os.WriteFile("/snapshot-librarian.tsv", []byte(scope+"\n"+rows), 0644); err != nil {
+				t.Fatal(err)
+			}
 			const transaction = `set -euo pipefail
 source /snapshot-apt.sh
 install_selected() {
   echo 'selected by verified metadata'
   # Noble's image hooks may clear default archives at update/install. Make
   # genuinely valid stale bytes available immediately before acquisition.
-  cp -- /fixture/robotgo-apt-fixture_1.0_all.deb /fixture/robotgo-apt-fixture-dep_1.0_all.deb /var/cache/apt/archives/ || return
+  cp -- /fixture/robotgo-apt-fixture_1.0_all.deb /var/cache/apt/archives/robotgo-apt-fixture_1%3a1.0_all.deb || return
+  cp -- /fixture/robotgo-apt-fixture-dep_1.0_all.deb /var/cache/apt/archives/ || return
   local -a targets=(robotgo-apt-fixture)
-  if [[ $1 == local-deb ]]; then
+  if [[ $1 == local-deb || $1 == librarian-recovery ]]; then
     local name=robotgo-apt-fixture-local_1.0_all.deb
     cp -- "/fixture/$name" "$snapshot_apt_dir/$name" || return
     targets+=("$snapshot_apt_dir/$name")
   fi
   if [[ $1 == reset-origins ]]; then snapshot_apt_install robotgo-apt-fixture-dep || return; fi
-  if [[ $1 == postinst-fails ]]; then touch /tmp/robotgo-fail-postinst; fi
+  if [[ $1 == postinst-fails || $1 == librarian-postinst ]]; then touch /tmp/robotgo-fail-postinst; fi
   snapshot_apt_install "${targets[@]}" || return
   # Verify the exact selected archive bytes, not just package names or versions.
   local -a accepted=("$snapshot_apt_dir"/archives.*/*.deb)
   local want=2 artifact
-  if [[ $1 == local-deb ]]; then want=3; fi
+  if [[ $1 == local-deb || $1 == librarian-recovery ]]; then want=3; fi
   [[ ${#accepted[@]} == "$want" ]] || return 1
-  for artifact in "${accepted[@]}"; do cmp -- "$artifact" "/fixture/${artifact##*/}" || return; done
+  for artifact in "${accepted[@]}"; do
+    local package
+    package=$(dpkg-deb -f "$artifact" Package) || return
+    cmp -- "$artifact" "/fixture/${package}_1.0_all.deb" || return
+  done
 }
 with_snapshot_apt "$1" "$2" /fixture/key.asc noble main install_selected "$3"`
 			cmd := exec.CommandContext(t.Context(), "bash", "-c", transaction, "fixture", snapshot.URL, mirror.URL, mode)
 			var out []byte
 			var err error
-			if mode == "interrupted" {
-				out, err = interruptPartialAPT(t, cmd)
+			if mode == "interrupted" || mode == "librarian-interrupted" {
+				glob := "/var/tmp/robotgo-snapshot-apt.*/archives.*/partial/*.deb"
+				if mode == "librarian-interrupted" {
+					glob = "/var/tmp/robotgo-snapshot-apt.*/archives.*/locator.*/wire/archive"
+				}
+				out, err = interruptPartialAPT(t, cmd, glob)
 			} else {
 				out, err = cmd.CombinedOutput()
 			}
-			ok := mode == "mirror-bytes" || mode == "snapshot-fallback" || mode == "local-deb" || mode == "mixed" || mode == "recover-after-both" || mode == "reset-origins"
+			ok := mode == "mirror-bytes" || mode == "snapshot-fallback" || mode == "local-deb" || mode == "mixed" || mode == "recover-after-both" || mode == "reset-origins" || mode == "librarian-recovery"
 			if (err == nil) != ok {
 				t.Fatalf("transaction success=%v want=%v: %s", err == nil, ok, out)
 			}
 			assertNobleConfigureAttempts(t, mode, ok)
+			numeric := strings.HasPrefix(mode, "librarian-") && mode != "librarian-unmapped" && mode != "librarian-invalid-map" && mode != "librarian-wrong-snapshot"
+			if (numericBytes.Load() != 0) != numeric || numericBytes.Load() > 1 {
+				t.Fatalf("unexpected numeric byte requests: %d", numericBytes.Load())
+			}
 			if releaseRequests.Load() == 0 || (mode == "bad-index" && signedIndex.Load() == 0) {
 				t.Fatal("expected metadata fetch was never exercised")
 			}
@@ -428,6 +509,10 @@ with_snapshot_apt "$1" "$2" /fixture/key.asc noble main install_selected "$3"`
 				t.Fatalf("wrong origins: signed index=%d mirror packages=%d snapshot packages=%d: %s", signedIndex.Load(), mirrorBytes.Load(), snapshotBytes.Load(), out)
 			}
 			switch mode {
+			case "librarian-recovery", "librarian-postinst":
+				if mirrorBytes.Load() != 2 || snapshotBytes.Load() != 1 || snapshotDeps.Load() != 0 {
+					t.Fatalf("replayed verified archives: mirror=%d snapshot=%d snapshotDep=%d", mirrorBytes.Load(), snapshotBytes.Load(), snapshotDeps.Load())
+				}
 			case "mixed":
 				if mirrorBytes.Load() != 2 || snapshotBytes.Load() != 1 || snapshotDeps.Load() != 0 {
 					t.Fatalf("unexpected mixed origins: mirror=%d snapshot=%d snapshotDep=%d", mirrorBytes.Load(), snapshotBytes.Load(), snapshotDeps.Load())
@@ -474,9 +559,10 @@ func assertNobleConfigureAttempts(t *testing.T, mode string, success bool) {
 		t.Fatal(err)
 	}
 	var want []string
-	if success || mode == "postinst-fails" {
+	postinstFails := mode == "postinst-fails" || mode == "librarian-postinst"
+	if success || postinstFails {
 		want = append(want, aptFixtureNames[:]...)
-		if mode == "local-deb" {
+		if mode == "local-deb" || mode == "librarian-recovery" {
 			want = append(want, "robotgo-apt-fixture-local")
 		}
 	}
@@ -501,19 +587,52 @@ func assertNobleConfigureAttempts(t *testing.T, mode string, success bool) {
 	})
 	for _, name := range want {
 		status := "installed"
-		if mode == "postinst-fails" && name == aptFixtureNames[1] {
+		if postinstFails && name == aptFixtureNames[1] {
 			status = "half-configured"
 		}
 		out, err := exec.Command("dpkg-query", "-W", "-f=${db:Status-Status} ${Version}", name).CombinedOutput()
-		if err != nil || string(out) != status+" 1.0" {
+		if err != nil || string(out) != status+" "+aptFixtureVersion(name) {
 			t.Fatalf("dpkg state of %s: %v: %s", name, err, out)
 		}
 	}
 }
 
+// Exercise the exact production HTTPS host/path with a disposable trust root
+// inside the networkless namespace. No TLS policy override or host key is used.
+func nobleFixtureLibrarian(t *testing.T, handler http.Handler) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	cert := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"launchpadlibrarian.net"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("/tmp/fixture-librarian.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("/etc/apt/apt.conf.d/99fixture-librarian", []byte("Acquire::https::CAInfo \"/tmp/fixture-librarian.pem\";\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	s := httptest.NewUnstartedServer(handler)
+	if err := s.Listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s.Listener, err = net.Listen("tcp4", "127.0.0.4:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}, MinVersion: tls.VersionTLS12}
+	s.StartTLS()
+	t.Cleanup(s.Close)
+}
+
 // Signal just the fixture's own foreground process group. Confirm there was a
 // nonempty on-disk partial before interruption, not a coincidental early exit.
-func interruptPartialAPT(t *testing.T, cmd *exec.Cmd) ([]byte, error) {
+func interruptPartialAPT(t *testing.T, cmd *exec.Cmd, glob string) ([]byte, error) {
 	t.Helper()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var log bytes.Buffer
@@ -525,9 +644,15 @@ func interruptPartialAPT(t *testing.T, cmd *exec.Cmd) ([]byte, error) {
 	deadline := time.Now().Add(8 * time.Second)
 	observed := false
 	for !observed && time.Now().Before(deadline) {
-		partials, _ := filepath.Glob("/var/tmp/robotgo-snapshot-apt.*/archives.*/partial/*.deb")
+		partials, _ := filepath.Glob(glob)
 		for _, f := range partials {
 			if st, err := os.Stat(f); err == nil && st.Size() > 0 {
+				if strings.HasSuffix(f, "/wire/archive") {
+					verified, err := os.Stat(filepath.Join(filepath.Dir(filepath.Dir(f)), "verified"))
+					if err != nil || st.Sys().(*syscall.Stat_t).Uid == 0 || verified.Sys().(*syscall.Stat_t).Uid != 0 || verified.Mode().Perm() != 0600 {
+						t.Error("numeric transport and root-only verified file are not separated")
+					}
+				}
 				observed = true
 				break
 			}

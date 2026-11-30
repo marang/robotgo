@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -139,6 +140,13 @@ func TestComputeImageIdentityBindsEveryBuildInput(t *testing.T) {
 	fourthID, _, _, err := computeImageIdentity(manifestPath, repositoryRoot, guestRoot, portalLaneGNOME)
 	if err != nil || fourthID == thirdID {
 		t.Fatalf("shared package acquisition change did not invalidate the image: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repositoryRoot, sharedAPTLocators), []byte("updated locator\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fifthID, _, _, err := computeImageIdentity(manifestPath, repositoryRoot, guestRoot, portalLaneGNOME)
+	if err != nil || fifthID == fourthID {
+		t.Fatalf("shared package locator change did not invalidate the image: %v", err)
 	}
 }
 
@@ -815,6 +823,35 @@ func TestRepositoryGuestProvisioningRetriesBoundedDownloads(t *testing.T) {
 	}
 }
 
+func TestRepositorySnapshotPackageLocators(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join("..", "..")
+	data, err := os.ReadFile(filepath.Join(root, sharedAPTLocators))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, records, ok := strings.Cut(string(data), "\n")
+	if !ok || records == "" {
+		t.Fatal("package locator table has no snapshot or records")
+	}
+	for _, desktop := range []string{portalLaneGNOME, portalLaneKDE} {
+		m, err := LoadManifest(filepath.Join(root, "infrastructure", "portal-runner", desktop, "manifest.json"))
+		if err != nil || m.APTSnapshot != scope {
+			t.Fatalf("%s package locator table does not select its APT snapshot: %v", desktop, err)
+		}
+	}
+	row := regexp.MustCompile(`^([a-z0-9][a-z0-9.+-]*_[0-9A-Za-z.+~-]+_(?:amd64|all)\.deb)\t([1-9][0-9]{0,15})$`)
+	prev := ""
+	ids := make(map[string]bool)
+	for line := range strings.SplitSeq(strings.TrimSuffix(records, "\n"), "\n") {
+		m := row.FindStringSubmatch(line)
+		if m == nil || m[1] <= prev || ids[m[2]] {
+			t.Fatalf("malformed, duplicate, or unsorted package locator: %q", line)
+		}
+		prev, ids[m[2]] = m[1], true
+	}
+}
+
 func writeImageIdentityFixture(t *testing.T, repositoryRoot, guestRoot string) {
 	t.Helper()
 
@@ -823,6 +860,9 @@ func writeImageIdentityFixture(t *testing.T, repositoryRoot, guestRoot string) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(shared, []byte("acquisition\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repositoryRoot, sharedAPTLocators), []byte("locators\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(
