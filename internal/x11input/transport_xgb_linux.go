@@ -155,10 +155,10 @@ func (connection *xgbConnection) checkedButton(root xproto.Window, physical byte
 	if err != nil {
 		return checkedButtonState{}, err
 	}
-	if p.OtherScreen {
-		return checkedButtonState{}, errors.New("cannot observe checked button on selected X11 screen")
-	}
-	return checkedButtonState{Identity: true, Down: p.Mask&x11ButtonMask(physical) != 0}, nil
+	// QueryPointer's mask is the logical pointer's state even when its root
+	// is not the queried window's root. Only acquisition needs screen affinity;
+	// a coordinate-free release still belongs to this original connection.
+	return checkedButtonState{Identity: true, Down: p.Mask&x11ButtonMask(physical) != 0, OtherScreen: p.OtherScreen}, nil
 }
 
 func (connection *xgbConnection) RootSize(root xproto.Window) (uint16, uint16, error) {

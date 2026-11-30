@@ -495,11 +495,24 @@ func (backend *Backend) dragLocked(x, y int, button Button) error {
 		return err
 	}
 	moveErr := backend.moveLocked(x, y)
-	upErr := backend.releaseButtonTransactionLocked(button)
+	upErr := backend.finishCheckedDragLocked(button, x, y)
 	if err := errors.Join(moveErr, upErr); err != nil {
 		return backend.failLocked("drag pointer", err)
 	}
 	return nil
+}
+
+// Check the endpoint immediately before release under the same short server
+// grab. Confinement, a changed screen, or a failed observation must not skip
+// the release; preserve both errors if that also fails.
+func (backend *Backend) finishCheckedDragLocked(button byte, x, y int) error {
+	return backend.withServerGrabLocked(func() error {
+		end, endpointErr := backend.pointerStateLocked()
+		if endpointErr == nil && (end.OtherScreen || int(end.RootX) != x || int(end.RootY) != y) {
+			endpointErr = errors.New("robotgo: X11 drag pointer did not reach the requested endpoint")
+		}
+		return errors.Join(endpointErr, backend.releaseOwnedButtonLocked(button))
+	})
 }
 
 func (backend *Backend) DragSmooth(x, y int, lowDelay, highDelay float64) error {
@@ -555,7 +568,11 @@ func (backend *Backend) dragSmoothLocked(x, y int, lowDelay, highDelay float64, 
 	}
 	var upErr error
 	if downErr == nil {
-		upErr = backend.releaseButtonTransactionLocked(x11ButtonLeft)
+		if checked {
+			upErr = backend.finishCheckedDragLocked(x11ButtonLeft, x, y)
+		} else {
+			upErr = backend.releaseButtonTransactionLocked(x11ButtonLeft)
+		}
 	}
 	eventErr := errors.Join(moveErr, upErr)
 	if eventErr != nil {

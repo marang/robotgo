@@ -350,7 +350,7 @@ func (server *guardianServer) dispatch(envelope guardianEnvelope) (any, error) {
 				// released. Its current hold no longer belongs to this guardian.
 				server.removeOwnedInput(request.Physical, false)
 			}
-			if state.Identity && !state.Down {
+			if state.Identity && !state.Down && !state.OtherScreen {
 				server.checkedPhysical = request.Physical
 			}
 		}

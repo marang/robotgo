@@ -37,7 +37,7 @@ type PointerState struct {
 }
 
 // XTEST numbers are physical; core pointer masks represent logical buttons.
-type checkedButtonState struct{ Identity, Down bool }
+type checkedButtonState struct{ Identity, Down, OtherScreen bool }
 
 // fakeInputStep describes one already validated transient XTEST operation.
 // delayAfter is executed by an out-of-process connection owner so a balanced

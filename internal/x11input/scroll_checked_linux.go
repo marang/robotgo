@@ -15,6 +15,9 @@ func (backend *Backend) checkButtonAvailableLocked(button byte) error {
 	if !s.Identity {
 		return fmt.Errorf("%w: X11 button %d does not have an observable identity mapping", ErrUnsupported, button)
 	}
+	if s.OtherScreen {
+		return fmt.Errorf("%w: pointer is not on selected X11 screen", ErrUnsupported)
+	}
 	if s.Down {
 		return fmt.Errorf("%w: X11 button %d already held", ErrOwnership, button)
 	}
