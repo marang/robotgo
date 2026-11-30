@@ -298,6 +298,15 @@ startup sleeps or OCR-operation retries are not used.
 Unix clipboard read/write cancellation tests likewise wait for a fake command's
 readiness before canceling, cover already-canceled contexts separately, and use
 only fixed fixture text without reading or changing the developer's clipboard.
+
+The macOS clipboard tests replace both pasteboard tools with temporary scripts
+and check the child locale and exact Unicode bytes. They also run on Linux
+against the same Darwin backend without a pasteboard or macOS SDK:
+
+```bash
+go test clipboard/clipboard.go clipboard/clipboard_darwin.go clipboard/clipboard_darwin_test.go
+```
+
 Native Wayland unit fixtures also cover pair detection without X11 fallback,
 regular/primary isolation, helper-version rejection before payload transfer,
 exact text/newline preservation, private-spool cleanup on every outcome, and

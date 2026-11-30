@@ -409,6 +409,9 @@ clearing prior content; cancellation is checked before publication. Cleanup
 errors are returned, and an unavailable text format remains an error rather
 than a successful empty string. See [clipboard details](clipboard/README.md).
 
+On macOS, `pbcopy` and `pbpaste` use UTF-8 even when the calling process has
+no UTF-8 locale. The calling process's environment is unchanged.
+
 Unix clipboard helpers are selected at package initialization. In a Wayland
 session, clipboard access uses native `wl-copy`/`wl-paste`, including when
 `DISPLAY` is unset; a missing helper, unsupported primary selection, or failed
