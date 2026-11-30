@@ -733,6 +733,7 @@ func MoveRelativeE(x, y int) error {
 	return finishRemoteDesktopMouseEvent(err, 0)
 }
 
+// Deprecated: use [MoveSmoothE] to report input errors.
 func MoveSmooth(x, y int, args ...interface{}) bool {
 	lowDelay, highDelay, extraDelay, ok := parseSmoothMoveArguments(args)
 	if !ok {
@@ -748,6 +749,7 @@ func MoveSmooth(x, y int, args ...interface{}) bool {
 	return true
 }
 
+// Deprecated: use [MoveSmoothRelativeE] to report input errors.
 func MoveSmoothRelative(x, y int, args ...interface{}) {
 	lowDelay, highDelay, extraDelay, ok := parseSmoothMoveArguments(args)
 	if !ok {
@@ -761,6 +763,7 @@ func MoveSmoothRelative(x, y int, args ...interface{}) {
 	}
 }
 
+// Deprecated: use [DragSmoothE] to report input errors.
 func DragSmooth(x, y int, args ...interface{}) {
 	lowDelay, highDelay, extraDelay, ok := parseSmoothMoveArguments(args)
 	if !ok {
@@ -908,6 +911,8 @@ func MouseReady() error {
 	}
 	return RemoteDesktopInputReady(RemoteDesktopPointer)
 }
+
+// Deprecated: use [CloseWaylandInputE] to report cleanup errors.
 func CloseWaylandInput() { _ = CloseRemoteDesktopInput() }
 
 func finishNonCGOMouseEvent(err error, extraDelay int) error {

@@ -40,9 +40,11 @@ type pureGoInputBackend interface {
 	MoveAbsolute(x, y int, displayID []int) error
 	MoveRelative(x, y int) error
 	MoveSmooth(x, y int, relative bool, lowDelay, highDelay float64) error
+	checkedDrag(x, y int, button string, smooth *checkedSmoothMoveOptions) error
 	DragSmooth(x, y int, lowDelay, highDelay float64) error
 	Location() (int, int, error)
 	Click(button string, double bool) error
+	checkedMoveClick(checkedClickPlan) error
 	Toggle(button string, down bool) error
 	Scroll(x, y int) error
 	Close() error

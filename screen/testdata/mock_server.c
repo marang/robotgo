@@ -40,6 +40,7 @@
 #define MOCK_MODE_FAIL_AFTER_SHM_COPY 13
 #define MOCK_MODE_SHM_VERSION_ONE 14
 #define MOCK_MODE_SHM_VERSION_TWO 15
+#define MOCK_MODE_POINTER_GAP 16
 
 
 static struct wl_display *mock_display;
@@ -47,6 +48,9 @@ static dev_t mock_dev;
 static uint64_t mock_modifier;
 static int use_shm;
 static uint32_t mock_mode;
+static int mock_pointer_mode(void) {
+    return mock_mode == MOCK_MODE_POINTER || mock_mode == MOCK_MODE_POINTER_GAP;
+}
 static int mock_legacy_shm(void) {
     return mock_mode == MOCK_MODE_SHM_VERSION_ONE || mock_mode == MOCK_MODE_SHM_VERSION_TWO;
 }
@@ -54,6 +58,8 @@ static uint32_t mock_buffer_width, mock_buffer_height, mock_buffer_stride;
 static _Atomic uint32_t mock_pool_requests, mock_copy_requests;
 static _Atomic int mock_stop_requested;
 static _Atomic uint32_t mock_pointer_frames;
+static _Atomic uint32_t mock_drag_sequence, mock_drag_down, mock_drag_up, mock_drag_x, mock_drag_y;
+static _Atomic int32_t mock_pointer_delta[2];
 static _Atomic uint32_t mock_pointer_source_count;
 static _Atomic uint32_t mock_pointer_source;
 static _Atomic int32_t mock_pointer_axis[2];
@@ -272,9 +278,9 @@ static void bind_dmabuf(struct wl_client *client, void *data, uint32_t version, 
 static void bind_output(struct wl_client *client, void *data, uint32_t version, uint32_t id) {
     struct wl_resource *res = wl_resource_create(client, &wl_output_interface, 2, id);
     wl_resource_set_implementation(res, NULL, NULL, NULL);
-    if (mock_has_pixels() || mock_mode == MOCK_MODE_POINTER) {
+    if (mock_has_pixels() || mock_pointer_mode()) {
         int size = mock_has_pixels() ? 4 : 64;
-        wl_output_send_geometry(res, 0, 0, 0, 0, WL_OUTPUT_SUBPIXEL_UNKNOWN,
+        wl_output_send_geometry(res, data ? 96 : 0, 0, 0, 0, WL_OUTPUT_SUBPIXEL_UNKNOWN,
             "robotgo", "synthetic", WL_OUTPUT_TRANSFORM_NORMAL);
         wl_output_send_mode(res, WL_OUTPUT_MODE_CURRENT, size, size, 60000);
         wl_output_send_scale(res, mock_mode == MOCK_MODE_PIXELS_Y_INVERT_SCALE ? 2 : 1);
@@ -322,7 +328,28 @@ static void mock_pointer_frame_request(struct wl_client *client, struct wl_resou
     atomic_fetch_add(&mock_pointer_frames, 1);
 }
 
+static void mock_pointer_motion_request(struct wl_client *client, struct wl_resource *resource,
+                                        uint32_t time, wl_fixed_t dx, wl_fixed_t dy) {
+    atomic_fetch_add(&mock_pointer_delta[0], dx);
+    atomic_fetch_add(&mock_pointer_delta[1], dy);
+}
+
+/* Record the order and payload of requests on the synthetic pointer only. */
+static void mock_drag_button(struct wl_client *client, struct wl_resource *resource,
+                             uint32_t time, uint32_t code, uint32_t state) {
+    atomic_store(state ? &mock_drag_down : &mock_drag_up, code);
+    atomic_store(&mock_drag_sequence, atomic_load(&mock_drag_sequence) * 10u + (state ? 1u : 3u));
+}
+static void mock_drag_absolute(struct wl_client *client, struct wl_resource *resource,
+                               uint32_t time, uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
+    atomic_store(&mock_drag_x, x);
+    atomic_store(&mock_drag_y, y);
+    atomic_store(&mock_drag_sequence, atomic_load(&mock_drag_sequence) * 10u + 2u);
+}
 static const struct zwlr_virtual_pointer_v1_interface mock_pointer_impl = {
+    .motion_absolute = mock_drag_absolute,
+    .button = mock_drag_button,
+    .motion = mock_pointer_motion_request,
     .axis = mock_pointer_axis_request,
     .frame = mock_pointer_frame_request,
     .axis_source = mock_pointer_source_request,
@@ -353,6 +380,13 @@ static void bind_pointer_seat(struct wl_client *client, void *data, uint32_t ver
 }
 
 uint32_t mock_pointer_frame_count(void) { return atomic_load(&mock_pointer_frames); }
+static uint32_t mock_drag_state(uint32_t *down, uint32_t *up, uint32_t *x, uint32_t *y) {
+    uint32_t sequence = atomic_load(&mock_drag_sequence);
+    *down = atomic_load(&mock_drag_down); *up = atomic_load(&mock_drag_up);
+    *x = atomic_load(&mock_drag_x); *y = atomic_load(&mock_drag_y);
+    return sequence;
+}
+static int32_t mock_pointer_motion_delta(int axis) { return atomic_load(&mock_pointer_delta[axis]); }
 uint32_t mock_pointer_axis_source_count(void) { return atomic_load(&mock_pointer_source_count); }
 uint32_t mock_pointer_axis_source(void) { return atomic_load(&mock_pointer_source); }
 int32_t mock_pointer_axis_value(uint32_t axis) { return atomic_load(&mock_pointer_axis[axis]); }
@@ -405,8 +439,11 @@ void run_mock_server_buffer_metadata(const char *socket, uint32_t maj, uint32_t 
     mock_stop_requested = 0;
     atomic_store(&mock_pointer_frames, 0);
     atomic_store(&mock_pointer_source_count, 0);
+    atomic_store(&mock_drag_sequence, 0); atomic_store(&mock_drag_down, 0); atomic_store(&mock_drag_up, 0);
+    atomic_store(&mock_drag_x, 0); atomic_store(&mock_drag_y, 0);
     atomic_store(&mock_pointer_source, UINT32_MAX);
     for (int axis = 0; axis < 2; axis++) {
+        atomic_store(&mock_pointer_delta[axis], 0);
         atomic_store(&mock_pointer_axis[axis], 0);
         atomic_store(&mock_pointer_discrete_value[axis], 0);
         atomic_store(&mock_pointer_discrete[axis], 0);
@@ -415,6 +452,8 @@ void run_mock_server_buffer_metadata(const char *socket, uint32_t maj, uint32_t 
     mock_display = wl_display_create();
     wl_display_add_socket(mock_display, socket);
     wl_global_create(mock_display, &wl_output_interface, 2, NULL, bind_output);
+    if (mock_mode == MOCK_MODE_POINTER_GAP)
+        wl_global_create(mock_display, &wl_output_interface, 2, &mock_mode, bind_output);
     if (!use_shm || mock_mode == MOCK_MODE_DMABUF_METADATA ||
         mock_mode == MOCK_MODE_SHM_THEN_DMABUF || mock_mode == MOCK_MODE_DMABUF_THEN_SHM) {
         wl_global_create(mock_display, &zwp_linux_dmabuf_v1_interface, 4, NULL, bind_dmabuf);
@@ -426,7 +465,7 @@ void run_mock_server_buffer_metadata(const char *socket, uint32_t maj, uint32_t 
             wl_global_create(mock_display, &wl_shm_interface, 1, NULL, bind_shm);
         }
     }
-    if (mock_mode == MOCK_MODE_POINTER) {
+    if (mock_pointer_mode()) {
         wl_global_create(mock_display, &wl_seat_interface, 1, NULL, bind_pointer_seat);
         wl_global_create(mock_display, &zwlr_virtual_pointer_manager_v1_interface, 1, NULL, bind_pointer_manager);
     }
@@ -437,7 +476,7 @@ void run_mock_server_buffer_metadata(const char *socket, uint32_t maj, uint32_t 
         while (!mock_stop_requested) {
             usleep(1000);
         }
-    } else if (mock_mode == MOCK_MODE_POINTER) {
+    } else if (mock_pointer_mode()) {
         while (!mock_stop_requested) {
             wl_event_loop_dispatch(wl_display_get_event_loop(mock_display), 10);
             wl_display_flush_clients(mock_display);
@@ -463,7 +502,7 @@ void run_mock_server(const char *socket, uint32_t maj, uint32_t min, uint64_t mo
 
 void stop_mock_server(void) {
     mock_stop_requested = 1;
-    if (mock_mode == MOCK_MODE_POINTER) {
+    if (mock_pointer_mode()) {
         return;
     }
     if (mock_display) {

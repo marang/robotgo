@@ -15,27 +15,30 @@ import (
 )
 
 type fakeX11Server struct {
-	mu           sync.Mutex
-	setup        Setup
-	perKeycode   byte
-	keysyms      []xproto.Keysym
-	modifiers    []xproto.Keycode
-	pressed      []byte
-	pointer      PointerState
-	buttons      map[byte]bool
-	connections  []*fakeX11Connection
-	setupErr     error
-	initErr      error
-	versionErr   error
-	grabErr      error
-	ungrabErr    error
-	mappingErr   error
-	modifierErr  error
-	changeErr    error
-	pressedErr   error
-	pointerErr   error
-	fakeInputErr error
-	closeErr     error
+	mu            sync.Mutex
+	setup         Setup
+	perKeycode    byte
+	keysyms       []xproto.Keysym
+	modifiers     []xproto.Keycode
+	pressed       []byte
+	pointer       PointerState
+	remapped      byte
+	ignoreMotion  bool
+	buttonPresses int
+	buttons       map[byte]bool
+	connections   []*fakeX11Connection
+	setupErr      error
+	initErr       error
+	versionErr    error
+	grabErr       error
+	ungrabErr     error
+	mappingErr    error
+	modifierErr   error
+	changeErr     error
+	pressedErr    error
+	pointerErr    error
+	fakeInputErr  error
+	closeErr      error
 }
 
 func newFakeX11Server() *fakeX11Server {
@@ -170,9 +173,22 @@ func (connection *fakeX11Connection) PressedKeys() ([]byte, error) {
 	return append([]byte(nil), connection.server.pressed...), nil
 }
 
+func (*fakeX11Connection) RootSize(xproto.Window) (uint16, uint16, error) { return 1280, 720, nil }
+
+func (connection *fakeX11Connection) checkedButton(root xproto.Window, physical byte) (checkedButtonState, error) {
+	connection.server.mu.Lock()
+	defer connection.server.mu.Unlock()
+	state, err := connection.queryPointerLocked()
+	return checkedButtonState{Identity: physical != connection.server.remapped, Down: state.Mask&x11ButtonMask(physical) != 0}, err
+}
+
 func (connection *fakeX11Connection) QueryPointer(xproto.Window) (PointerState, error) {
 	connection.server.mu.Lock()
 	defer connection.server.mu.Unlock()
+	return connection.queryPointerLocked()
+}
+
+func (connection *fakeX11Connection) queryPointerLocked() (PointerState, error) {
 	if connection.server.pointerErr != nil {
 		return PointerState{}, connection.server.pointerErr
 	}
@@ -202,10 +218,14 @@ func (connection *fakeX11Connection) FakeInput(eventType, detail byte, _ xproto.
 			server.pressed[index] &^= mask
 		}
 	case byte(xproto.ButtonPress):
+		server.buttonPresses++
 		server.buttons[detail] = true
 	case byte(xproto.ButtonRelease):
 		delete(server.buttons, detail)
 	case byte(xproto.MotionNotify):
+		if server.ignoreMotion {
+			return nil
+		} // accepted by server, cursor confined
 		if detail == x11RelativeMotion {
 			server.pointer.RootX += x
 			server.pointer.RootY += y

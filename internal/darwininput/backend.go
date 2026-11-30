@@ -22,7 +22,8 @@ var (
 	// ErrPermission reports missing macOS Accessibility permission.
 	ErrPermission = errors.New("Pure-Go macOS input requires Accessibility permission")
 	// ErrOwnership reports an attempt to release or overwrite foreign input state.
-	ErrOwnership = errors.New("Pure-Go macOS input state is not owned by RobotGo")
+	ErrOwnership          = errors.New("Pure-Go macOS input state is not owned by RobotGo")
+	ErrDragReleasePending = errors.New("owned Quartz drag button release remains pending")
 )
 
 type point struct {
@@ -42,6 +43,7 @@ type inputSystem interface {
 	Ready() error
 	KeyboardReady() error
 	CursorPosition() (point, error)
+	CheckPointerTarget(point) error
 	ButtonDown(uint32) (bool, error)
 	KeyDown(uint16) (bool, error)
 	ModifierFlags() (uint64, error)
@@ -443,8 +445,51 @@ func (backend *Backend) Toggle(name string, down bool) error {
 	return backend.releaseLocked(system, owned, location, 1)
 }
 
+// Drag posts the dragged event for the same button it acquired.
+func (backend *Backend) Drag(x, y int, name string) (err error) {
+	button, err := resolveMouseButton(name)
+	if err != nil {
+		return err
+	}
+	if err := validateCoordinate(x); err != nil {
+		return err
+	}
+	if err := validateCoordinate(y); err != nil {
+		return err
+	}
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	system, err := backend.readyLocked()
+	if err != nil {
+		return err
+	}
+	start, err := system.CursorPosition()
+	if err != nil {
+		return err
+	}
+	if err := backend.buttonAvailableLocked(system, button); err != nil {
+		return err
+	}
+	if err := backend.pressLocked(system, button, start, 1); err != nil {
+		return err
+	}
+	defer backend.markDragReleaseLocked(button, &err)
+	target := point{X: float64(x), Y: float64(y)}
+	moveErr := system.PostMouse(button.dragType, target, button.code, 1)
+	if moveErr != nil {
+		target = start
+	}
+	return errors.Join(moveErr, backend.releaseLocked(system, button, target, 1))
+}
+
+func (backend *Backend) markDragReleaseLocked(button mouseButton, result *error) {
+	if _, owned := backend.ownedButtons[button.code]; owned && *result != nil {
+		*result = errors.Join(*result, ErrDragReleasePending)
+	}
+}
+
 // DragSmooth owns the left button for the complete drag transaction.
-func (backend *Backend) DragSmooth(x, y int, lowDelay, highDelay float64) error {
+func (backend *Backend) DragSmooth(x, y int, lowDelay, highDelay float64) (err error) {
 	button, _ := resolveMouseButton("left")
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
@@ -463,6 +508,7 @@ func (backend *Backend) DragSmooth(x, y int, lowDelay, highDelay float64) error 
 	if err := backend.pressLocked(system, button, start, 1); err != nil {
 		return err
 	}
+	defer backend.markDragReleaseLocked(button, &err)
 	backend.sleep(dragStartDelay)
 	moveErr := backend.executeSmoothMoveLocked(system, plan, button.dragType, button.code)
 	releaseLocation := point{X: float64(plan.targetX), Y: float64(plan.targetY)}

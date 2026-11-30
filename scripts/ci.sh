@@ -140,6 +140,14 @@ go test -tags "pipewire integration" ./screen/portal -run '^$'
 # Compile the consent-driven harness; real runs use remote-desktop-e2e.yml.
 go test -tags "integration" ./input/portal -run '^$'
 go test -tags "wayland test" ./screen -run 'Test(Screencopy|NativeWaylandScrollDirections)' -v
+checked_pointer=$(go test -count=1 -tags "wayland test" ./screen -run '^TestNativeWaylandChecked' -v 2>&1) || {
+  printf '%s\n' "$checked_pointer" >&2
+  exit 1
+}
+printf '%s\n' "$checked_pointer"
+for proof in SmoothMotion DragOwnsVirtualPointer ClickOnRealOutput ScrollWire PointerAffinity; do
+  grep -Eq "^--- PASS: TestNativeWaylandChecked${proof} [(]" <<<"$checked_pointer"
+done
 go test -tags "wayland test" . -run 'Test(DrmFindRenderNode|Wayland)' -v
 go test -tags "wayland integration" . ./mouse ./window -v
   ;;

@@ -24,6 +24,10 @@ func closePureGoPlatformInput() error { return pureGoDarwinInput.Close() }
 
 func (*darwinInputBackend) Name() string { return featureBackendPureGoQuartzInput }
 
+func (backend *darwinInputBackend) checkedMoveClick(p checkedClickPlan) error {
+	return checkedDesktopMoveClick(p, backend.core.MoveClickChecked, translatePureGoDarwinInputError)
+}
+
 func translatePureGoDarwinInputError(err error) error {
 	switch {
 	case err == nil:
@@ -94,6 +98,20 @@ func (backend *darwinInputBackend) MoveSmooth(
 
 func (backend *darwinInputBackend) DragSmooth(x, y int, lowDelay, highDelay float64) error {
 	return translatePureGoDarwinInputError(backend.core.DragSmooth(x, y, lowDelay, highDelay))
+}
+
+func (backend *darwinInputBackend) checkedDrag(x, y int, button string, smooth *checkedSmoothMoveOptions) error {
+	var err error
+	if smooth != nil {
+		err = backend.core.DragSmooth(x, y, smooth.low, smooth.high)
+	} else {
+		err = backend.core.Drag(x, y, button)
+	}
+	err = translatePureGoDarwinInputError(err)
+	if errors.Is(err, darwininput.ErrDragReleasePending) {
+		return errors.Join(ErrInputReleasePending, err)
+	}
+	return err
 }
 
 func (backend *darwinInputBackend) Location() (int, int, error) {

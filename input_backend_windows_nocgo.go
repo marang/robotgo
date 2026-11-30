@@ -24,6 +24,10 @@ func closePureGoPlatformInput() error { return pureGoWindowsInput.Close() }
 
 func (*windowsInputBackend) Name() string { return featureBackendPureGoWindows }
 
+func (backend *windowsInputBackend) checkedMoveClick(p checkedClickPlan) error {
+	return checkedDesktopMoveClick(p, backend.core.MoveClickChecked, translatePureGoWindowsInputError)
+}
+
 func translatePureGoWindowsInputError(err error) error {
 	switch {
 	case err == nil:
@@ -77,8 +81,26 @@ func (backend *windowsInputBackend) MoveSmooth(x, y int, relative bool, lowDelay
 	return translatePureGoWindowsInputError(backend.core.MoveSmooth(x, y, relative, lowDelay, highDelay))
 }
 
+func (backend *windowsInputBackend) checkedSmooth(x, y int, relative bool, lowDelay, highDelay float64) error {
+	return translatePureGoWindowsInputError(backend.core.MoveSmoothChecked(x, y, relative, lowDelay, highDelay))
+}
+
 func (backend *windowsInputBackend) DragSmooth(x, y int, lowDelay, highDelay float64) error {
 	return translatePureGoWindowsInputError(backend.core.DragSmooth(x, y, lowDelay, highDelay))
+}
+
+func (backend *windowsInputBackend) checkedDrag(x, y int, button string, smooth *checkedSmoothMoveOptions) error {
+	var err error
+	if smooth != nil {
+		err = backend.core.DragSmoothChecked(x, y, smooth.low, smooth.high)
+	} else {
+		err = backend.core.Drag(x, y, button)
+	}
+	err = translatePureGoWindowsInputError(err)
+	if errors.Is(err, windowsinput.ErrDragReleasePending) {
+		return errors.Join(ErrInputReleasePending, err)
+	}
+	return err
 }
 
 func (backend *windowsInputBackend) Location() (int, int, error) {

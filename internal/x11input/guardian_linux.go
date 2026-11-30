@@ -698,6 +698,18 @@ func (connection *guardianConnection) QueryPointer(root xproto.Window) (PointerS
 	return response.State, err
 }
 
+func (connection *guardianConnection) checkedButton(root xproto.Window, physical byte) (checkedButtonState, error) {
+	var state checkedButtonState
+	err := connection.request(guardianOperationCheckedButton, guardianCheckedButtonRequest{Root: root, Physical: physical}, &state)
+	return state, err
+}
+
+func (connection *guardianConnection) RootSize(root xproto.Window) (uint16, uint16, error) {
+	var response guardianRootSizeResponse
+	err := connection.request(guardianOperationRootSize, guardianQueryPointerRequest{Root: root}, &response)
+	return response.Width, response.Height, err
+}
+
 func (connection *guardianConnection) FakeInput(eventType, detail byte, root xproto.Window, x, y int16) error {
 	return connection.request(guardianOperationFakeInput, guardianFakeInputRequest{
 		EventType: eventType, Detail: detail, Root: root, X: x, Y: y,

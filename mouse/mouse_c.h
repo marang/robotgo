@@ -12,7 +12,8 @@ enum RobotGoMouseStatus {
 	ROBOTGO_MOUSE_INJECTION_FAILED = 3,
 	ROBOTGO_MOUSE_OWNERSHIP_CONFLICT = 4,
 	ROBOTGO_MOUSE_INVALID = 5,
-	ROBOTGO_MOUSE_DELIVERY_PENDING = 6
+	ROBOTGO_MOUSE_DELIVERY_PENDING = 6,
+	ROBOTGO_MOUSE_PERMISSION_DENIED = 7
 };
 #if defined(IS_MACOSX)
 	// #include </System/Library/Frameworks/ApplicationServices.framework/Headers/ApplicationServices.h>
@@ -154,11 +155,13 @@ enum RobotGoMouseStatus {
         #include <wayland-client.h>
         #include <linux/input-event-codes.h>
 	#include "wayland_flush.h"
+	#include "wayland_binding.h"
         #include "wlr-virtual-pointer-unstable-v1-client-protocol.h"
 	#include "wayland_absolute.h"
         #include "../window/get_bounds_wayland.h"
 
 	        static struct wl_display *rg_wl_display = NULL;
+	        static uint64_t rg_wl_pointer_generation;
 	        static struct wl_registry *rg_wl_registry = NULL;
         static struct wl_seat *rg_wl_seat = NULL;
         static struct zwlr_virtual_pointer_manager_v1 *rg_wl_vptr_mgr = NULL;
@@ -171,6 +174,7 @@ enum RobotGoMouseStatus {
         static int rg_wl_last_x = 0;
         static int rg_wl_last_y = 0;
 	static bool rg_wl_owned_buttons[3];
+	static bool rg_wl_release_queued[3]; /* checked drag waiting to flush its release */
         #include <wayland-client-protocol.h>
 
 	static bool robotgo_wayland_mouse_backend_selected(void) {
@@ -274,6 +278,7 @@ enum RobotGoMouseStatus {
 	                        wl_display_disconnect(rg_wl_display);
 	                        rg_wl_display = NULL;
 	                }
+	                rg_wl_unpin_endpoint();
 	                rg_wl_x = 0;
 	                rg_wl_y = 0;
 	                rg_wl_width = 0;
@@ -281,6 +286,7 @@ enum RobotGoMouseStatus {
 	                rg_wl_inited = 0;
 	                memset(rg_wl_owned_buttons, 0,
 	                       sizeof(rg_wl_owned_buttons));
+	                memset(rg_wl_release_queued, 0, sizeof(rg_wl_release_queued));
 	        }
 
 	        static int rg_init_wayland(void) {
@@ -288,7 +294,7 @@ enum RobotGoMouseStatus {
 	                        return 1;
 	                }
 	                rg_cleanup_wayland();
-	                rg_wl_display = wl_display_connect(NULL);
+	                rg_wl_display = rg_wl_connect_endpoint();
 	                if (!rg_wl_display) {
 	                        return 0;
 	                }
@@ -315,6 +321,7 @@ enum RobotGoMouseStatus {
 	                        rg_cleanup_wayland();
 	                        return 0;
 	                }
+	                ++rg_wl_pointer_generation;
 	                rg_wl_inited = 1;
 	                return 1;
 	        }
@@ -363,7 +370,43 @@ enum RobotGoMouseStatus {
 	                return ROBOTGO_MOUSE_OK;
 	        }
 
+		/* Checked input derives global extents and actual output membership
+		 * from one registry snapshot on the virtual pointer's connection. */
+		static int rg_wl_checked_coordinates(MMPointInt32 p, uint32_t *sx, uint32_t *sy) {
+			int x, y, w, h;
+			if (!rg_wl_vptr || !rg_wl_endpoint_matches(true)) return ROBOTGO_MOUSE_NO_DISPLAY;
+			int rc = rg_wl_checked_extent(rg_wl_display, p.x, p.y, &x, &y, &w, &h);
+			if (rc == -2) return ROBOTGO_MOUSE_INVALID;
+			if (rc != 0) return ROBOTGO_MOUSE_NO_DISPLAY;
+			return robotgo_wayland_map_absolute(p.x, p.y, x, y, w, h,
+				ROBOTGO_WAYLAND_ABSOLUTE_EXTENT, ROBOTGO_WAYLAND_ABSOLUTE_EXTENT, sx, sy) == 0 ?
+				ROBOTGO_MOUSE_OK : ROBOTGO_MOUSE_INVALID;
+		}
+
+		static int rg_wl_queue_checked_point(MMPointInt32 p) {
+			uint32_t sx, sy;
+			int rc = rg_wl_checked_coordinates(p, &sx, &sy);
+			if (rc != ROBOTGO_MOUSE_OK) return rc;
+			zwlr_virtual_pointer_v1_motion_absolute(rg_wl_vptr, 0, sx, sy,
+				ROBOTGO_WAYLAND_ABSOLUTE_EXTENT, ROBOTGO_WAYLAND_ABSOLUTE_EXTENT);
+			return ROBOTGO_MOUSE_OK;
+		}
+
+	        static int rg_move_wayland_absolute(MMPointInt32 point, bool refresh_bounds) {
+			if (refresh_bounds && !rg_refresh_wayland_bounds()) { return ROBOTGO_MOUSE_NO_DISPLAY; }
+			uint32_t sx = 0, sy = 0;
+			if (robotgo_wayland_map_absolute(point.x, point.y, rg_wl_x, rg_wl_y,
+				rg_wl_width, rg_wl_height, ROBOTGO_WAYLAND_ABSOLUTE_EXTENT,
+				ROBOTGO_WAYLAND_ABSOLUTE_EXTENT, &sx, &sy) != 0) { return ROBOTGO_MOUSE_INVALID; }
+			zwlr_virtual_pointer_v1_motion_absolute(rg_wl_vptr, 0, sx, sy,
+				ROBOTGO_WAYLAND_ABSOLUTE_EXTENT, ROBOTGO_WAYLAND_ABSOLUTE_EXTENT);
+			zwlr_virtual_pointer_v1_frame(rg_wl_vptr);
+			int status = rg_flush_wayland_mouse();
+			if (status == ROBOTGO_MOUSE_OK) { rg_wl_last_x = point.x; rg_wl_last_y = point.y; }
+			return status;
+		}
 	        static int robotgo_wayland_mouse_backend_enabled(void) { return 1; }
+	        static bool robotgo_wayland_mouse_endpoint_matches(void) { return rg_wl_endpoint_matches(rg_wl_display != NULL); }
 	        static int robotgo_wayland_mouse_ready(void) {
 	                if (!robotgo_wayland_mouse_backend_selected()) {
 	                        return 0;
@@ -380,6 +423,7 @@ enum RobotGoMouseStatus {
 	#ifndef ROBOTGO_USE_WAYLAND
 	        static bool robotgo_wayland_mouse_backend_selected(void) { return false; }
 	        static int robotgo_wayland_mouse_backend_enabled(void) { return 0; }
+	        static bool robotgo_wayland_mouse_endpoint_matches(void) { return true; }
 	        static int robotgo_wayland_mouse_ready(void) { return 0; }
 	        static uint32_t robotgo_wayland_mouse_protocol_version(void) { return 0; }
 	        static void robotgo_wayland_mouse_close(void) { }
@@ -401,6 +445,7 @@ enum RobotGoMouseStatus {
 #if !defined(IS_LINUX)
 static bool robotgo_wayland_mouse_backend_selected(void) { return false; }
 static int robotgo_wayland_mouse_backend_enabled(void) { return 0; }
+static bool robotgo_wayland_mouse_endpoint_matches(void) { return true; }
 static int robotgo_wayland_mouse_ready(void) { return 0; }
 static uint32_t robotgo_wayland_mouse_protocol_version(void) { return 0; }
 static void robotgo_wayland_mouse_close(void) { }
@@ -513,31 +558,7 @@ static int moveMouseInternal(MMPointInt32 point, bool refresh_bounds){
 				return ROBOTGO_MOUSE_NO_DISPLAY;
 #endif
                         } else {
-				if (refresh_bounds && !rg_refresh_wayland_bounds()) {
-					return ROBOTGO_MOUSE_NO_DISPLAY;
-				}
-				uint32_t sx = 0;
-				uint32_t sy = 0;
-				if (robotgo_wayland_map_absolute(
-				        point.x, point.y, rg_wl_x, rg_wl_y,
-				        rg_wl_width, rg_wl_height,
-				        ROBOTGO_WAYLAND_ABSOLUTE_EXTENT,
-				        ROBOTGO_WAYLAND_ABSOLUTE_EXTENT,
-				        &sx, &sy) != 0) {
-					return ROBOTGO_MOUSE_INVALID;
-				}
-				zwlr_virtual_pointer_v1_motion_absolute(
-					rg_wl_vptr, 0, sx, sy,
-					ROBOTGO_WAYLAND_ABSOLUTE_EXTENT,
-					ROBOTGO_WAYLAND_ABSOLUTE_EXTENT);
-				zwlr_virtual_pointer_v1_frame(rg_wl_vptr);
-				int flush_status = rg_flush_wayland_mouse();
-				if (flush_status != ROBOTGO_MOUSE_OK) {
-					return flush_status;
-				}
-				rg_wl_last_x = point.x;
-				rg_wl_last_y = point.y;
-				return ROBOTGO_MOUSE_OK;
+				return rg_move_wayland_absolute(point, refresh_bounds);
                         }
                 }
 #if !defined(DISPLAY_SERVER_WAYLAND)
@@ -902,60 +923,13 @@ void scrollMouseXY(int x, int y) {
 	#endif
 }
 
-/* A crude, fast hypot() approximation to get around the fact that hypot() is not a standard ANSI C function. */
-#if !defined(M_SQRT2)
-	#define M_SQRT2 1.4142135623730950488016887 /* Fix for MSVC. */
-#endif
+#include "smooth_native.h"
 
-static double crude_hypot(double x, double y){
-	double big = fabs(x); /* max(|x|, |y|) */
-	double small = fabs(y); /* min(|x|, |y|) */
-
-	if (big > small) {
-		double temp = big;
-		big = small;
-		small = temp;
-	}
-
-	return ((M_SQRT2 - 1.0) * small) + big;
+static int rg_legacy_smooth_step(MMPointInt32 previous, MMPointInt32 next, void *context) {
+	(void)previous; (void)context;
+	return moveMouseInternal(next, false);
 }
 
-bool smoothlyMoveMouse(MMPointInt32 endPoint, double lowSpeed, double highSpeed){
-	MMPointInt32 pos = location();
-	// MMSizeInt32 screenSize = getMainDisplaySize();
-	double velo_x = 0.0, velo_y = 0.0;
-	double distance;
-
-	while ((distance =crude_hypot((double)pos.x - endPoint.x, (double)pos.y - endPoint.y)) > 1.0) {
-		double gravity = DEADBEEF_UNIFORM(5.0, 500.0);
-		// double gravity = DEADBEEF_UNIFORM(lowSpeed, highSpeed);
-		double veloDistance;
-		velo_x += (gravity * ((double)endPoint.x - pos.x)) / distance;
-		velo_y += (gravity * ((double)endPoint.y - pos.y)) / distance;
-
-		/* Normalize velocity to get a unit vector of length 1. */
-		veloDistance = crude_hypot(velo_x, velo_y);
-		velo_x /= veloDistance;
-		velo_y /= veloDistance;
-
-		pos.x += floor(velo_x + 0.5);
-		pos.y += floor(velo_y + 0.5);
-
-		/* Make sure we are in the screen boundaries! (Strange things will happen if we are not.) */
-		// if (pos.x >= screenSize.w || pos.y >= screenSize.h) {
-		// 	return false;
-		// }
-		moveMouse(pos);
-
-		/* Wait 1 - 3 milliseconds. */
-		microsleep(DEADBEEF_UNIFORM(lowSpeed, highSpeed));
-		// microsleep(DEADBEEF_UNIFORM(1.0, 3.0));
-	}
-
-	/* The smoothing loop intentionally stops near the destination. Finish at
-	 * the exact public-API endpoint without duplicating an exact final event. */
-	if (pos.x != endPoint.x || pos.y != endPoint.y) {
-		moveMouse(endPoint);
-	}
-	return true;
+bool smoothlyMoveMouse(MMPointInt32 endPoint, double lowSpeed, double highSpeed) {
+	return rg_smooth_path(location(), endPoint, lowSpeed, highSpeed, rg_legacy_smooth_step, NULL) == ROBOTGO_MOUSE_OK;
 }

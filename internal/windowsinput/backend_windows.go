@@ -26,7 +26,8 @@ var (
 	// ErrUnsupported reports an operation that Win32 cannot safely provide.
 	ErrUnsupported = errors.New("Pure-Go Windows input operation is unsupported")
 	// ErrOwnership reports an attempt to release or overwrite foreign input.
-	ErrOwnership = errors.New("Pure-Go Windows input state is not owned by RobotGo")
+	ErrOwnership          = errors.New("Pure-Go Windows input state is not owned by RobotGo")
+	ErrDragReleasePending = errors.New("owned Windows drag button release remains pending")
 
 	namedVirtualKeys = map[string]uint16{
 		"backspace": vkBack, "delete": vkDelete,
@@ -545,6 +546,39 @@ func (backend *Backend) MoveSmooth(x, y int, relative bool, lowDelay, highDelay 
 	return backend.moveSmoothLocked(x, y, relative, lowDelay, highDelay)
 }
 
+// MoveSmoothChecked rejects a known unreachable target before posting, then
+// checks the final coordinate: SetCursorPos can succeed despite confinement.
+func (backend *Backend) MoveSmoothChecked(x, y int, relative bool, lowDelay, highDelay float64) error {
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	if err := backend.system.MouseReady(); err != nil {
+		return err
+	}
+	p, err := backend.planSmoothMoveLocked(x, y, relative, lowDelay, highDelay)
+	if err != nil {
+		return err
+	}
+	wantX, wantY := int32(p.targetX), int32(p.targetY)
+	if err := backend.system.CheckPointerTarget(wantX, wantY); err != nil {
+		return err
+	}
+	if err := backend.executeSmoothMoveLocked(p); err != nil {
+		return err
+	}
+	return backend.verifyPointerTargetLocked(wantX, wantY)
+}
+
+func (backend *Backend) verifyPointerTargetLocked(wantX, wantY int32) error {
+	gotX, gotY, err := backend.system.CursorPosition()
+	if err != nil {
+		return err
+	}
+	if gotX != wantX || gotY != wantY {
+		return errors.New("Pure-Go Windows pointer did not reach the requested endpoint")
+	}
+	return nil
+}
+
 func mouseButton(name string) (flags uint32, virtualKey uint16, err error) {
 	switch name {
 	case "", "left":
@@ -631,8 +665,45 @@ func (backend *Backend) Toggle(name string, down bool) error {
 	return backend.sendTrackedLocked([]trackedInput{trackedButtonInput(flag, down)})
 }
 
-// DragSmooth owns the left button for the complete drag transaction.
+// Drag is the checked single-step drag in virtual-screen coordinates.
+func (backend *Backend) Drag(x, y int, name string) error {
+	flag, key, err := mouseButton(name)
+	if err != nil {
+		return err
+	}
+	if err := validateCoordinate(x); err != nil {
+		return err
+	}
+	if err := validateCoordinate(y); err != nil {
+		return err
+	}
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	if err := backend.mouseReadyLocked(); err != nil {
+		return err
+	}
+	return backend.dragLocked(int32(x), int32(y), flag, key, true, func() error {
+		return backend.system.SetCursorPosition(int32(x), int32(y))
+	})
+}
+
+func (backend *Backend) markDragReleaseLocked(flag uint32, result *error) {
+	if _, owned := backend.ownedButtons[flag]; owned && *result != nil {
+		*result = errors.Join(*result, ErrDragReleasePending)
+	}
+}
+
+// DragSmooth owns the left button for the complete legacy drag transaction.
 func (backend *Backend) DragSmooth(x, y int, lowDelay, highDelay float64) error {
+	return backend.dragSmooth(x, y, lowDelay, highDelay, false)
+}
+
+// DragSmoothChecked preflights and verifies the endpoint on the same button lease.
+func (backend *Backend) DragSmoothChecked(x, y int, lowDelay, highDelay float64) error {
+	return backend.dragSmooth(x, y, lowDelay, highDelay, true)
+}
+
+func (backend *Backend) dragSmooth(x, y int, lowDelay, highDelay float64, checked bool) error {
 	if !validSmoothDelayRange(lowDelay, highDelay) {
 		return fmt.Errorf("Pure-Go Windows invalid smooth-move delay range %g..%g ms", lowDelay, highDelay)
 	}
@@ -651,16 +722,36 @@ func (backend *Backend) DragSmooth(x, y int, lowDelay, highDelay float64) error 
 	if err != nil {
 		return err
 	}
-	if err := backend.buttonAvailableLocked(mouseEventLeftDown, vkLButton); err != nil {
+	return backend.dragLocked(int32(x), int32(y), mouseEventLeftDown, vkLButton, checked, func() error {
+		backend.sleep(dragStartDelay)
+		return backend.executeSmoothMoveLocked(plan)
+	})
+}
+
+// The physical button checked before acquisition is the same one tracked for
+// rollback and release. A failed preflight never acquires or releases a hold.
+func (backend *Backend) dragLocked(x, y int32, flag uint32, key uint16, checked bool, move func() error) (err error) {
+	if checked {
+		if err := backend.system.CheckPointerTarget(x, y); err != nil {
+			return err
+		}
+	}
+	if err := backend.buttonAvailableLocked(flag, key); err != nil {
 		return err
 	}
-	downErr := backend.sendTrackedLocked([]trackedInput{trackedButtonInput(mouseEventLeftDown, true)})
-	if downErr != nil {
-		return downErr
+	if checked {
+		defer backend.markDragReleaseLocked(flag, &err)
 	}
-	backend.sleep(dragStartDelay)
-	moveErr := backend.executeSmoothMoveLocked(plan)
-	upErr := backend.sendTrackedLocked([]trackedInput{trackedButtonInput(mouseEventLeftDown, false)})
+	if err := backend.sendTrackedLocked([]trackedInput{trackedButtonInput(flag, true)}); err != nil {
+		return err
+	}
+	moveErr := move()
+	if checked && moveErr == nil {
+		// SetCursorPos can return success when the cursor is confined. Observe
+		// the result before releasing, even for an already-current target.
+		moveErr = backend.verifyPointerTargetLocked(x, y)
+	}
+	upErr := backend.sendTrackedLocked([]trackedInput{trackedButtonInput(flag, false)})
 	return errors.Join(moveErr, upErr)
 }
 

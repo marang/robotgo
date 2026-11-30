@@ -31,7 +31,10 @@ func main() {
 		return
 	}
 	robotgo.Move(10, 10)
-	robotgo.MoveSmooth(100, 100)
+	if err := robotgo.MoveSmoothE(100, 100); err != nil {
+		fmt.Println("MoveSmoothE error:", err)
+		return
+	}
 
 	fmt.Println(robotgo.Location())
 

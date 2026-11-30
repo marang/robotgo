@@ -122,6 +122,131 @@ func TestX11BackendBehavioralParity(t *testing.T) {
 		}
 	})
 
+	t.Run("checked smooth motion", func(t *testing.T) {
+		const x, y = x11WindowX + 70, x11WindowY + 64
+		if err := robotgo.MoveSmoothE(x, y, 0.0, 0.0, 0); err != nil {
+			t.Fatal(err)
+		}
+		assertPointerLocation(t, harness, x, y)
+		if err := robotgo.MoveSmoothRelativeE(-5, 0, 0.0, 0.0, 0); err != nil {
+			t.Fatal(err)
+		}
+		assertPointerLocation(t, harness, x-5, y)
+		// X11 normally clamps these requests and still reports submission.
+		harness.drainEvents()
+		if err := robotgo.MoveSmoothE(-1, y, 0.0, 0.0, 0); err == nil {
+			t.Fatal("smooth motion accepted an off-screen absolute target")
+		}
+		if err := robotgo.MoveSmoothRelativeE(1280, 0, 0.0, 0.0, 0); err == nil {
+			t.Fatal("smooth motion accepted an off-screen relative target")
+		}
+		assertPointerLocation(t, harness, x-5, y)
+		harness.assertNoInputEvent("rejected smooth motion", 100*time.Millisecond)
+		if err := robotgo.MouseDown("right"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = robotgo.MouseUp("right") })
+		held := harness.inputState()
+		if held.pointerMask&xproto.ButtonMask3 == 0 {
+			t.Fatal("fixture did not acquire the button")
+		}
+		t.Run("deselection preserves an existing hold", func(t *testing.T) {
+			t.Setenv("WAYLAND_DISPLAY", "robotgo-missing-wayland")
+			if err := robotgo.MoveSmoothRelativeE(1, 1, 0.0, 0.0, 0); !errors.Is(err, robotgo.ErrNotSupported) {
+				t.Fatalf("unavailable Wayland target: %v", err)
+			}
+			assertX11InputStateEqual(t, held, harness.inputState())
+		})
+		if err := robotgo.MouseUp("right"); err != nil {
+			t.Fatal(err)
+		}
+		t.Run("server confinement is not success", func(t *testing.T) {
+			reply, err := xproto.GrabPointer(harness.conn, false, harness.window, 0, xproto.GrabModeAsync, xproto.GrabModeAsync, harness.window, 0, xproto.TimeCurrentTime).Reply()
+			if err != nil || reply == nil || reply.Status != xproto.GrabStatusSuccess {
+				t.Fatalf("acquire synthetic confinement: %v %v", reply, err)
+			}
+			t.Cleanup(func() {
+				if err := xproto.UngrabPointerChecked(harness.conn, xproto.TimeCurrentTime).Check(); err != nil {
+					t.Error(err)
+				}
+			})
+			if err := robotgo.MoveSmoothE(x11WindowX-1, y, 0.0, 0.0, 0); err == nil {
+				t.Fatal("reported success while the requested point is outside the pointer confinement")
+			}
+		})
+	})
+
+	t.Run("checked move click", func(t *testing.T) {
+		const x, y = x11WindowX + 4, x11WindowY + 8
+		if err := robotgo.MoveE(x, y); err != nil {
+			t.Fatal(err)
+		}
+		harness.conn.Sync()
+		harness.drainEvents()
+		// Query the fixture client's wire events after a server roundtrip.
+		// Motion after confinement is possible; no button may be posted there.
+		assertPulses := func(count int, button xproto.Button, wantX, wantY int) {
+			t.Helper()
+			harness.conn.Sync()
+			n := 0
+			for {
+				event, err := harness.conn.PollForEvent()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if event == nil {
+					break
+				}
+				var b xproto.ButtonPressEvent
+				var down bool
+				switch e := event.(type) {
+				case xproto.ButtonPressEvent:
+					b, down = e, true
+				case xproto.ButtonReleaseEvent:
+					b = xproto.ButtonPressEvent(e)
+				default:
+					continue
+				}
+				if down != (n%2 == 0) || b.Detail != button || b.Event != harness.window || int(b.RootX) != wantX || int(b.RootY) != wantY {
+					t.Fatalf("unexpected button event %d on window %#x at (%d,%d), button=%d down=%v", n, b.Event, b.RootX, b.RootY, b.Detail, down)
+				}
+				n++
+			}
+			if n != 2*count {
+				t.Fatalf("got %d button transitions at (%d,%d), want %d", n, wantX, wantY, 2*count)
+			}
+		}
+		if err := robotgo.MoveClickE(x+2, y, "right"); err != nil {
+			t.Fatal(err)
+		}
+		assertPulses(1, x11ButtonRight, x+2, y)
+		if err := robotgo.MovesClickE(x, y+2, "left", true); err != nil {
+			t.Fatal(err)
+		}
+		assertPulses(2, x11ButtonLeft, x, y+2)
+		if err := robotgo.MoveClickE(-1, y, "right"); err == nil {
+			t.Fatal("accepted off-screen target")
+		}
+		assertPointerLocation(t, harness, x, y+2)
+		assertPulses(0, 0, 0, 0)
+		mask := uint16(xproto.EventMaskButtonPress | xproto.EventMaskButtonRelease)
+		reply, err := xproto.GrabPointer(harness.conn, false, harness.window, mask, xproto.GrabModeAsync, xproto.GrabModeAsync, harness.window, 0, xproto.TimeCurrentTime).Reply()
+		if err != nil || reply == nil || reply.Status != xproto.GrabStatusSuccess {
+			t.Fatalf("fixture pointer confinement: %v %v", reply, err)
+		}
+		t.Cleanup(func() {
+			if err := xproto.UngrabPointerChecked(harness.conn, xproto.TimeCurrentTime).Check(); err != nil {
+				t.Error(err)
+			}
+		})
+		for _, click := range []func(int, int, ...interface{}) error{robotgo.MoveClickE, robotgo.MovesClickE} {
+			if err := click(x11WindowX-1, y, "left", true); err == nil {
+				t.Fatal("accepted move clipped by the client's pointer grab")
+			}
+			assertPulses(0, 0, 0, 0)
+		}
+	})
+
 	t.Run("pointer", func(t *testing.T) {
 		harness.drainEvents()
 		const targetX, targetY = 180, 170

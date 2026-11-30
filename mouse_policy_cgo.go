@@ -252,6 +252,11 @@ func Toggle(key ...interface{}) error {
 	unlockMouse := lockLinuxMouse()
 	defer unlockMouse()
 	name = canonicalMouseHoldName(name)
+	if hold, ok := mouseHolds[name]; ok && !down && hold.checkedDrag {
+		unlockDisplay := lockNativeMouseDisplay(hold.server)
+		defer unlockDisplay()
+		return releaseCheckedDragLocked(name, hold, nativeCheckedDragToggle)
+	}
 	if runtime.GOOS != "linux" {
 		if err := toggleTrackedNativeMouseHold(
 			mouseHolds,

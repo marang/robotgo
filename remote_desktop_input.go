@@ -152,8 +152,7 @@ func StartRemoteDesktopInputWithOptions(ctx context.Context, options RemoteDeskt
 	if err != nil {
 		remoteDesktopInputState.Lock()
 		if remoteDesktopInputState.session == nil || remoteDesktopSessionClosed(remoteDesktopInputState.session) {
-			remoteDesktopInputState.session = nil
-			remoteDesktopInputState.generation++
+			replaceRemoteDesktopSessionLocked(nil)
 			remoteDesktopInputState.permission = permissionStatusForError(err)
 			remoteDesktopInputState.reason = err.Error()
 		}
@@ -169,8 +168,7 @@ func StartRemoteDesktopInputWithOptions(ctx context.Context, options RemoteDeskt
 			newCloseErr := session.Close()
 			remoteDesktopInputState.Lock()
 			if remoteDesktopInputState.session == previous {
-				remoteDesktopInputState.session = nil
-				remoteDesktopInputState.generation++
+				replaceRemoteDesktopSessionLocked(nil)
 				remoteDesktopInputState.permission = RemoteDesktopPermissionUnavailable
 				remoteDesktopInputState.reason = err.Error()
 			}
@@ -182,8 +180,7 @@ func StartRemoteDesktopInputWithOptions(ctx context.Context, options RemoteDeskt
 		}
 	}
 	remoteDesktopInputState.Lock()
-	remoteDesktopInputState.session = session
-	remoteDesktopInputState.generation++
+	replaceRemoteDesktopSessionLocked(session)
 	remoteDesktopInputState.permission = RemoteDesktopPermissionGranted
 	remoteDesktopInputState.reason = "portal consent session is active"
 	remoteDesktopInputState.Unlock()
@@ -200,6 +197,14 @@ func remoteDesktopSessionClosed(session remoteDesktopInputSession) bool {
 	default:
 		return false
 	}
+}
+
+// Caller holds both the input operation lease and the state write lock.
+// Button ownership belongs to the old virtual device, not its replacement.
+func replaceRemoteDesktopSessionLocked(session remoteDesktopInputSession) {
+	remoteDesktopInputState.session = session
+	remoteDesktopInputState.generation++
+	portalObservedButtons.held = nil
 }
 
 func wrapRemoteDesktopCloseError(action string, err error) error {
@@ -233,6 +238,14 @@ func RemoteDesktopInputReady(devices RemoteDesktopDevice) error {
 // CloseRemoteDesktopInput closes the active portal input session. It is safe to
 // call when no session is active.
 func CloseRemoteDesktopInput() error {
+	reopen := beginRemoteDesktopInputClose()
+	defer reopen()
+	return closeRemoteDesktopInputSession()
+}
+
+// Refuse new portal work until the caller has also finished any associated
+// device-ledger teardown. Cancellation must precede the device locks.
+func beginRemoteDesktopInputClose() func() {
 	remoteDesktopInputPending.Lock()
 	remoteDesktopInputPending.closing++
 	if remoteDesktopInputPending.start != nil {
@@ -242,20 +255,20 @@ func CloseRemoteDesktopInput() error {
 		remoteDesktopInputPending.operationCancel()
 	}
 	remoteDesktopInputPending.Unlock()
-
-	remoteDesktopInputOperation.Lock()
-	defer func() {
+	return func() {
 		remoteDesktopInputPending.Lock()
 		remoteDesktopInputPending.closing--
 		remoteDesktopInputPending.Unlock()
-		remoteDesktopInputOperation.Unlock()
-	}()
+	}
+}
 
+func closeRemoteDesktopInputSession() error {
+	remoteDesktopInputOperation.Lock()
+	defer remoteDesktopInputOperation.Unlock()
 	remoteDesktopInputState.Lock()
 	session := remoteDesktopInputState.session
 	alreadyClosed := remoteDesktopSessionClosed(session)
-	remoteDesktopInputState.session = nil
-	remoteDesktopInputState.generation++
+	replaceRemoteDesktopSessionLocked(nil)
 	if session != nil {
 		remoteDesktopInputState.permission = RemoteDesktopPermissionClosed
 		if alreadyClosed {
@@ -340,6 +353,9 @@ func withRemoteDesktopInputLease(
 		}
 		remoteDesktopInputPending.Unlock()
 	}()
+	if device&inputportal.DevicePointer != 0 {
+		return true, generation, fn(observeLeasedButtons(session, generation), generation)
+	}
 	return true, generation, fn(session, generation)
 }
 

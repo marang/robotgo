@@ -18,6 +18,29 @@ package robotgo
 //
 #include "screen/goScreen.h"
 #include "mouse/mouse_c.h"
+#include "mouse/checked_drag_c.h"
+#include "mouse/scroll_checked_c.h"
+// Both queries are observation-only; never reopen a closed wheel device.
+static uint64_t rg_scroll_generation(bool wayland) {
+#if defined(IS_LINUX)
+#ifdef ROBOTGO_USE_WAYLAND
+	if (wayland) return rg_wl_inited ? rg_wl_pointer_generation : 0;
+#endif
+#ifndef DISPLAY_SERVER_WAYLAND
+	if (!wayland && mainDisplay) return XGetMainDisplayGeneration();
+#endif
+	return 0;
+#else
+	return 1;
+#endif
+}
+static const char *rg_scroll_x11_name(void) {
+#if defined(IS_LINUX) && !defined(DISPLAY_SERVER_WAYLAND)
+	return mainDisplay ? DisplayString(mainDisplay) : NULL;
+#else
+	return NULL;
+#endif
+}
 #ifdef DISPLAY_SERVER_WAYLAND
 #include "window/goWindow_wayland_stub.h"
 #else
@@ -289,6 +312,8 @@ func nativeMouseStatusError(status C.int, operation string) error {
 		return fmt.Errorf("robotgo: %s: native mouse injection failed", operation)
 	case C.ROBOTGO_MOUSE_OWNERSHIP_CONFLICT:
 		return fmt.Errorf("%w: %s", ErrInputOwnership, operation)
+	case C.ROBOTGO_MOUSE_PERMISSION_DENIED:
+		return fmt.Errorf("%w: %s", ErrPermissionDenied, operation)
 	case C.ROBOTGO_MOUSE_INVALID:
 		return fmt.Errorf("robotgo: %s: invalid native mouse input", operation)
 	case C.ROBOTGO_MOUSE_DELIVERY_PENDING:
@@ -588,6 +613,10 @@ func nativeToggleMouse(name string, down bool, operation string) error {
 
 func nativeWaylandMouseCompiled() bool { return int(C.robotgo_wayland_mouse_backend_enabled()) != 0 }
 
+func nativeWaylandMouseEndpointMatches() bool {
+	return bool(C.robotgo_wayland_mouse_endpoint_matches())
+}
+
 func nativeWaylandMouseProbe() bool { return int(C.robotgo_wayland_mouse_ready()) != 0 }
 
 func nativeCloseWaylandMouse() { C.robotgo_wayland_mouse_close() }
@@ -602,6 +631,30 @@ func nativeDragMouse(x, y int, button string) {
 
 func nativeMoveMouseSmooth(x, y int, lowDelay, highDelay float64) bool {
 	return bool(C.smoothlyMoveMouse(C.MMPointInt32Make(C.int32_t(x), C.int32_t(y)), C.double(lowDelay), C.double(highDelay)))
+}
+
+func nativeCheckedSmoothLocation() (int, int, error) {
+	var point C.MMPointInt32
+	err := nativeMouseStatusError(C.rg_smooth_location(&point), "observe smooth pointer origin")
+	return int(point.x), int(point.y), err
+}
+
+func nativeCheckSmoothEndpoint(x, y int) error {
+	status := C.rg_check_smooth_endpoint(C.MMPointInt32Make(C.int32_t(x), C.int32_t(y)))
+	return nativeMouseStatusError(status, "validate smooth pointer endpoint")
+}
+
+func (p checkedNativeSmoothPlan) run(drag bool) error {
+	backend := C.rg_smooth_backend{wayland: C.bool(p.waylandDelta), relative: C.bool(p.waylandDelta), drag: C.bool(drag), button: C.LEFT_BUTTON}
+	status := C.rg_run_smooth(C.MMPointInt32Make(C.int32_t(p.startX), C.int32_t(p.startY)),
+		C.MMPointInt32Make(C.int32_t(p.endX), C.int32_t(p.endY)), C.double(p.options.low), C.double(p.options.high), backend)
+	return nativeMouseStatusError(status, "smooth pointer motion")
+}
+
+func nativeCheckedSmoothStep(x, y int, button string, server DisplayServer) error {
+	point := C.MMPointInt32Make(C.int32_t(x), C.int32_t(y))
+	backend := C.rg_smooth_backend{wayland: C.bool(server == DisplayServerWayland), drag: C.bool(button != ""), button: CheckMouse(button)}
+	return nativeMouseStatusError(C.rg_checked_motion(point, point, unsafe.Pointer(&backend)), "move owned drag")
 }
 
 func nativeMoveMouseRelative(x, y int) { C.moveMouseRelative(C.int32_t(x), C.int32_t(y)) }
@@ -621,6 +674,34 @@ func nativeClickMouse(name string, double bool) error {
 
 func nativeScrollMouse(x, y int) { C.scrollMouseXY(C.int(x), C.int(y)) }
 
+func nativeCheckedScroll(server DisplayServer, x, y int) (bool, error) {
+	var wheel string
+	if server == DisplayServerX11 && x == 0 && y != 0 {
+		wheel = "wheelUp"
+		if y < 0 {
+			wheel = "wheelDown"
+		}
+		if _, held := mouseHolds[wheel]; held {
+			return false, ErrInputOwnership
+		}
+	}
+	var submitted C.bool
+	status := C.rg_checked_scroll(C.bool(server == DisplayServerWayland), C.int32_t(x), C.int32_t(y), &submitted)
+	if wheel != "" && status == C.ROBOTGO_MOUSE_DELIVERY_PENDING {
+		// XTEST accepted the physical press, not its release. MouseUp or
+		// explicit display cleanup must address this same checked binding.
+		mouseHolds[wheel] = mouseHold{backend: persistentInputBackendNative, server: server, checkedDrag: true}
+		return true, errors.Join(ErrInputReleasePending, nativeMouseStatusError(C.ROBOTGO_MOUSE_INJECTION_FAILED, "release X11 scroll button"))
+	}
+	return bool(submitted), nativeMouseStatusError(status, "scroll mouse")
+}
+
+func nativeScrollGenerationLocked(server DisplayServer) uint64 {
+	return uint64(C.rg_scroll_generation(C.bool(server == DisplayServerWayland)))
+}
+
+func nativeScrollX11NameLocked() string { return C.GoString(C.rg_scroll_x11_name()) }
+
 func nativeSetXDisplayName(name string) error {
 	cname := C.CString(name)
 	defer C.free(unsafe.Pointer(cname))
@@ -628,3 +709,75 @@ func nativeSetXDisplayName(name string) error {
 }
 
 func nativeCloseMainDisplay() { C.close_main_display() }
+
+func nativeCheckedDragToggle(server DisplayServer, name string, down bool) error {
+	if runtime.GOOS == "linux" && server == DisplayServerX11 {
+		return nativeCheckedX11Toggle(name, down, false, 0, 0)
+	}
+	return nativeCheckedPointerToggle(server, name, down, 0)
+}
+
+// X11 wire 4/5 mean up/down. The legacy C wheel enum has opposite labels.
+func checkedX11WireButton(name string) C.MMMouseButton {
+	switch name {
+	case "left", "center", "middle", "right":
+		return CheckMouse(name)
+	case "wheelUp":
+		return 4
+	case "wheelDown":
+		return 5
+	}
+	return 0
+}
+
+func nativeCheckedX11ButtonPreflight(name string) error {
+	return nativeMouseStatusError(C.rg_checked_x11_button(checkedX11WireButton(name), C.RG_X11_VALIDATE, false, 0, 0, nil), "validate X11 button")
+}
+
+func nativeCheckedX11ClickToggleAt(name string, down bool, x, y int) error {
+	return nativeCheckedX11Toggle(name, down, true, x, y)
+}
+
+func nativeCheckedX11Toggle(name string, down, at bool, x, y int) error {
+	if down && !checkedNativeEndpointMatchesLocked(DisplayServerX11) {
+		return errCheckedPointerAffinity
+	}
+	return nativeMouseStatusError(C.rg_checked_x11_toggle(checkedX11WireButton(name), C.bool(down), C.bool(at), C.int32_t(x), C.int32_t(y)), "toggle owned X11 button")
+}
+
+func nativeCheckedX11WheelClickAt(name string, x, y int) error {
+	if !checkedNativeEndpointMatchesLocked(DisplayServerX11) {
+		return errCheckedPointerAffinity
+	}
+	var pending C.bool
+	status := C.rg_checked_x11_button(checkedX11WireButton(name), C.RG_X11_PULSE, true, C.int32_t(x), C.int32_t(y), &pending)
+	err := nativeMouseStatusError(status, "pulse X11 wheel at target")
+	if pending {
+		// The driver accepted this physical press but not its release.
+		mouseHolds[name] = mouseHold{backend: persistentInputBackendNative, server: DisplayServerX11, checkedDrag: true}
+		return errors.Join(ErrInputReleasePending, err)
+	}
+	return err
+}
+
+func nativeCheckedPointerToggle(server DisplayServer, name string, down bool, clickState int) error {
+	status := C.robotgo_checked_pointer_toggle(C.bool(server == DisplayServerWayland), CheckMouse(name), C.bool(down), C.int(clickState))
+	err := nativeMouseStatusError(status, "toggle owned pointer button")
+	if down && status == C.ROBOTGO_MOUSE_DELIVERY_PENDING {
+		return errors.Join(errDragPressQueued, err)
+	}
+	return err
+}
+
+func nativeCheckedWaylandDragTarget(x, y int) error {
+	return nativeMouseStatusError(C.robotgo_checked_wayland_drag_target(C.int32_t(x), C.int32_t(y)), "validate Wayland drag target")
+}
+
+func nativeCheckedClickToggleAt(server DisplayServer, name string, down bool, clickState, x, y int) error {
+	status := C.rg_checked_click_toggle_at(C.bool(server == DisplayServerWayland), CheckMouse(name), C.bool(down), C.int(clickState), C.int32_t(x), C.int32_t(y))
+	err := nativeMouseStatusError(status, "toggle the owned pointer at the click target")
+	if down && status == C.ROBOTGO_MOUSE_DELIVERY_PENDING {
+		return errors.Join(errDragPressQueued, err)
+	}
+	return err
+}

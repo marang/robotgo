@@ -2,10 +2,9 @@
 
 package robotgo
 
-// Deprecated: use the DragSmooth(),
+// Drag is the legacy unchecked native drag to (x, y).
 //
-// Drag drag the mouse to (x, y),
-// It's not valid now, use the DragSmooth()
+// Deprecated: use [DragE] to report acquisition, movement and release errors.
 func Drag(x, y int, args ...string) {
 	unlockMouse := lockLinuxMouse()
 	defer unlockMouse()
@@ -30,6 +29,8 @@ func Drag(x, y int, args ...string) {
 // Examples:
 //
 //	robotgo.DragSmooth(10, 10)
+//
+// Deprecated: use [DragSmoothE] for checked smooth dragging and cleanup.
 func DragSmooth(x, y int, args ...interface{}) {
 	dragSmoothWith(x, y, args, Toggle, MoveSmooth, MilliSleep)
 }
@@ -57,6 +58,8 @@ func dragSmoothWith(x, y int, args []interface{}, toggle func(...interface{}) er
 //
 //	robotgo.MoveSmooth(10, 10)
 //	robotgo.MoveSmooth(10, 10, 1.0, 2.0)
+//
+// Deprecated: use [MoveSmoothE] to distinguish invalid arguments from backend failure.
 func MoveSmooth(x, y int, args ...interface{}) bool {
 	lowDelay, highDelay, mouseDelay, ok := parseSmoothMoveArguments(args)
 	if !ok {
@@ -87,7 +90,9 @@ func MoveArgs(x, y int) (int, int) {
 	return mx, my
 }
 
-// MoveSmoothRelative move mouse smooth with relative
+// MoveSmoothRelative moves the pointer smoothly by a relative offset.
+//
+// Deprecated: use [MoveSmoothRelativeE] to report observation or movement failure.
 func MoveSmoothRelative(x, y int, args ...interface{}) {
 	if _, _, _, ok := parseSmoothMoveArguments(args); !ok {
 		return
@@ -104,12 +109,14 @@ func MoveSmoothRelative(x, y int, args ...interface{}) {
 //
 //	robotgo.MouseSleep = 100
 //	robotgo.MoveClick(10, 10)
+//
+// Deprecated: use [MoveClickE] to avoid clicking after a failed move.
 func MoveClick(x, y int, args ...interface{}) {
 	moveClickWith(x, y, args, MoveE, ClickE, MilliSleep)
 }
 
 // Legacy composites deliberately continue after failures. Keep their execution
-// distinct from the fail-fast strict alternatives planned for a later slice.
+// distinct from the fail-fast checked alternatives.
 func moveClickWith(x, y int, args []interface{}, move func(int, int, ...int) error, click func(...interface{}) error, wait func(int)) {
 	_ = move(x, y)
 	wait(50)
@@ -118,7 +125,7 @@ func moveClickWith(x, y int, args []interface{}, move func(int, int, ...int) err
 
 // MovesClick move smooth and click the mouse
 //
-// use the `robotgo.MouseSleep = 100`
+// Deprecated: use [MovesClickE] to avoid clicking after a failed smooth move.
 func MovesClick(x, y int, args ...interface{}) {
 	movesClickWith(x, y, args, MoveSmooth, ClickE, MilliSleep)
 }
@@ -167,6 +174,8 @@ func ScrollDir(x int, direction ...interface{}) {
 //
 //	robotgo.ScrollSmooth(-10)
 //	robotgo.ScrollSmooth(-10, 6, 200, -10)
+//
+// Deprecated: use [ScrollSmoothE] to validate repetitions and stop on failure.
 func ScrollSmooth(to int, args ...int) {
 	scrollSmoothWith(to, args, ScrollE, MilliSleep, currentMouseDelay)
 }
@@ -202,6 +211,8 @@ func scrollSmoothWith(to int, args []int, scroll func(int, int, ...int) error, w
 // Examples:
 //
 //	robotgo.ScrollRelative(10, 10)
+//
+// Deprecated: use [ScrollRelativeE] to report observation and scrolling failures.
 func ScrollRelative(x, y int, args ...int) {
 	mx, my := MoveArgs(x, y)
 	Scroll(mx, my, args...)

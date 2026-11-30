@@ -4,6 +4,7 @@ package robotgo
 
 import (
 	"errors"
+	"runtime"
 	"strings"
 )
 
@@ -19,6 +20,9 @@ func SetXDisplayName(name string) error {
 	unlockDisplay := lockNativeX11Display()
 	defer unlockDisplay()
 	mouseReleaseErr := releaseNativeMouseHoldsLocked(DisplayServerX11)
+	if runtime.GOOS == "linux" && errors.Is(mouseReleaseErr, ErrInputReleasePending) {
+		return mouseReleaseErr
+	}
 	releaseErr := releaseNativeX11KeyboardOwnershipLocked()
 	clearNativeKeyboardStateLocked(DisplayServerX11)
 	if err := nativeSetXDisplayName(name); err != nil {
@@ -42,6 +46,9 @@ func CloseMainDisplayE() error {
 	unlockDisplay := lockNativeX11Display()
 	defer unlockDisplay()
 	mouseReleaseErr := releaseNativeMouseHoldsLocked(DisplayServerX11)
+	if runtime.GOOS == "linux" && errors.Is(mouseReleaseErr, ErrInputReleasePending) {
+		return mouseReleaseErr
+	}
 	releaseErr := releaseNativeX11KeyboardOwnershipLocked()
 	clearNativeKeyboardStateLocked(DisplayServerX11)
 	nativeCloseMainDisplay()
@@ -50,6 +57,8 @@ func CloseMainDisplayE() error {
 
 // CloseWaylandInput releases persistent virtual-pointer and virtual-keyboard
 // protocol objects. A later input call reconnects lazily.
+//
+// Deprecated: use [CloseWaylandInputE] to observe cleanup failures.
 func CloseWaylandInput() {
 	// Cancel portal I/O before waiting for a device transaction lock. Portal
 	// operations hold one of these locks while using their cancellable context.

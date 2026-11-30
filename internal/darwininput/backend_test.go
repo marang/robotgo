@@ -436,6 +436,37 @@ func TestDragAlwaysAttemptsReleaseAndScrollPreservesAxes(t *testing.T) {
 	}
 }
 
+func TestImmediateDragOwnsAndMovesRequestedButton(t *testing.T) {
+	var sleeps []time.Duration
+	system := &fakeInputSystem{buttons: map[uint32]bool{buttonRight: true}}
+	backend := testBackend(system, &sleeps)
+	if err := backend.Drag(5, 4, "right"); !errors.Is(err, ErrOwnership) || len(system.mouseEvents) != 0 {
+		t.Fatalf("foreign hold mutated: %v %v", err, system.mouseEvents)
+	}
+	delete(system.buttons, buttonRight)
+	if err := backend.Drag(5, 4, "right"); err != nil {
+		t.Fatal(err)
+	}
+	var types []uint32
+	for _, e := range system.mouseEvents {
+		types = append(types, e.eventType)
+	}
+	if !reflect.DeepEqual(types, []uint32{eventRightMouseDown, eventRightMouseDragged, eventRightMouseUp}) {
+		t.Fatal(types)
+	}
+	system.postMouseErrAt = system.postMouseCalls + 2
+	if err := backend.Drag(9, 1, "right"); err == nil || system.buttons[buttonRight] {
+		t.Fatalf("move failure left a hold: %v", err)
+	}
+	system.postMouseErrAt = system.postMouseCalls + 3
+	if err := backend.Drag(7, 4, "right"); !errors.Is(err, ErrDragReleasePending) || !system.buttons[buttonRight] {
+		t.Fatalf("lost unconfirmed release: %v", err)
+	}
+	if err := backend.Toggle("right", false); err != nil || system.buttons[buttonRight] {
+		t.Fatalf("cannot retry release: %v", err)
+	}
+}
+
 func TestZeroScrollDoesNotOpenNativeSystem(t *testing.T) {
 	openCalls := 0
 	backend := newBackend(func() (inputSystem, error) {

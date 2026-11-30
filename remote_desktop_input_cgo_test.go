@@ -276,6 +276,18 @@ func (session *blockingHighLevelInputSession) PointerMotion(
 }
 
 func TestCloseWaylandInputCancelsPortalBeforeDeviceLocks(t *testing.T) {
+	testWaylandInputCancelsPortalBeforeDeviceLocks(t, CloseWaylandInput)
+}
+
+func TestCheckedWaylandCloseCancelsPortalBeforeDeviceLocks(t *testing.T) {
+	testWaylandInputCancelsPortalBeforeDeviceLocks(t, func() {
+		if err := CloseWaylandInputE(); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	})
+}
+
+func testWaylandInputCancelsPortalBeforeDeviceLocks(t *testing.T, closeInput func()) {
 	for _, test := range []struct {
 		name    string
 		device  inputportal.DeviceType
@@ -308,7 +320,7 @@ func TestCloseWaylandInputCancelsPortalBeforeDeviceLocks(t *testing.T) {
 
 			closeDone := make(chan struct{})
 			go func() {
-				CloseWaylandInput()
+				closeInput()
 				close(closeDone)
 			}()
 			select {

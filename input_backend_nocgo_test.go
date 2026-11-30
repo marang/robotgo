@@ -14,6 +14,7 @@ import (
 type fakePureGoInputBackend struct {
 	name         string
 	calls        []string
+	clickPlans   []checkedClickPlan
 	location     Point
 	keyboardErr  error
 	mouseErr     error
@@ -66,6 +67,13 @@ func (backend *fakePureGoInputBackend) DragSmooth(x, y int, lowDelay, highDelay 
 	return backend.record("drag:%d:%d:%g:%g", x, y, lowDelay, highDelay)
 }
 
+func (backend *fakePureGoInputBackend) checkedDrag(x, y int, button string, smooth *checkedSmoothMoveOptions) error {
+	if smooth != nil {
+		return backend.DragSmooth(x, y, smooth.low, smooth.high)
+	}
+	return backend.record("owned-drag:%d:%d:%s", x, y, button)
+}
+
 func (backend *fakePureGoInputBackend) Location() (int, int, error) {
 	backend.calls = append(backend.calls, "location")
 	return backend.location.X, backend.location.Y, backend.operationErr
@@ -73,6 +81,11 @@ func (backend *fakePureGoInputBackend) Location() (int, int, error) {
 
 func (backend *fakePureGoInputBackend) Click(button string, double bool) error {
 	return backend.record("click:%s:%t", button, double)
+}
+
+func (backend *fakePureGoInputBackend) checkedMoveClick(plan checkedClickPlan) error {
+	backend.clickPlans = append(backend.clickPlans, plan)
+	return backend.record("checked-move-click")
 }
 
 func (backend *fakePureGoInputBackend) Toggle(button string, down bool) error {

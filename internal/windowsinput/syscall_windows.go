@@ -238,6 +238,7 @@ type inputSystem interface {
 	SendInput([]inputRecord) (int, error)
 	CursorPosition() (int32, int32, error)
 	SetCursorPosition(int32, int32) error
+	CheckPointerTarget(int32, int32) error
 	KeyDown(uint16) bool
 	VirtualKeyForRune(uint16) (uint16, uint8, bool, error)
 }
@@ -246,6 +247,8 @@ type win32System struct {
 	sendInput                *windows.LazyProc
 	getCursorPos             *windows.LazyProc
 	setCursorPos             *windows.LazyProc
+	getClipCursor            *windows.LazyProc
+	monitorFromRect          *windows.LazyProc
 	getAsyncKeyState         *windows.LazyProc
 	getForegroundWindow      *windows.LazyProc
 	getWindowThreadProcessID *windows.LazyProc
@@ -260,6 +263,8 @@ func newWin32System() *win32System {
 		sendInput:                user32.NewProc("SendInput"),
 		getCursorPos:             user32.NewProc("GetCursorPos"),
 		setCursorPos:             user32.NewProc("SetCursorPos"),
+		getClipCursor:            user32.NewProc("GetClipCursor"),
+		monitorFromRect:          user32.NewProc("MonitorFromRect"),
 		getAsyncKeyState:         user32.NewProc("GetAsyncKeyState"),
 		getForegroundWindow:      user32.NewProc("GetForegroundWindow"),
 		getWindowThreadProcessID: user32.NewProc("GetWindowThreadProcessId"),
@@ -351,6 +356,30 @@ func (system *win32System) SetCursorPosition(x, y int32) error {
 	)
 	if result == 0 {
 		return callFailure("SetCursorPos", callErr)
+	}
+	return nil
+}
+
+func (system *win32System) CheckPointerTarget(x, y int32) error {
+	if err := findProcedures(system.getClipCursor, system.monitorFromRect); err != nil {
+		return err
+	}
+	type rect struct{ left, top, right, bottom int32 }
+	var clip rect
+	ok, _, err := system.getClipCursor.Call(uintptr(unsafe.Pointer(&clip)))
+	if ok == 0 {
+		return callFailure("GetClipCursor", err)
+	}
+	if x < clip.left || y < clip.top || x >= clip.right || y >= clip.bottom {
+		return errors.New("Pure-Go Windows pointer target is outside the cursor clip")
+	}
+	// Use a one-pixel RECT rather than the architecture-specific by-value
+	// POINT ABI. The exclusive clip bound above proves x+1,y+1 fit int32.
+	point := rect{x, y, x + 1, y + 1}
+	const monitorDefaultToNull = 0
+	monitor, _, _ := system.monitorFromRect.Call(uintptr(unsafe.Pointer(&point)), monitorDefaultToNull)
+	if monitor == 0 {
+		return errors.New("Pure-Go Windows pointer target is outside all monitors")
 	}
 	return nil
 }

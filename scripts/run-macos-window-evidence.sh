@@ -18,8 +18,14 @@ for cgo in 1 0; do
   fi
   if output=$(env "${build_env[@]}" go test -tags darwinintegration \
       -run '^TestDarwinWindowRuntime$' -count=1 -timeout=60s -v . 2>&1); then
-    for scenario in '' /owned-window-lifecycle /owned-input /cancellation-reaps-fixture; do
-      if ! grep -Eq "^[[:space:]]*--- PASS: TestDarwinWindowRuntime${scenario} " <<< "$output"; then
+    scenarios=('' /owned-window-lifecycle /owned-input /cancellation-reaps-fixture)
+    if [[ $cgo == 0 && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+      scenarios+=(/owned-input/checked-move-click)
+    fi
+    for scenario in "${scenarios[@]}"; do
+      test_name="TestDarwinWindowRuntime${scenario}"
+      if ! grep -Eq "^[[:blank:]]*--- PASS: ${test_name} \\([0-9]+([.][0-9]+)?s\\)$" <<< "$output" ||
+          grep -Eq "^[[:blank:]]*--- (SKIP|FAIL): ${test_name}([[:blank:]]|$)" <<< "$output"; then
         printf 'required test TestDarwinWindowRuntime%s did not pass\n' "$scenario" >&2
         failed=1
       fi

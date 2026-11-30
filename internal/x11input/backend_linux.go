@@ -20,6 +20,7 @@ var (
 	// ErrUnsupported identifies X11/XTEST capabilities the core cannot provide.
 	// The public adapter translates it to robotgo.ErrNotSupported.
 	ErrUnsupported    = errors.New("X11 input operation is not supported")
+	ErrOwnership      = errors.New("X11 pointer input ownership conflict")
 	errX11Connection  = errors.New("X11 connection failure")
 	errX11KeyboardMap = errors.New("X11 keyboard mapping failure")
 )
@@ -27,19 +28,21 @@ var (
 // Backend owns one lazily opened X connection. Its mutex covers whole
 // high-level transactions, including the stable scratch-keymap pool.
 type Backend struct {
-	mu             sync.Mutex
-	conn           Connection
-	config         Config
-	display        string
-	root           xproto.Window
-	keyboard       x11KeyboardMap
-	events         <-chan struct{}
-	heldKeys       map[uint32]x11HeldKey
-	keyRefs        map[xproto.Keycode]int
-	keyOrder       []xproto.Keycode
-	buttons        map[byte]struct{}
-	buttonOrder    []byte
-	cleanupPending bool
+	mu              sync.Mutex
+	conn            Connection
+	config          Config
+	display         string
+	root            xproto.Window
+	keyboard        x11KeyboardMap
+	events          <-chan struct{}
+	heldKeys        map[uint32]x11HeldKey
+	keyRefs         map[xproto.Keycode]int
+	keyOrder        []xproto.Keycode
+	buttons         map[byte]struct{}
+	buttonOrder     []byte
+	checkedPhysical byte // nonzero only during a checked pointer operation
+	checkedHolds    map[byte]bool
+	cleanupPending  bool
 
 	scratchInitialized bool
 	scratchPerKeycode  byte
@@ -77,6 +80,10 @@ func (backend *Backend) openLocked() (err error) {
 		}
 		return err
 	}
+	return backend.openDisplayLocked(display)
+}
+
+func (backend *Backend) openDisplayLocked(display string) (err error) {
 	if display == "" {
 		return fmt.Errorf("%w: X11 display is unset", ErrUnsupported)
 	}
@@ -224,6 +231,7 @@ func (backend *Backend) closeLocked() error {
 	backend.keyOrder = nil
 	backend.buttons = nil
 	backend.buttonOrder = nil
+	backend.checkedHolds = nil
 	backend.cleanupPending = false
 	backend.scratchInitialized = false
 	backend.scratchPerKeycode = 0
@@ -253,6 +261,10 @@ func (backend *Backend) releaseOwnedInputLocked() error {
 	for index := len(backend.buttonOrder) - 1; index >= 0; index-- {
 		button := backend.buttonOrder[index]
 		if _, held := backend.buttons[button]; held {
+			if backend.checkedHolds[button] {
+				releaseErr = errors.Join(releaseErr, backend.releaseOwnedButtonLocked(button))
+				continue
+			}
 			if err := backend.sendButtonLocked(button, false); err != nil {
 				releaseErr = errors.Join(releaseErr, err)
 				continue

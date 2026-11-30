@@ -19,16 +19,18 @@ ENTIRE = 'entire://aws-eu-central-1.entire.io/et/marang/robotgo'
 GITHUB = 'https://github.com/marang/robotgo.git'
 SHA = re.compile(r'^[0-9a-f]{40}$')
 LIMIT = 4 * 1024 * 1024
+DARWIN_CLICK = 'TestDarwinWindowRuntime/owned-input/checked-move-click'
+WINDOWS_CLICK = 'TestPureGoWindowsWindowRuntime/OwnedCheckedDrag/checked-move-click'
 REQUIRED = {
     'test (macOS-latest)': (
         {'Verify native macOS ARM64 runner', 'Build', 'Test',
          'Check native macOS public Go API', 'Test Pure-Go macOS ARM64 build',
-         'Test Pure-Go macOS ARM64 input preflight'},
-        {'TestPureGoDarwinInputRuntime': 2, 'TestPureGoDarwinDisplayScaleRuntime': 1}),
+         'Test Pure-Go macOS ARM64 input preflight', 'Verify macOS owned-window lifecycle'},
+        {'TestPureGoDarwinInputRuntime': 2, 'TestPureGoDarwinDisplayScaleRuntime': 1, DARWIN_CLICK: 1}),
     'nocgo (macOS-latest)': (
         {'Verify Pure-Go macOS Intel runner', 'Test Pure-Go build',
-         'Test Pure-Go macOS input preflight'},
-        {'TestPureGoDarwinInputRuntime': 2, 'TestPureGoDarwinDisplayScaleRuntime': 1}),
+         'Test Pure-Go macOS input preflight', 'Verify macOS owned-window lifecycle'},
+        {'TestPureGoDarwinInputRuntime': 2, 'TestPureGoDarwinDisplayScaleRuntime': 1, DARWIN_CLICK: 1}),
     'test (windows-latest)': (
         {'Build', 'Test', 'Check native Windows public Go API',
          'Test native Windows pointer and capture on disposable desktop',
@@ -39,7 +41,8 @@ REQUIRED = {
     'nocgo (windows-latest)': (
         {'Test Pure-Go build', 'Test Pure-Go Windows input desktop',
          'Test Pure-Go Windows window and paste desktop'},
-        {'TestPureGoWindowsInputRuntime': 1, 'TestPureGoWindowsWindowRuntime': 3}),
+        {'TestPureGoWindowsInputRuntime': 1, 'TestPureGoWindowsWindowRuntime': 3,
+         'TestPureGoWindowsWindowRuntime/OwnedCheckedDrag': 3, WINDOWS_CLICK: 3}),
 }
 
 
@@ -178,7 +181,11 @@ def verify_log(name, data):
     for test, minimum in REQUIRED[name][1].items():
         require(not re.search(r'--- (?:SKIP|FAIL): ' + re.escape(test) + r'(?:\s|$)', text),
                 'required runtime test skipped/failed: ' + test)
-        count = len(re.findall(r'--- PASS: ' + re.escape(test) + r'(?:\s|$)', text))
+        # Job log lines may have a GitHub timestamp before Go's indented result.
+        # A quoted test name or a truncated duration is not a completed run.
+        result = (r'(?m)^(?:\d{4}-\d{2}-\d{2}T[\d:.]+Z[ \t]+)?[ \t]*--- PASS: ' +
+                  re.escape(test) + r' \(\d+(?:\.\d+)?s\)[ \t]*\r?(?=\n)')
+        count = len(re.findall(result, text))
         require(count >= minimum, 'required runtime PASS missing: ' + test)
         counts[test] = count
     return counts

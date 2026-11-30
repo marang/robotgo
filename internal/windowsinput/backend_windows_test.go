@@ -23,6 +23,8 @@ type fakeSystem struct {
 	mouseErr    error
 	cursorErr   error
 	setErr      error
+	targetErr   error
+	clipped     bool
 	layoutErr   error
 
 	x int32
@@ -57,9 +59,26 @@ func (system *fakeSystem) SetCursorPosition(x, y int32) error {
 	if system.setErr != nil {
 		return system.setErr
 	}
-	system.x, system.y = x, y
+	if !system.clipped {
+		system.x, system.y = x, y
+	}
 	system.positions = append(system.positions, [2]int32{x, y})
 	return nil
+}
+
+func (system *fakeSystem) CheckPointerTarget(int32, int32) error { return system.targetErr }
+
+func TestCheckedSmoothRefusesInvalidOrClippedWindowsTarget(t *testing.T) {
+	s := &fakeSystem{targetErr: errors.New("synthetic clip")}
+	var sleeps []time.Duration
+	b := newFakeBackend(s, &sleeps)
+	if err := b.MoveSmoothChecked(10, 12, false, 0, 0); !errors.Is(err, s.targetErr) || len(s.positions) != 0 {
+		t.Fatalf("known unreachable target moved pointer: %v %v", err, s.positions)
+	}
+	s.targetErr, s.clipped = nil, true
+	if err := b.MoveSmoothChecked(10, 12, true, 0, 0); err == nil || len(s.positions) == 0 {
+		t.Fatal("silently accepted clipped motion")
+	}
 }
 
 func (system *fakeSystem) KeyDown(key uint16) bool {
@@ -465,6 +484,27 @@ func TestInvalidDragIsSideEffectFree(t *testing.T) {
 	}
 	if len(system.positions) != 0 {
 		t.Fatalf("invalid drag moved the pointer: %#v", system.positions)
+	}
+}
+
+func TestImmediateDragJoinsMovementAndReleaseErrorsAndRetries(t *testing.T) {
+	moveErr, upErr := errors.New("move failed"), errors.New("release failed")
+	system := &fakeSystem{setErr: moveErr, down: map[uint16]bool{vkRButton: true}}
+	backend := newFakeBackend(system, nil)
+	if err := backend.Drag(2, 3, "right"); !errors.Is(err, ErrOwnership) || len(system.sends) != 0 {
+		t.Fatalf("foreign hold changed: %v", err)
+	}
+	delete(system.down, vkRButton)
+	system.sendPlan = []sendResult{{inserted: 1}, {err: upErr}}
+	err := backend.Drag(2, 3, "right")
+	if !errors.Is(err, moveErr) || !errors.Is(err, upErr) || !errors.Is(err, ErrDragReleasePending) {
+		t.Fatal(err)
+	}
+	if _, ok := backend.ownedButtons[mouseEventRightDown]; !ok {
+		t.Fatal("lost retryable hold")
+	}
+	if err := backend.Toggle("right", false); err != nil || len(backend.ownedButtons) != 0 {
+		t.Fatalf("retry failed: %v", err)
 	}
 }
 
