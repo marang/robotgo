@@ -106,7 +106,7 @@ private final class AlertCheck: NSObject, NSApplicationDelegate {
         // A one-shot observer distinguishes entry into the documented modal
         // mode from failure to invoke this timer. It performs no UI action.
         let fd = stageFD
-        let mode = RunLoop.Mode.modalPanel.rawValue as CFString
+        let mode = CFRunLoopMode(rawValue: RunLoop.Mode.modalPanel.rawValue as CFString)
         guard let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.entry.rawValue,
                 false, 0, { _, _ in report(0x40, fd) }) else { exit(37) }
         CFRunLoopAddObserver(CFRunLoopGetMain(), observer, mode)
