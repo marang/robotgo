@@ -23,7 +23,12 @@ static CGEventRef robotgo_mac_physical_key_event(CGEventSourceRef source,
 		 * Caps Lock is a latch, not a momentary modifier. */
 		CGEventFlags modifier = robotgo_mac_momentary_modifier(code);
 		if (flags != 0 || (!down && modifier != 0)) {
-			CGEventSetFlags(event, (CGEventFlags)flags | (down ? modifier : 0));
+			CGEventFlags mask = (CGEventFlags)flags | (down ? modifier : 0);
+			if (code == K_CAPSLOCK) {
+				/* The caller supplies companion modifiers, not the latch. */
+				mask |= CGEventGetFlags(event) & kCGEventFlagMaskAlphaShift;
+			}
+			CGEventSetFlags(event, mask);
 		}
 	}
 	return event;
