@@ -491,17 +491,17 @@ func x11CrashObserveStateOnConnection(connection *xgb.Conn) (x11KeyboardState, x
 		return x11KeyboardState{}, x11InputState{}, fmt.Errorf("query observer pointer: reply=%+v err=%v", pointer, err)
 	}
 	return x11KeyboardState{
-			minKeycode:          setup.MinKeycode,
-			keysymsPerKeycode:   keyboard.KeysymsPerKeycode,
-			keysyms:             append([]xproto.Keysym(nil), keyboard.Keysyms...),
-			keycodesPerModifier: modifiers.KeycodesPerModifier,
-			modifierKeycodes:    append([]xproto.Keycode(nil), modifiers.Keycodes...),
-		}, x11InputState{
-			pressedKeys: append([]byte(nil), keys.Keys...),
-			pointerX:    int(pointer.RootX),
-			pointerY:    int(pointer.RootY),
-			pointerMask: pointer.Mask,
-		}, nil
+		minKeycode:          setup.MinKeycode,
+		keysymsPerKeycode:   keyboard.KeysymsPerKeycode,
+		keysyms:             append([]xproto.Keysym(nil), keyboard.Keysyms...),
+		keycodesPerModifier: modifiers.KeycodesPerModifier,
+		modifierKeycodes:    append([]xproto.Keycode(nil), modifiers.Keycodes...),
+	}, x11InputState{
+		pressedKeys: append([]byte(nil), keys.Keys...),
+		pointerX:    int(pointer.RootX),
+		pointerY:    int(pointer.RootY),
+		pointerMask: pointer.Mask,
+	}, nil
 }
 
 func x11CrashWaitForNextPoll(deadline time.Time) {

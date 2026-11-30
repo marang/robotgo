@@ -164,14 +164,14 @@ func TestConditionFailureKeepsSafePartialResultAndSanitizesBackendError(t *testi
 func TestConditionStructuredErrorPreservesSafeCode(t *testing.T) {
 	fake := &fakeSession{waitFunc: func(context.Context, agent.WaitColorRequest) (agent.WaitColorResult, error) {
 		return agent.WaitColorResult{
-				SchemaVersion: agent.ConditionSchemaVersion,
-				ConditionID:   "condition-22",
-				Status:        agent.ConditionNotMatched,
-				Attempts:      4,
-			}, &agent.ActionError{
-				Code: agent.ErrorConditionNotMet, Operation: agent.OperationWaitColor,
-				Message: "visual condition was not met",
-			}
+			SchemaVersion: agent.ConditionSchemaVersion,
+			ConditionID:   "condition-22",
+			Status:        agent.ConditionNotMatched,
+			Attempts:      4,
+		}, &agent.ActionError{
+			Code: agent.ErrorConditionNotMet, Operation: agent.OperationWaitColor,
+			Message: "visual condition was not met",
+		}
 	}}
 	client := connectProtocol(t, newProtocolServer(t, fake))
 
@@ -195,16 +195,16 @@ func TestWaitErrorPreservesReleaseHandleForRetainedObservation(t *testing.T) {
 	fake := &fakeSession{
 		waitFunc: func(context.Context, agent.WaitColorRequest) (agent.WaitColorResult, error) {
 			return agent.WaitColorResult{
-					SchemaVersion: agent.ConditionSchemaVersion,
-					ConditionID:   "condition-23",
-					Status:        agent.ConditionMatched,
-					Attempts:      1,
-					ObservationID: "observation-41",
-					Match:         &agent.VisualMatch{X: 9, Y: 10},
-				}, &agent.ActionError{
-					Code: agent.ErrorAuditDelivery, Operation: agent.OperationWaitColor,
-					Message: "color wait completed but audit delivery failed",
-				}
+				SchemaVersion: agent.ConditionSchemaVersion,
+				ConditionID:   "condition-23",
+				Status:        agent.ConditionMatched,
+				Attempts:      1,
+				ObservationID: "observation-41",
+				Match:         &agent.VisualMatch{X: 9, Y: 10},
+			}, &agent.ActionError{
+				Code: agent.ErrorAuditDelivery, Operation: agent.OperationWaitColor,
+				Message: "color wait completed but audit delivery failed",
+			}
 		},
 		releaseFunc: func(id string) error {
 			released = id
