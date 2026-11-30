@@ -110,7 +110,9 @@ func TestDarwinMediaEventConstruction(t *testing.T) {
 			data2 := objc.Send[int](ns, objc.RegisterName("data2"))
 			// NX_SUBTYPE_AUX_CONTROL_BUTTONS; bits 16+ identify the button.
 			// The low word has the down/up edge and no repeat or extra bits.
-			if subtype != 8 || flags != uint(edgeBits) ||
+			// Only the OS's non-coalescing flag is unrelated to modifier state.
+			const nonCoalesced = 0x100 // NX_NONCOALSESCEDMASK (IOLLEvent.h).
+			if subtype != 8 || flags&^nonCoalesced != 0 ||
 				data1>>16 != int(code) || data1&0xffff != edgeBits || data2 != -1 {
 				t.Fatalf("code %d down=%t: subtype=%d flags=%#x data1=%#x data2=%d",
 					code, down, subtype, flags, data1, data2)

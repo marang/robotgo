@@ -53,10 +53,12 @@ func (factory *mediaFactory) create(source uintptr, code uint16, down bool) (uin
 	if down {
 		state = nxMediaKeyDown
 	}
-	flags := state << 8
-	data1 := int(code)<<16 | flags
+	// NX_SYSDEFINED stores the key edge in the compound payload. NSEvent's
+	// modifierFlags are a separate field (e.g. 0x100 means non-coalesced,
+	// not key-up). This API accepts no modifiers for media keys.
+	data1 := int(code)<<16 | state<<8
 	event := factory.sendOther(factory.eventClass, factory.otherEvent, nsSystemDefined,
-		point{}, uint(flags), 0, 0, 0, nxAuxControlButtons, data1, -1)
+		point{}, 0, 0, 0, 0, nxAuxControlButtons, data1, -1)
 	if event == 0 {
 		return 0, errors.New("cannot create system-defined macOS media event")
 	}
