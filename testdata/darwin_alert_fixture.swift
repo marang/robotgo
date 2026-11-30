@@ -38,6 +38,18 @@ private final class AlertCheck: NSObject, NSApplicationDelegate {
     var lastStage: UInt8 = 0
     var verifiedPanel: NSWindow?
     var result: Int32 = 33
+    // Both helpers are dedicated accessory apps. Supply their own default
+    // alert icon without a Dock tile, a workspace lookup, or a system image.
+    lazy var appIcon: NSImage? = {
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 4, bitsPerPixel: 32),
+              let pixel = bitmap.bitmapData else { return nil }
+        pixel[0] = 96; pixel[1] = 96; pixel[2] = 96; pixel[3] = 255
+        let icon = NSImage(size: NSSize(width: 1, height: 1))
+        icon.addRepresentation(bitmap)
+        return icon
+    }()
 
     init(_ token: String, _ action: Int32, _ show: (() -> Int32)?,
          _ stageFD: Int32) {
@@ -100,6 +112,8 @@ private final class AlertCheck: NSObject, NSApplicationDelegate {
 
     func present() {
         guard Thread.isMainThread, NSApp.isRunning, NSApp.modalWindow == nil else { exit(34) }
+        guard let icon = appIcon, NSImage(named: NSImage.applicationIconName) === icon else { exit(42) }
+        report(0x43, stageFD) // This process still resolves its own icon immediately before presentation.
         let inspect = Timer(timeInterval: 0.05, target: self, selector: #selector(AlertCheck.inspect(_:)),
                             userInfo: nil, repeats: true)
         RunLoop.main.add(inspect, forMode: .modalPanel)
@@ -153,6 +167,11 @@ private func runOwnedAlert(_ token: String, _ action: Int32, _ show: (() -> Int3
     }
     let check = AlertCheck(token, action, show, stageFD)
     check.stage(1)
+    // NSAlert resolves its default app icon during initialization. On some
+    // Intel runner images the generic icon path blocks in IconServices.
+    // Register before +sharedApplication and retain through the modal loop.
+    guard let icon = check.appIcon, icon.setName(NSImage.applicationIconName) else { return 42 }
+    defer { _ = icon.setName(nil) }
     // Both the standalone binary and the dylib register the same stable ObjC
     // name in their respective child. Do not accept a generic NSApplication:
     // it cannot handle this fixture's private start event.

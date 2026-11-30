@@ -13,8 +13,8 @@ const (
 	darwinAlertReady     = "owned alert ready; no click\n"
 	darwinAlertLeaseLost = 22
 	darwinWatchdogBase   = 60
-	// Nine ordered stages, one optional mode entry, two Swift-only markers.
-	darwinAlertMaxProgress = 12
+	// Nine ordered stages, one private icon, one optional mode entry, two Swift-only markers.
+	darwinAlertMaxProgress = 13
 )
 
 var darwinAlertStages = [...]string{
@@ -24,13 +24,13 @@ var darwinAlertStages = [...]string{
 }
 
 type darwinAlertProgress struct {
-	stage                 int
-	modalMode, init, call bool
+	stage                       int
+	modalMode, init, call, icon bool
 }
 
 func (p darwinAlertProgress) String() string {
-	return fmt.Sprintf("%s; modal-mode entry=%t, Swift control initialized=%t, Swift control calling runModal=%t",
-		darwinAlertStages[p.stage], p.modalMode, p.init, p.call)
+	return fmt.Sprintf("%s; owned app icon=%t, modal-mode entry=%t, Swift control initialized=%t, Swift control calling runModal=%t",
+		darwinAlertStages[p.stage], p.icon, p.modalMode, p.init, p.call)
 }
 
 func parseDarwinAlertProgress(raw []byte, control bool) (p darwinAlertProgress, err error) {
@@ -40,6 +40,11 @@ func parseDarwinAlertProgress(raw []byte, control bool) (p darwinAlertProgress, 
 	}
 	for _, b := range raw {
 		switch b {
+		case 0x43:
+			if p.icon || p.stage != 2 {
+				return p, bad
+			}
+			p.icon = true
 		case 0x40:
 			if p.modalMode || p.stage < 3 {
 				return p, bad
@@ -57,7 +62,8 @@ func parseDarwinAlertProgress(raw []byte, control bool) (p darwinAlertProgress, 
 			p.call = true
 		default:
 			next := p.stage + 1
-			if int(b) != next || next >= len(darwinAlertStages) || (control && next == 7 && !p.call) {
+			if int(b) != next || next >= len(darwinAlertStages) || (next == 3 && !p.icon) ||
+				(control && next == 7 && !p.call) {
 				return p, bad
 			}
 			p.stage = next
@@ -76,6 +82,8 @@ func darwinAlertExitReason(code int, err error) string {
 		return "accessory activation policy not established"
 	case 41:
 		return "private start event could not be created"
+	case 42:
+		return "process-private default alert icon unavailable"
 	}
 	product := [...]string{"no Go show callback", "Go show callback entered", "AppKit selected", "calling NSAlert.runModal", "NSAlert.runModal returned"}
 	if i := code - darwinWatchdogBase; i >= 0 && i < len(product) {
@@ -105,6 +113,7 @@ func TestDarwinAlertExitReason(t *testing.T) {
 		{39, "private principal application class unavailable"},
 		{40, "accessory activation policy not established"},
 		{41, "private start event could not be created"},
+		{42, "process-private default alert icon unavailable"},
 		{darwinWatchdogBase, "watchdog: no Go show callback"},
 		{darwinWatchdogBase + 3, "watchdog: calling NSAlert.runModal"},
 		{darwinWatchdogBase + 4, "watchdog: NSAlert.runModal returned"},
@@ -120,8 +129,8 @@ func TestDarwinAlertExitReason(t *testing.T) {
 func TestDarwinAlertFixtureProtocol(t *testing.T) {
 	// No AppKit, UI, network or timeouts; the negative cases must stay red
 	// even when a native control or product returns a plausible status.
-	product := []byte{1, 2, 3, 0x40, 4, 5, 6, 7, 8, 9}
-	control := []byte{1, 2, 3, 0x41, 0x42, 4, 5, 6, 7, 8, 9}
+	product := []byte{1, 2, 0x43, 3, 0x40, 4, 5, 6, 7, 8, 9}
+	control := []byte{1, 2, 0x43, 3, 0x41, 0x42, 4, 5, 6, 7, 8, 9}
 	for _, tc := range []struct {
 		name, selection, receipt string
 		raw                      []byte
@@ -129,6 +138,9 @@ func TestDarwinAlertFixtureProtocol(t *testing.T) {
 		want                     bool
 	}{
 		{"control", darwinAlertControl, darwinControlReceipt, control, 0, true},
+		{"unbound icon", "Accept", darwinAlertReceipt, []byte{1, 2, 3, 4, 5, 6, 7, 8, 9}, 0, false},
+		{"late icon", "Accept", darwinAlertReceipt, []byte{1, 2, 3, 0x43, 4, 5, 6, 7, 8, 9}, 0, false},
+		{"duplicate icon", "Accept", darwinAlertReceipt, []byte{1, 2, 0x43, 0x43, 3, 4, 5, 6, 7, 8, 9}, 0, false},
 		{"public", "Accept", darwinAlertReceipt, product, 0, true},
 		{"lease loss", "CancelCleanup", darwinAlertReady, product[:len(product)-1], 22, true},
 		{"no public control substitution", "Accept", darwinControlReceipt, control, 0, false},
