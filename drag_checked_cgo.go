@@ -13,7 +13,7 @@ var errDragPressQueued = errors.New("robotgo: drag press remains queued on its o
 func checkedDrag(x, y int, button string, smooth *checkedSmoothMoveOptions) error {
 	unlock := lockLinuxMouse()
 	defer unlock()
-	if _, held := mouseHolds[button]; held {
+	if activeMouseHoldLocked(button) || checkedPortalPressBlocked(button) {
 		return ErrInputOwnership
 	}
 	server := selectedDisplayServer()

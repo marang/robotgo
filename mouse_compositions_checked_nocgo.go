@@ -3,6 +3,9 @@
 package robotgo
 
 func (p checkedClickPlan) execute(server DisplayServer) error {
+	if checkedPortalPressBlocked(p.button) {
+		return ErrInputOwnership
+	}
 	backend := resolvePureGoInputBackend()
 	if backend == nil {
 		if server == DisplayServerWayland {

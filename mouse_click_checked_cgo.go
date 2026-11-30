@@ -12,7 +12,7 @@ func (p checkedClickPlan) execute(server DisplayServer) error {
 	unlock := lockLinuxMouse()
 	defer unlock()
 	name := canonicalMouseHoldName(p.button)
-	if _, held := mouseHolds[name]; held {
+	if activeMouseHoldLocked(name) || checkedPortalPressBlocked(name) {
 		return ErrInputOwnership
 	}
 	standard := name == "left" || name == "right" || name == "center"

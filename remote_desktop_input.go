@@ -91,8 +91,11 @@ var (
 		sync.RWMutex
 		session    remoteDesktopInputSession
 		generation uint64
-		permission RemoteDesktopPermissionStatus
-		reason     string
+		// At most three portal buttons. A stale receipt prevents a late
+		// MouseUp from acting on a replacement until a new explicit down.
+		checkedReleases map[int32]uint64
+		permission      RemoteDesktopPermissionStatus
+		reason          string
 	}
 )
 

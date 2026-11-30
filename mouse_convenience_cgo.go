@@ -8,13 +8,16 @@ package robotgo
 func Drag(x, y int, args ...string) {
 	unlockMouse := lockLinuxMouse()
 	defer unlockMouse()
+	button := "left"
+	if len(args) > 0 {
+		button = args[0]
+	}
+	if checkedPortalPressBlocked(button) {
+		return
+	}
 	server := selectedDisplayServer()
 	_, err := runNativeMouseOperation(server, func() error {
 		x, y = moveScaleLocked(x, y)
-		button := "left"
-		if len(args) > 0 {
-			button = args[0]
-		}
 		nativeDragMouse(x, y, button)
 		return nil
 	})

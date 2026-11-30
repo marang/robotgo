@@ -20,11 +20,86 @@ type leasedButtonObserver struct {
 
 func (s leasedButtonObserver) PointerButton(ctx context.Context, button int32, down bool) error {
 	if down {
+		if _, active, _ := checkedPortalRelease(button); active {
+			return ErrInputOwnership
+		}
 		s.buttons[button] = true
 	}
 	err := s.remoteDesktopInputSession.PointerButton(ctx, button, down)
 	if !down && err == nil {
 		delete(s.buttons, button)
+	}
+	return err
+}
+
+// Recovery outlives selector changes. Keep the receipt on a failed retry;
+// closing the entire session would also release unrelated devices and holds.
+func checkedPortalRelease(button int32) (generation uint64, active, found bool) {
+	remoteDesktopInputState.RLock()
+	defer remoteDesktopInputState.RUnlock()
+	generation, found = remoteDesktopInputState.checkedReleases[button]
+	return generation, found && generation == remoteDesktopInputState.generation && !remoteDesktopSessionClosed(remoteDesktopInputState.session), found
+}
+
+func checkedPortalPressBlocked(name string) bool {
+	button, err := portalPointerButton(name)
+	if err != nil {
+		return false
+	}
+	_, active, _ := checkedPortalRelease(button)
+	return active
+}
+
+func forgetCheckedPortalRelease(button int32, generation uint64) {
+	remoteDesktopInputState.Lock()
+	defer remoteDesktopInputState.Unlock()
+	if remoteDesktopInputState.checkedReleases[button] == generation {
+		delete(remoteDesktopInputState.checkedReleases, button)
+	}
+}
+
+// Caller holds the operation lease on the original device. Another retry
+// may already have consumed the receipt while this one was waiting.
+func retryLeasedPortalRelease(s remoteDesktopInputSession, button int32, expected uint64) error {
+	if gen, active, _ := checkedPortalRelease(button); !active || gen != expected {
+		return ErrInputOwnership
+	}
+	if err := remoteDesktopEvent(func(ctx context.Context) error { return s.PointerButton(ctx, button, false) }); err != nil {
+		return errors.Join(ErrInputReleasePending, err)
+	}
+	forgetCheckedPortalRelease(button, expected)
+	return nil
+}
+
+// Called before the ordinary toggle selects or opens any backend. Only a
+// successful explicit down can supersede an unrecoverable older receipt.
+func withCheckedPortalToggle(name string, down bool, ordinary func() error) error {
+	button, err := portalPointerButton(name)
+	if err != nil {
+		return ordinary()
+	}
+	expected, active, found := checkedPortalRelease(button)
+	if !found {
+		return ordinary()
+	}
+	if down {
+		if active {
+			return ErrInputOwnership
+		}
+		if err := ordinary(); err != nil {
+			return err
+		}
+		forgetCheckedPortalRelease(button, expected)
+		return nil
+	}
+	_, _, err = withRemoteDesktopInputLease(inputportal.DevicePointer, &expected, func(s remoteDesktopInputSession, _ uint64) error {
+		return retryLeasedPortalRelease(s, button, expected)
+	})
+	if errors.Is(err, inputportal.ErrClosed) {
+		return errors.Join(ErrInputOwnership, err)
+	}
+	if err != nil && !errors.Is(err, ErrInputOwnership) && !errors.Is(err, ErrInputReleasePending) {
+		return errors.Join(ErrInputReleasePending, err)
 	}
 	return err
 }
@@ -76,7 +151,7 @@ func (p checkedClickPlan) tryPortal(native bool) (bool, error) {
 		// an absolute smooth path.
 		return false, nil
 	}
-	return withRemoteDesktopInput(inputportal.DevicePointer, func(s remoteDesktopInputSession) error {
+	used, _, err := withRemoteDesktopInputLease(inputportal.DevicePointer, nil, func(s remoteDesktopInputSession, generation uint64) error {
 		button, err := portalPointerButton(p.button)
 		if err != nil {
 			return err
@@ -133,6 +208,12 @@ func (p checkedClickPlan) tryPortal(native bool) (bool, error) {
 					return s.PointerButton(ctx, button, false)
 				})
 				if upErr != nil {
+					remoteDesktopInputState.Lock()
+					if remoteDesktopInputState.checkedReleases == nil {
+						remoteDesktopInputState.checkedReleases = make(map[int32]uint64)
+					}
+					remoteDesktopInputState.checkedReleases[button] = generation
+					remoteDesktopInputState.Unlock()
 					return errors.Join(downErr, fmt.Errorf("%w: portal click", ErrInputReleasePending), upErr)
 				}
 				if downErr != nil {
@@ -142,4 +223,5 @@ func (p checkedClickPlan) tryPortal(native bool) (bool, error) {
 			return nil
 		}, remoteDesktopSleep, native)
 	})
+	return used, err
 }

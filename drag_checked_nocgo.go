@@ -5,6 +5,9 @@ package robotgo
 import "fmt"
 
 func checkedDrag(x, y int, button string, smooth *checkedSmoothMoveOptions) error {
+	if checkedPortalPressBlocked(button) {
+		return ErrInputOwnership
+	}
 	if err := checkedMouseSelectorError(selectedDisplayServer()); err != nil {
 		return err
 	}

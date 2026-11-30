@@ -66,6 +66,17 @@ func clearPortalMouseGenerationLocked(generation uint64) {
 	}
 }
 
+// A replaced portal's virtual device cannot retain ownership on its
+// successor. Native holds still belong to their original display.
+func activeMouseHoldLocked(name string) bool {
+	hold, found := mouseHolds[name]
+	if found && hold.backend == persistentInputBackendPortal && hold.portalGeneration != remoteDesktopInputGeneration() {
+		clearPortalMouseGenerationLocked(hold.portalGeneration)
+		return false
+	}
+	return found
+}
+
 func releaseNativeMouseHoldsLocked(server DisplayServer) error {
 	var releaseErr error
 	if runtime.GOOS != "linux" {
