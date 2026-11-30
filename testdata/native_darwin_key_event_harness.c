@@ -18,6 +18,7 @@ typedef unsigned MMKeyCode, MMKeyFlags, CGEventFlags, CGEventType;
 enum { K_RETURN, K_META, K_RMETA, K_ALT, K_RALT, K_CONTROL, K_RCONTROL,
        K_SHIFT, K_RSHIFT, K_CAPSLOCK };
 enum { MOD_META = 1, MOD_ALT = 2, MOD_CONTROL = 4, MOD_SHIFT = 8 };
+enum { kCGEventFlagMaskAlphaShift = 16 };
 enum { kCGEventKeyDown, kCGEventKeyUp, kCGEventFlagsChanged, kCGEventSourceStateHIDSystemState };
 typedef struct Source { bool live; double interval; } *CGEventSourceRef;
 typedef struct Event { bool live; CGEventFlags flags; CGEventType type; } *CGEventRef;
@@ -28,6 +29,7 @@ static int fail_event, create_count;
 /* A deliberately stale, nonzero auto-filled mask distinguishable from any
  * supported modifier. In SDK mode no inherited HID flags are inspected. */
 enum { stale_flags = 0xff };
+static CGEventFlags capslock_flags[2] = {stale_flags, stale_flags};
 
 static CGEventSourceRef CGEventSourceCreate(int state) {
 	assert(state == kCGEventSourceStateHIDSystemState && !source.live);
@@ -50,7 +52,7 @@ static CGEventRef CGEventCreateKeyboardEvent(CGEventSourceRef s, MMKeyCode code,
 	CGEventRef e = &event_slots[down ? 0 : 1];
 	assert(!e->live);
 	e->live = true;
-	e->flags = stale_flags;
+	e->flags = code == K_CAPSLOCK ? capslock_flags[down ? 0 : 1] : stale_flags;
 	e->type = code == K_RETURN ? (down ? kCGEventKeyDown : kCGEventKeyUp) : kCGEventFlagsChanged;
 	return e;
 }
@@ -127,6 +129,16 @@ int main(void) {
 	assert(run(K_RETURN, 0, ROBOTGO_MAC_TAP, true) == ROBOTGO_KEY_OK);
 	assert(masks[0] == stale_flags && masks[1] == stale_flags);
 	assert(run(K_CAPSLOCK, 0, ROBOTGO_MAC_UP, true) == ROBOTGO_KEY_OK && masks[0] == stale_flags);
+	/* Exercise each edge with the latch both set and clear. Keep the other
+	 * auto-filled bits stale so copying the whole event mask fails too. */
+	for (unsigned latched_edge = 0; latched_edge < 2; latched_edge++) {
+		capslock_flags[latched_edge] = stale_flags;
+		capslock_flags[1 - latched_edge] = stale_flags & ~kCGEventFlagMaskAlphaShift;
+		assert(run(K_CAPSLOCK, MOD_SHIFT, ROBOTGO_MAC_TAP, true) == ROBOTGO_KEY_OK);
+		assert(count == 2 && types[0] == kCGEventFlagsChanged && types[1] == kCGEventFlagsChanged);
+		assert(masks[latched_edge] == (MOD_SHIFT | kCGEventFlagMaskAlphaShift));
+		assert(masks[1 - latched_edge] == MOD_SHIFT);
+	}
 	assert(run(K_META, 0, ROBOTGO_MAC_DOWN, true) == ROBOTGO_KEY_OK && masks[0] == stale_flags);
 	fail_source = true;
 	assert(run(K_META, 0, ROBOTGO_MAC_DOWN, false) == ROBOTGO_KEY_NOT_APPLIED && count == 0);
