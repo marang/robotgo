@@ -172,6 +172,8 @@ enum RobotGoKeyStatus {
                 return XQueryKeymap(display, keys) ? ROBOTGO_KEY_OK : ROBOTGO_KEY_INJECTION_FAILED;
         }
 
+        static bool X_TOGGLE_RECORD_EMPTY(const RobotGoX11ToggleRecord *record);
+
         static int X_RELEASE_ALL_OWNED_KEYS(Display *display) {
                 if (display == NULL) {
                         X_RESET_KEYBOARD_OWNERSHIP(XGetMainDisplayGeneration());
@@ -209,15 +211,33 @@ enum RobotGoKeyStatus {
                                 }
                                 int status = X_KEYCODE_EVENT(
                                         display, (KeyCode)code, false);
-                                if (first_error == ROBOTGO_KEY_OK &&
-                                    status != ROBOTGO_KEY_OK) {
+                                if (status == ROBOTGO_KEY_OK) {
+                                        robotgo_x11_owned_keycodes[code] = 0;
+                                } else if (first_error == ROBOTGO_KEY_OK) {
                                         first_error = status;
                                 }
                         }
                 }
                 XUngrabServer(display);
                 XSync(display, false);
-                X_RESET_KEYBOARD_OWNERSHIP(XGetMainDisplayGeneration());
+                if (first_error == ROBOTGO_KEY_OK) {
+                        X_RESET_KEYBOARD_OWNERSHIP(XGetMainDisplayGeneration());
+                } else {
+                        /* Only failed keycodes remain eligible for a retry.
+                         * A released shared modifier may already belong to
+                         * another client by the time the caller retries. */
+                        for (unsigned int i = 0; i < ROBOTGO_X11_MAX_TOGGLE_RECORDS; i++) {
+                                RobotGoX11ToggleRecord *record = &robotgo_x11_toggle_records[i];
+                                if (!record->active) continue;
+                                if (!robotgo_x11_owned_keycodes[record->resolved.keycode])
+                                        record->resolved.keycode = 0;
+                                for (unsigned int m = 0; m < record->resolved.modifier_count; m++) {
+                                        if (!robotgo_x11_owned_keycodes[record->resolved.modifiers[m]])
+                                                record->resolved.modifiers[m] = 0;
+                                }
+                                if (X_TOGGLE_RECORD_EMPTY(record)) record->active = false;
+                        }
+                }
                 return first_error;
         }
 

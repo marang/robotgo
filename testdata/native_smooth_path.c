@@ -3,6 +3,19 @@
 
 uint32_t deadbeef_rand(void) { return 177; }
 
+static int legacy_moves, legacy_waits, observed[4];
+static MMPointInt32 location(void) { return MMPointInt32Make(0, 0); }
+static void moveMouse(MMPointInt32 p) {
+	if (legacy_moves < 4) observed[legacy_moves] = p.x;
+	legacy_moves++;
+	/* The synthetic device never moves. This is the old void dispatch,
+	 * including the case where a backend dropped an intermediate event. */
+}
+static void record_wait(double delay) { (void)delay; legacy_waits++; }
+#define microsleep record_wait
+#include "../mouse/smooth_legacy.h"
+#undef microsleep
+
 struct fixture { MMPointInt32 goal, last; int steps, fail; };
 
 static int record(MMPointInt32 prev, MMPointInt32 next, void *context) {
@@ -19,6 +32,9 @@ static int record(MMPointInt32 prev, MMPointInt32 next, void *context) {
 }
 
 int main(void) {
+	if (!smoothlyMoveMouse(MMPointInt32Make(7, 0), 1.0, 3.0) ||
+	    legacy_moves != 4 || legacy_waits != 3 || observed[0] != 2 ||
+	    observed[1] != 4 || observed[2] != 6 || observed[3] != 7) { return 3; }
 	int32_t starts[] = {0, INT32_MAX-64, INT32_MIN+64};
 	for (unsigned i = 0; i < sizeof(starts)/sizeof(starts[0]); i++) {
 		MMPointInt32 start = MMPointInt32Make(starts[i], starts[i]);

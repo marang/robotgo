@@ -925,11 +925,4 @@ void scrollMouseXY(int x, int y) {
 
 #include "smooth_native.h"
 
-static int rg_legacy_smooth_step(MMPointInt32 previous, MMPointInt32 next, void *context) {
-	(void)previous; (void)context;
-	return moveMouseInternal(next, false);
-}
-
-bool smoothlyMoveMouse(MMPointInt32 endPoint, double lowSpeed, double highSpeed) {
-	return rg_smooth_path(location(), endPoint, lowSpeed, highSpeed, rg_legacy_smooth_step, NULL) == ROBOTGO_MOUSE_OK;
-}
+#include "smooth_legacy.h"

@@ -11,6 +11,7 @@ import "C"
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"unsafe"
 )
@@ -217,10 +218,12 @@ func syncWaylandKeyboardForTest() int {
 // callers hold linuxKeyboardMu followed by nativeX11DisplayMu; Windows uses the
 // native keyboard ownership lock.
 func releaseNativeX11KeyboardOwnershipLocked() error {
-	return nativeKeyStatusError(
-		C.robotgo_x11_release_owned_keys(),
-		"release owned native keyboard input",
-	)
+	status := C.robotgo_x11_release_owned_keys()
+	err := nativeKeyStatusError(status, "release owned native keyboard input")
+	if runtime.GOOS == "linux" && status == C.ROBOTGO_KEY_INJECTION_FAILED {
+		return errors.Join(ErrInputReleasePending, err)
+	}
+	return err
 }
 
 func checkKeyCodes(k string) (key C.MMKeyCode, err error) {

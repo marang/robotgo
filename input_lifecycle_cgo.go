@@ -19,16 +19,7 @@ func SetXDisplayName(name string) error {
 	defer unlockKeyboard()
 	unlockDisplay := lockNativeX11Display()
 	defer unlockDisplay()
-	mouseReleaseErr := releaseNativeMouseHoldsLocked(DisplayServerX11)
-	if runtime.GOOS == "linux" && errors.Is(mouseReleaseErr, ErrInputReleasePending) {
-		return mouseReleaseErr
-	}
-	releaseErr := releaseNativeX11KeyboardOwnershipLocked()
-	clearNativeKeyboardStateLocked(DisplayServerX11)
-	if err := nativeSetXDisplayName(name); err != nil {
-		return errors.Join(mouseReleaseErr, releaseErr, err)
-	}
-	return errors.Join(mouseReleaseErr, releaseErr)
+	return finishMainDisplayLocked(func() error { return nativeSetXDisplayName(name) })
 }
 
 // CloseMainDisplay closes the main display and ignores cleanup errors for
@@ -45,14 +36,31 @@ func CloseMainDisplayE() error {
 	defer unlockKeyboard()
 	unlockDisplay := lockNativeX11Display()
 	defer unlockDisplay()
-	mouseReleaseErr := releaseNativeMouseHoldsLocked(DisplayServerX11)
-	if runtime.GOOS == "linux" && errors.Is(mouseReleaseErr, ErrInputReleasePending) {
-		return mouseReleaseErr
+	return finishMainDisplayLocked(func() error { nativeCloseMainDisplay(); return nil })
+}
+
+func finishMainDisplayLocked(changeDisplay func() error) error {
+	return finishMainDisplayOwnership(
+		func() error { return releaseNativeMouseHoldsLocked(DisplayServerX11) },
+		func() error {
+			err := releaseNativeX11KeyboardOwnershipLocked()
+			if !errors.Is(err, ErrInputReleasePending) {
+				clearNativeKeyboardStateLocked(DisplayServerX11)
+			}
+			return err
+		},
+		changeDisplay,
+	)
+}
+
+func finishMainDisplayOwnership(releasePointer, releaseKeys, changeDisplay func() error) error {
+	pointerErr := releasePointer()
+	keyErr := releaseKeys()
+	err := errors.Join(pointerErr, keyErr)
+	if runtime.GOOS == "linux" && errors.Is(err, ErrInputReleasePending) {
+		return err // Both releases were attempted; only the connection must survive.
 	}
-	releaseErr := releaseNativeX11KeyboardOwnershipLocked()
-	clearNativeKeyboardStateLocked(DisplayServerX11)
-	nativeCloseMainDisplay()
-	return errors.Join(mouseReleaseErr, releaseErr)
+	return errors.Join(err, changeDisplay())
 }
 
 // CloseWaylandInput releases persistent virtual-pointer and virtual-keyboard
