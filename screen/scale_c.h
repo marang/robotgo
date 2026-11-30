@@ -1,6 +1,12 @@
 #ifndef ROBOTGO_SCALE_C_H
 #define ROBOTGO_SCALE_C_H
 
+#if defined(IS_LINUX) && !defined(DISPLAY_SERVER_WAYLAND)
+#include <ctype.h>
+#include <math.h>
+#include <stdlib.h>
+#endif
+
 /* Platform declarations are supplied by screen_c.h or the hermetic C harness. */
 static inline intptr scaleX();
 
@@ -31,8 +37,9 @@ static inline double sys_scale(int32_t display_id) {
     if (!dpy) { return 1.0; }
 
     int scr = 0; /* Screen number */
-    double xres = ((((double) DisplayWidth(dpy, scr)) * 25.4) /
-            ((double) DisplayWidthMM(dpy, scr)));
+    int pixels = DisplayWidth(dpy, scr);
+    int mm = DisplayWidthMM(dpy, scr);
+    double xres = pixels > 0 && mm > 0 ? pixels * 25.4 / mm : 96.0;
 
     char *rms = XResourceManagerString(dpy);
     if (rms) {
@@ -43,7 +50,13 @@ static inline double sys_scale(int32_t display_id) {
 
             if (XrmGetResource(db, "Xft.dpi", "String", &type, &value)) {
                 if (value.addr) {
-                    xres = atof(value.addr);
+                    char *end;
+                    double dpi = strtod(value.addr, &end);
+                    while (isspace((unsigned char)*end)) { ++end; }
+                    if ((size_t)(end - value.addr) + 1 == value.size &&
+                        *end == '\0' && isfinite(dpi) && dpi / 96.0 > 0.0) {
+                        xres = dpi;
+                    }
                 }
             }
 

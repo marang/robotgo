@@ -25,7 +25,11 @@ func TestNativeScaleC(t *testing.T) {
 	if err != nil || len(compiler) == 0 || compiler[0] == "" {
 		t.Fatalf("invalid C compiler command %q: %v", output, err)
 	}
-	for _, platform := range []string{"MACOSX", "WINDOWS"} {
+	platforms := []string{"MACOSX", "WINDOWS"}
+	if runtime.GOOS == "linux" {
+		platforms = append(platforms, "LINUX")
+	}
+	for _, platform := range platforms {
 		t.Run(platform, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
@@ -35,8 +39,13 @@ func TestNativeScaleC(t *testing.T) {
 			}
 			// Exercise the fixture's assertion guard on every run, including when
 			// callers supply release flags through CC.
-			args := append(slices.Clone(compiler[1:]), "-std=c11", "-Wall", "-Werror", "-DNDEBUG",
-				"-DIS_"+platform, "testdata/native_scale_harness.c", "-o", binary)
+			args := append(slices.Clone(compiler[1:]), "-std=c11", "-Wall", "-Werror", "-DNDEBUG", "-DIS_"+platform)
+			if platform == "LINUX" {
+				args = append(args, "testdata/x11_scale_harness.c", "-lX11")
+			} else {
+				args = append(args, "testdata/native_scale_harness.c")
+			}
+			args = append(args, "-o", binary)
 			output, err := exec.CommandContext(ctx, compiler[0], args...).CombinedOutput()
 			if err != nil {
 				t.Fatalf("compile %s scale harness: %v\n%s", platform, err, output)

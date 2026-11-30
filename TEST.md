@@ -277,6 +277,9 @@ Native `SysScale` returns zero for an unavailable macOS mode or invalid mode
 widths, and for unavailable Windows DCs or nonpositive DPI. Existing `ScaleF`
 fallback behavior remains unchanged; Windows `ScaleX` keeps its zero failure
 sentinel rather than synthesizing a 96-DPI result.
+On Linux, `TestNativeScaleC/LINUX` uses Xlib's resource parser on synthetic
+X11 resources to check fractional DPI, invalid overrides and missing physical
+dimensions without opening a display.
 
 Default Linux screen tests use hermetic portal fixtures rather than persisting
 the developer's real desktop. Portal regression tests require temporary

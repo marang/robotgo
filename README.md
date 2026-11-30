@@ -881,6 +881,9 @@ In CGO-enabled macOS and Windows builds, `SysScale` returns `0` when a
 display-mode/device-context query is unavailable or returns invalid widths/DPI.
 Windows `ScaleX` keeps `0` as its failure sentinel. Valid scales, display-ID
 selection, and the existing `ScaleF` fallback remain unchanged.
+On native X11, a positive finite `Xft.dpi` overrides the display's physical
+DPI. Invalid resource values leave the physical DPI in effect; if neither
+source is usable, the scale is 1.
 
 Use `CaptureImg()` with no arguments for a full-screen capture. Region capture
 requires at least `x, y, width, height`; partial argument lists, non-positive
