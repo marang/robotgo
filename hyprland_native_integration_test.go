@@ -106,8 +106,10 @@ func TestHyprlandLocationRuntime(t *testing.T) {
 	requireIsolatedHyprland(t)
 	defer CloseWaylandInput()
 	for _, point := range [][2]int{{320, 180}, {960, 540}} {
-		if err := MoveImmediateE(point[0], point[1]); err != nil {
-			t.Fatal("failed to position the isolated fixture pointer")
+		if err := moveVerifiedHyprlandFixturePointer(point[0], point[1], func(x, y int) error {
+			return MoveImmediateE(x, y)
+		}); err != nil {
+			t.Fatalf("could not verify or position the isolated fixture pointer: %v", err)
 		}
 		var expected string
 		for deadline := time.Now().Add(hyprlandFixtureWait); time.Now().Before(deadline); {
@@ -152,6 +154,9 @@ func requireIsolatedHyprland(t *testing.T) {
 	}
 	if os.Getenv(envDisplay) != "" {
 		t.Fatal("isolated Hyprland contract requires DISPLAY to be unset")
+	}
+	if _, present := os.LookupEnv(cursorInheritedSocketEnv); present {
+		t.Fatal("isolated Hyprland contract requires WAYLAND_SOCKET to be unset")
 	}
 	if !strings.EqualFold(os.Getenv(envHyprlandDesktop), "hyprland") {
 		t.Fatal("isolated Hyprland contract requires the Hyprland desktop identity")

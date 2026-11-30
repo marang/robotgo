@@ -29,12 +29,15 @@ const (
 // An inherited FD or a session with no verifiable Wayland endpoint must not
 // accidentally turn this observation into an Xwayland or portal operation.
 func waylandLocationSelected() bool {
-	return os.Getenv(envWaylandDisplay) != "" || os.Getenv(cursorInheritedSocketEnv) != "" ||
+	_, inherited := os.LookupEnv(cursorInheritedSocketEnv)
+	return inherited || os.Getenv(envWaylandDisplay) != "" ||
 		strings.EqualFold(strings.TrimSpace(os.Getenv(cursorSessionTypeEnv)), string(DisplayServerWayland))
 }
 
 func waylandPointerLocation() (int, int, error) {
-	if os.Getenv(cursorInheritedSocketEnv) != "" {
+	// libwayland treats presence as an FD override, even when the value is
+	// malformed. In that case the named socket is not the active endpoint.
+	if _, inherited := os.LookupEnv(cursorInheritedSocketEnv); inherited {
 		return 0, 0, fmt.Errorf("%w: inherited Wayland endpoint cannot be verified", ErrNotSupported)
 	}
 	x, y, err := hyprPointerLocation(os.Getenv(cursorRuntimeEnv), os.Getenv(envWaylandDisplay),

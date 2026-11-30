@@ -27,13 +27,15 @@ func TestHyprlandLocationDoesNotRebaseLegacyRelativeInput(t *testing.T) {
 func TestHyprlandLocationMixedSessionDoesNotDispatchRelativeInput(t *testing.T) {
 	t.Setenv(envWaylandDisplay, "")
 	t.Setenv(envDisplay, ":77")
-	for _, marker := range []struct{ name, value string }{
-		{cursorSessionTypeEnv, string(DisplayServerWayland)}, {cursorInheritedSocketEnv, "7"},
+	for _, marker := range []struct{ name, env, value string }{
+		{"session-type", cursorSessionTypeEnv, string(DisplayServerWayland)},
+		{"inherited-fd", cursorInheritedSocketEnv, "7"},
+		{"empty-inherited-fd", cursorInheritedSocketEnv, ""},
 	} {
 		t.Run(marker.name, func(t *testing.T) {
 			t.Setenv(cursorSessionTypeEnv, "")
-			t.Setenv(cursorInheritedSocketEnv, "")
-			t.Setenv(marker.name, marker.value)
+			unsetInheritedCursorSocket(t)
+			t.Setenv(marker.env, marker.value)
 			if !waylandLocationSelected() || selectedDisplayServer() != DisplayServerX11 {
 				t.Fatal("fixture did not select conflicting observation and input backends")
 			}

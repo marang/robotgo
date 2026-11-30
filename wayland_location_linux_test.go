@@ -41,9 +41,26 @@ func newCursorFixture(t *testing.T) cursorFixture {
 	t.Setenv(envWaylandDisplay, f.display)
 	t.Setenv(envHyprlandSignature, f.signature)
 	t.Setenv(cursorRuntimeEnv, dir)
-	t.Setenv(cursorInheritedSocketEnv, "")
+	unsetInheritedCursorSocket(t)
 	t.Setenv(cursorSessionTypeEnv, "wayland")
 	return f
+}
+
+func unsetInheritedCursorSocket(t *testing.T) {
+	t.Helper()
+	t.Setenv(cursorInheritedSocketEnv, "") // Register restoration first.
+	if err := os.Unsetenv(cursorInheritedSocketEnv); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Never inject into a named fixture until its read-only query has matched
+// the credentials of the actual Wayland and Hyprland IPC peers.
+func moveVerifiedHyprlandFixturePointer(x, y int, move func(int, int) error) error {
+	if _, _, err := waylandPointerLocation(); err != nil {
+		return err
+	}
+	return move(x, y)
 }
 
 func closeCursorFixture(t *testing.T, c io.Closer) {
@@ -169,7 +186,7 @@ func TestHyprlandLocationRejectsUntrustedEndpoints(t *testing.T) {
 		{envHyprlandSignature, ""}, {envHyprlandSignature, "../instance_123"}, {envHyprlandSignature, "."},
 		{envWaylandDisplay, "../wayland-fixture"}, {envWaylandDisplay, ""}, {envWaylandDisplay, "/elsewhere/wayland-fixture"},
 		{envWaylandDisplay, "@abstract"}, {envHyprlandSignature, "absent"}, {cursorRuntimeEnv, "relative"},
-		{cursorRuntimeEnv, "/"}, {cursorInheritedSocketEnv, "3"},
+		{cursorRuntimeEnv, "/"}, {cursorInheritedSocketEnv, "3"}, {cursorInheritedSocketEnv, ""},
 	} {
 		t.Run(tc.env+"_"+filepath.Base(tc.value), func(t *testing.T) {
 			t.Setenv(tc.env, tc.value)
@@ -288,7 +305,10 @@ func TestHyprlandLocationWrongSession(t *testing.T) {
 	if _, err := io.ReadFull(r, ready[:]); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := LocationE(); !errors.Is(err, ErrNotSupported) {
+	if err := moveVerifiedHyprlandFixturePointer(320, 180, func(int, int) error {
+		t.Error("attempted to move a pointer on an unverified compositor")
+		return nil
+	}); !errors.Is(err, ErrNotSupported) {
 		t.Fatalf("wrong session: %v", err)
 	}
 	err = cmd.Wait()
