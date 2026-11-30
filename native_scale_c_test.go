@@ -26,7 +26,7 @@ func TestNativeScaleC(t *testing.T) {
 		t.Fatalf("invalid C compiler command %q: %v", output, err)
 	}
 	platforms := []string{"MACOSX", "WINDOWS"}
-	if runtime.GOOS == "linux" {
+	if runtime.GOOS == "linux" && nativeX11BackendCompiled() {
 		platforms = append(platforms, "LINUX")
 	}
 	for _, platform := range platforms {
@@ -41,7 +41,7 @@ func TestNativeScaleC(t *testing.T) {
 			// callers supply release flags through CC.
 			args := append(slices.Clone(compiler[1:]), "-std=c11", "-Wall", "-Werror", "-DNDEBUG", "-DIS_"+platform)
 			if platform == "LINUX" {
-				args = append(args, "testdata/x11_scale_harness.c", "-lX11")
+				args = append(args, "testdata/x11_scale_harness.c", "-lX11", "-lm")
 			} else {
 				args = append(args, "testdata/native_scale_harness.c")
 			}

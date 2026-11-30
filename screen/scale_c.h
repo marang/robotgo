@@ -3,8 +3,29 @@
 
 #if defined(IS_LINUX) && !defined(DISPLAY_SERVER_WAYLAND)
 #include <ctype.h>
+#include <errno.h>
+#include <float.h>
+#include <locale.h>
 #include <math.h>
 #include <stdlib.h>
+
+/* X resources use a dot regardless of the embedding application's locale. */
+static inline double x11_resource_dpi(XrmValue value, double fallback) {
+    if (!value.addr) { return fallback; }
+    locale_t numeric = newlocale(LC_NUMERIC_MASK, "C", (locale_t)0);
+    if (!numeric) { return fallback; }
+    char *end;
+    errno = 0;
+    double dpi = strtod_l(value.addr, &end, numeric);
+    int overflow = errno == ERANGE && dpi >= DBL_MAX;
+    while (isspace_l((unsigned char)*end, numeric)) { ++end; }
+    freelocale(numeric);
+    if ((size_t)(end - value.addr) + 1 != value.size || *end != '\0' ||
+        overflow || !isfinite(dpi) || !(dpi / 96.0 > 0.0)) {
+        return fallback;
+    }
+    return dpi;
+}
 #endif
 
 /* Platform declarations are supplied by screen_c.h or the hermetic C harness. */
@@ -49,15 +70,7 @@ static inline double sys_scale(int32_t display_id) {
             char *type = NULL;
 
             if (XrmGetResource(db, "Xft.dpi", "String", &type, &value)) {
-                if (value.addr) {
-                    char *end;
-                    double dpi = strtod(value.addr, &end);
-                    while (isspace((unsigned char)*end)) { ++end; }
-                    if ((size_t)(end - value.addr) + 1 == value.size &&
-                        *end == '\0' && isfinite(dpi) && dpi / 96.0 > 0.0) {
-                        xres = dpi;
-                    }
-                }
+                xres = x11_resource_dpi(value, xres);
             }
 
             XrmDestroyDatabase(db);
