@@ -1428,8 +1428,10 @@ command-not-found indexes that cannot affect the pinned headless image package
 set.
 
 To exercise package acquisition without building a desktop, run the signed
-offline fixture as a non-root Linux user with GnuPG, rootless Podman and a
-local `ubuntu:24.04` image. It does not pull the image or use the host network:
+offline fixture as a non-root Linux user with GnuPG, Bubblewrap (unprivileged
+namespaces enabled), rootless Podman and a local `ubuntu:24.04` image. The
+one-use signing key stays in a private tmpfs. The test does not pull the image
+or use the host network:
 
 ```bash
 CGO_ENABLED=0 ROBOTGO_REQUIRE_NOBLE_APT_FIXTURE=1 go test -count=1 -run '^TestOfflineNobleSnapshotAPT$' ./scripts

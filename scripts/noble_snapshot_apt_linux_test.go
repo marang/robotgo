@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -21,7 +23,7 @@ import (
 	"time"
 )
 
-// Run with a locally available Noble image, GnuPG and rootless Podman:
+// Run with a local Noble image, GnuPG, rootless bubblewrap and Podman:
 // CGO_ENABLED=0 ROBOTGO_REQUIRE_NOBLE_APT_FIXTURE=1 go test -count=1 -run '^TestOfflineNobleSnapshotAPT$' ./scripts
 // The static Go test executable is also the two private HTTP origins inside
 // the network-less container. There is no host HTTP listener or package install.
@@ -44,8 +46,7 @@ func TestOfflineNobleSnapshotAPT(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Fatal("run with rootless Podman as an ordinary user")
 	}
-	// Let ordinary host cancellation unwind the test, including temporary
-	// signing-agent/key cleanup, instead of abandoning the foreground job.
+	// Let ordinary host cancellation unwind the foreground Podman job.
 	ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	hostCommand := func(program string, input []byte, args ...string) []byte {
@@ -98,7 +99,7 @@ func TestOfflineNobleSnapshotAPT(t *testing.T) {
 		}
 		return append(opts, args...)
 	}
-	public, keyHome := t.TempDir(), t.TempDir()
+	public := t.TempDir()
 	if err := os.Chmod(public, 0755); err != nil { // _apt needs the PUBLIC key, never the private signing home.
 		t.Fatal(err)
 	}
@@ -108,17 +109,6 @@ func TestOfflineNobleSnapshotAPT(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	gpg := func(args ...string) []byte {
-		return hostCommand("gpg", nil, append([]string{"--no-options", "--homedir", keyHome, "--batch", "--no-tty", "--pinentry-mode", "loopback", "--passphrase", ""}, args...)...)
-	}
-	t.Cleanup(func() {
-		if out, err := exec.Command("gpgconf", "--homedir", keyHome, "--kill", "gpg-agent").CombinedOutput(); err != nil {
-			t.Errorf("stop fixture-only signing agent: %v: %s", err, out)
-		}
-	})
-	gpg("--quick-generate-key", "RobotGo APT fixture <test@example.invalid>", "rsa2048", "sign", "0")
-	writePublic("key.gpg", gpg("--export"))
-
 	var index strings.Builder
 	const localPackage = "robotgo-apt-fixture-local"
 	for _, name := range append(aptFixtureNames[:], localPackage) {
@@ -156,8 +146,9 @@ func TestOfflineNobleSnapshotAPT(t *testing.T) {
 	}{{"Packages", packages}, {"Packages.gz", gz.Bytes()}} {
 		fmt.Fprintf(&release, " %x %d main/binary-%s/%s\n", sha256.Sum256(entry.data), len(entry.data), runtime.GOARCH, entry.name)
 	}
-	writePublic("Release", []byte(release.String()))
-	gpg("--output", filepath.Join(public, "InRelease"), "--clearsign", filepath.Join(public, "Release"))
+	key, signed := signNobleFixture(t, ctx, release.String())
+	writePublic("key.asc", key)
+	writePublic("InRelease", signed)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -179,6 +170,65 @@ func TestOfflineNobleSnapshotAPT(t *testing.T) {
 		}
 	}
 	t.Log(string(out))
+}
+
+// The signing home (including keys, revocation file and agent socket) lives
+// only in this mount namespace. Its PID namespace dies with its parent even
+// on SIGKILL. Stdin is the synthetic Release; stdout is public material only.
+func nobleSignerArgs(t *testing.T, ctx context.Context) []string {
+	t.Helper()
+	const script = `g() { /usr/bin/gpg --no-options --batch --no-tty --pinentry-mode loopback --passphrase '' "$@"; }
+g --quick-generate-key 'RobotGo APT fixture <test@example.invalid>' rsa2048 sign 0 </dev/null
+g --armor --export </dev/null
+g --output - --clearsign`
+	args := []string{"--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--cap-drop", "ALL",
+		"--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LC_ALL", "C", "--setenv", "GNUPGHOME", "/private/keys",
+		"--size", "16777216", "--tmpfs", "/private", "--perms", "0700", "--dir", "/private/keys", "--dir", "/tmp", "--dir", "/run", "--proc", "/proc", "--dev", "/dev"}
+	// Resolve dependencies of these trusted OS programs only. Mount individual
+	// ELF files, not /usr or a whole host library/config/credential directory.
+	programs := []string{"/bin/sh", "/usr/bin/gpg", "/usr/bin/gpg-agent", "/usr/bin/gpgconf"}
+	ldd := exec.CommandContext(ctx, "/usr/bin/ldd", programs...)
+	ldd.Env = []string{"LC_ALL=C", "PATH=/usr/bin:/bin"}
+	out, err := ldd.Output()
+	if err != nil {
+		t.Fatalf("resolve system signing libraries: %v", err)
+	}
+	libs, dirs := map[string]bool{}, map[string]bool{}
+	for _, path := range strings.Fields(string(out)) {
+		if filepath.IsAbs(path) && strings.Contains(filepath.Base(path), ".so") {
+			libs[path] = true // Includes both ELF interpreter paths if ldd reports an alias.
+			dirs[filepath.Dir(path)] = true
+		}
+	}
+	for _, path := range append(programs, slices.Sorted(maps.Keys(libs))...) {
+		args = append(args, "--ro-bind", path, path)
+	}
+	return append(args, "--setenv", "LD_LIBRARY_PATH", strings.Join(slices.Sorted(maps.Keys(dirs)), ":"), "--chdir", "/private", "--", "/bin/sh", "-ec", script)
+}
+
+func signNobleFixture(t *testing.T, parent context.Context, release string) ([]byte, []byte) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/usr/bin/bwrap", nobleSignerArgs(t, ctx)...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/bin:/bin"}
+	cmd.Stdin = strings.NewReader(release)
+	var diagnostics bytes.Buffer
+	cmd.Stderr = &diagnostics
+	runtime.LockOSThread() // bubblewrap's parent-death signal is tied to the spawning thread
+	defer runtime.UnlockOSThread()
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("isolated fixture signing: %v: %s", err, diagnostics.Bytes())
+	}
+	const marker = "-----BEGIN PGP SIGNED MESSAGE-----"
+	key, signature, ok := bytes.Cut(out, []byte(marker))
+	if !ok || !bytes.HasPrefix(key, []byte("-----BEGIN PGP PUBLIC KEY BLOCK-----\n")) || !bytes.HasSuffix(bytes.TrimSpace(key), []byte("-----END PGP PUBLIC KEY BLOCK-----")) {
+		t.Fatal("missing public signing output")
+	}
+	return key, append([]byte(marker), signature...)
 }
 
 // This entry point is a child of TestOfflineNobleSnapshotAPT, never a host test.
@@ -301,7 +351,7 @@ download_selected() {
   done
   echo 'verified selected packages'
 }
-with_snapshot_apt "$1" "$2" /fixture/key.gpg noble main download_selected "$3"`
+with_snapshot_apt "$1" "$2" /fixture/key.asc noble main download_selected "$3"`
 			cmd := exec.CommandContext(t.Context(), "bash", "-c", transaction, "fixture", snapshot.URL, mirror.URL, mode)
 			var out []byte
 			var err error
