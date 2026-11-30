@@ -1413,10 +1413,11 @@ installs the explicit Plasma Workspace/Wayland contract and rejects
 `plasma-desktop`. For both desktops, the timestamped Ubuntu snapshot in the
 manifest is the only source of package indexes: its signed Release metadata
 determines which versions and hashes APT may install. The kernel.org Ubuntu
-mirror supplies package bytes, not indexes; the pinned snapshot is the
-fallback for an older package no longer available on that mirror. A guest
-build must fail if it cannot obtain bytes matching the snapshot. Package
-acquisition uses fresh lists and archives, not a previous desktop's cache.
+mirror supplies package bytes, not indexes. Each install downloads its full
+package set before invoking dpkg. If acquisition fails, APT keeps this set's
+verified archives and retries missing bytes from the timestamped snapshot
+alone, with one transient retry. Unavailable or mismatched bytes fail the
+build; installation runs once without downloading and is never retried.
 This applies only while building the image; it does not grant network access
 to the running test session. The large kernel-extra package remains
 version- and SHA-256-pinned but is fetched first from an Ubuntu-listed HTTPS

@@ -82,17 +82,16 @@ mapfile -t packages < <(
 )
 test "${#packages[@]}" -gt 0
 install_guest_packages() {
-  local kernel_archive="$snapshot_apt_dir/robotgo-linux-modules-extra.deb"
-  snapshot_apt_get install -y --no-install-recommends ca-certificates curl
+  local kernel_archive="$snapshot_apt_dir/${kernel_modules_url##*/}"
+  snapshot_apt_install ca-certificates curl || return
   if ! download_verified \
     "$kernel_modules_url" "$kernel_modules_sha256" "$kernel_archive" 180; then
     rm -f -- "$kernel_archive"
     download_verified \
-      "$kernel_modules_fallback_url" "$kernel_modules_sha256" "$kernel_archive"
+      "$kernel_modules_fallback_url" "$kernel_modules_sha256" "$kernel_archive" || return
   fi
-  chmod 0644 "$kernel_archive"
-  snapshot_apt_get install -y --no-install-recommends "${packages[@]}"
-  snapshot_apt_get install -y --no-install-recommends "$kernel_archive"
+  chmod 0644 "$kernel_archive" || return
+  snapshot_apt_install "${packages[@]}" "$kernel_archive"
 }
 source "$(dirname "$0")/../snapshot-apt.sh"
 with_snapshot_apt "$apt_snapshot" https://mirrors.edge.kernel.org/ubuntu/ \

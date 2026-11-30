@@ -789,7 +789,7 @@ func TestRepositoryGuestProvisioningRetriesBoundedDownloads(t *testing.T) {
 			for _, required := range []string{
 				`source "$(dirname "$0")/../snapshot-apt.sh"`,
 				`with_snapshot_apt "$apt_snapshot" https://mirrors.edge.kernel.org/ubuntu/`,
-				"snapshot_apt_get install",
+				"snapshot_apt_install ca-certificates curl",
 				`--connect-timeout 15 --max-time "$maximum_time"`,
 				`--retry 5 --retry-delay 2 --retry-max-time "$maximum_time"`,
 				"--retry-all-errors",
@@ -800,8 +800,8 @@ func TestRepositoryGuestProvisioningRetriesBoundedDownloads(t *testing.T) {
 				"f445185d1664025f4ea95d24757baf398fd4a47b6caadcf1bd3b15a1205929f6",
 				`"$kernel_modules_url" "$kernel_modules_sha256" "$kernel_archive" 180`,
 				"'.packages[] | select(. != $package)'",
-				`install -y --no-install-recommends "$kernel_archive"`,
-				`local kernel_archive="$snapshot_apt_dir/robotgo-linux-modules-extra.deb"`,
+				`snapshot_apt_install "${packages[@]}" "$kernel_archive"`,
+				`local kernel_archive="$snapshot_apt_dir/${kernel_modules_url##*/}"`,
 			} {
 				if !strings.Contains(script, required) {
 					t.Errorf(
