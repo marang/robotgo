@@ -116,6 +116,13 @@ stderr logs. GitHub run and job links remain available for diagnosis. Terminal
 controls are escaped and raw-log hashes bind the evidence. Host-adapter unit
 tests run inside the existing Linux source-contract container.
 
+The dialog evidence extension requires named per-step logs from the exact
+GitHub attempt. Partial runner requeues can omit those archive entries, even
+when the named job step passed. The extension refuses missing entries; qualify
+archive availability on the installed route before admitting these adapter
+bytes. Until that separate rollout, verify the dialog step and its receipts
+directly on the exact native jobs as well as the existing branch gate.
+
 In async mode, the trusted mirror step reads the checkout tree and confirms the
 create-only GitHub ref before any source container starts. Dagu records that
 confirmation in `github-mirror-evidence.json` with `schema_version: 1`,
