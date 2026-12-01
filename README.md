@@ -341,9 +341,7 @@ position and size. It refuses ambiguous or out-of-bounds targets before moving.
 It sends the target again immediately before each press; the portal exposes
 motion and button delivery as separate requests, so other input can intervene.
 Native Wayland rejects gaps between outputs and sends the target and button
-press in one virtual-pointer frame. On Windows, RobotGo can serialize its own
-actions and recheck the target before each click; another device can still
-move the cursor between that check and a positionless Win32 button event.
+press in one virtual-pointer frame.
 
 `DragE` and `DragSmoothE` acquire their own button hold and attempt its release
 even if motion fails. A backend that cannot establish ownership refuses the
@@ -356,11 +354,13 @@ existing distinction: Pure-Go and native Wayland forward wheel deltas; other
 CGO backends add the observed cursor position. For direct wheel deltas
 regardless of build, use `ScrollE`.
 
-On X11, the new checked drag, move-and-click and scroll composites return
-`ErrNotSupported` before sending input. XTEST button state cannot prove
-ownership of the press, including the button pairs used for wheel input.
-Existing X11 input APIs retain their behavior. Checked movement without
-button input, such as `MoveSmoothE`, remains available on X11.
+On shared X11, Windows, and macOS desktops, the new checked drag and
+move-and-click methods return `ErrNotSupported` before moving or pressing a
+button. The shared input stream cannot prove that a later release belongs
+to RobotGo's press. X11 also refuses the two new checked scroll composites
+because XTEST implements wheel input as button pairs. Existing input APIs
+and standalone checked motion remain available. Native Windows and macOS
+scrolling uses dedicated wheel events and is not affected.
 
 CGO macOS and Windows text input preserves supplementary Unicode characters
 using UTF-16 surrogate pairs. macOS event creation and Windows event/message

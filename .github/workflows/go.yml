@@ -349,6 +349,9 @@ jobs:
                 go test -tags x11integration -list "^TestPureGoX11" .)"
               printf "%s\n" "$listed"
               expected="$(printf "%s\n" \
+                TestPureGoX11CheckedButtonCompositesFailClosed \
+                TestPureGoX11CheckedCompositesRejectBeforeOpeningDevice \
+                TestPureGoX11CheckedScroll \
                 TestPureGoX11RejectsImplicitDependencyPortalFallback \
                 TestPureGoX11WindowCapabilitySelection \
                 TestPureGoX11WindowCapabilityRejectsWaylandConflict \

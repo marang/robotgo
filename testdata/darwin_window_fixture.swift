@@ -17,10 +17,6 @@ struct WindowState: Encodable {
     let closed: Bool
     let keyDown: Bool
     let keyUp: Bool
-    let clickDown: Int
-    let clickUp: Int
-    let wrongClick: Bool
-    let buttonsIdle: Bool
 }
 
 func pointerVisibility(_ window: NSWindow, _ point: CGPoint) -> String {
@@ -69,21 +65,7 @@ window.display()
 
 var keyDown = false
 var keyUp = false
-// Only an armed point in this process's synthetic window is observed.
-// Receipts contain a count and mismatch bit, never a pointer trace.
-var clickPoint: CGPoint?
-var clickDown = 0, clickUp = 0
-var wrongClick = false
-guard let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .leftMouseDown, .leftMouseUp], handler: { event in
-    if event.type == .leftMouseDown || event.type == .leftMouseUp {
-        guard let point = clickPoint, event.window === window else { return event }
-        let down = event.type == .leftMouseDown
-        let ordinal = down ? clickDown + 1 : clickUp + 1
-        if event.cgEvent?.location != point || event.clickCount != ordinal ||
-           (down ? clickDown != clickUp : clickDown != clickUp + 1) { wrongClick = true }
-        if down { clickDown += 1 } else { clickUp += 1 }
-        return nil
-    }
+guard let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp], handler: { event in
     guard event.keyCode == UInt16(kVK_F12) else { return event }
     if event.type == .keyDown {
         keyDown = true
@@ -104,33 +86,16 @@ FileHandle.standardInput.readabilityHandler = { handle in
         } else if request == Data("state\n".utf8) {
             let state = WindowState(active: application.isActive, visible: window.isVisible,
                                     minimized: window.isMiniaturized, closed: observer.closed,
-                                    keyDown: keyDown, keyUp: keyUp,
-                                    clickDown: clickDown, clickUp: clickUp, wrongClick: wrongClick,
-                                    buttonsIdle: NSEvent.pressedMouseButtons == 0)
+                                    keyDown: keyDown, keyUp: keyUp)
             guard var reply = try? JSONEncoder().encode(state) else { exit(1) }
             reply.append(10)
             FileHandle.standardOutput.write(reply)
         } else {
             guard let command = String(data: request, encoding: .utf8) else { exit(1) }
             let parts = command.split(whereSeparator: \.isWhitespace)
-            if parts.count == 1 && parts[0] == "disarm-click" {
-                clickPoint = nil
-                FileHandle.standardOutput.write(Data("ok\n".utf8))
-                return
-            }
-            guard parts.count == 3, (parts[0] == "point" || parts[0] == "arm-click"),
+            guard parts.count == 3, parts[0] == "point",
                   let x = Int(parts[1]), let y = Int(parts[2]) else { exit(1) }
-            let point = CGPoint(x: CGFloat(x), y: CGFloat(y))
-            var visibility = pointerVisibility(window, point)
-            if parts[0] == "arm-click" {
-                clickPoint = nil
-                if NSEvent.pressedMouseButtons != 0 { visibility = "busy" }
-                if visibility == "owned" {
-                    clickPoint = point
-                    clickDown = 0; clickUp = 0; wrongClick = false
-                }
-            }
-            let reply = visibility + "\n"
+            let reply = pointerVisibility(window, CGPoint(x: CGFloat(x), y: CGFloat(y))) + "\n"
             FileHandle.standardOutput.write(Data(reply.utf8))
         }
     }

@@ -23,9 +23,6 @@ const (
 	windowsIntegrationQueryStatusMessage     = win.WM_USER + 2
 	windowsIntegrationQueryFocusLossMessage  = win.WM_USER + 3
 	windowsIntegrationQueryEditChangeMessage = win.WM_USER + 4
-	windowsIntegrationQueryDragMessage       = win.WM_USER + 5
-	windowsIntegrationArmClicksMessage       = win.WM_USER + 6
-	windowsIntegrationQueryClicksMessage     = win.WM_USER + 7
 
 	windowsIntegrationConditionTimeout = 3 * time.Second
 	windowsIntegrationMessageTimeout   = 3 * time.Second
@@ -139,7 +136,6 @@ func TestPureGoWindowsWindowRuntime(t *testing.T) {
 	if got, err := GetPidE(); err != nil || got != pid {
 		t.Fatalf("GetPidE() = %d, %v; want %d, nil", got, err, pid)
 	}
-	t.Run("OwnedCheckedDrag", func(t *testing.T) { exerciseWindowsCheckedDrag(t, handle) })
 
 	previousClipboard, clipboardErr := ReadAll()
 	hadReadableClipboard := clipboardErr == nil
@@ -229,33 +225,8 @@ func startWindowsIntegrationWindow(t *testing.T) (win.HWND, win.HWND, <-chan err
 		var editHandle win.HWND
 		var focusLossEvents uintptr
 		var editChangeEvents uintptr
-		var dragDown, dragUp uint16
-		var armedClickPoint, clickReceipt uint32
 		windowProc := syscall.NewCallback(func(handle uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			switch message {
-			case win.WM_LBUTTONDOWN:
-				dragDown++
-				if armedClickPoint != 0 {
-					if uint32(lParam) != armedClickPoint || (clickReceipt>>16)&0x7fff != clickReceipt&0xffff {
-						clickReceipt |= 1 << 31
-					}
-					clickReceipt += 1 << 16
-				}
-			case win.WM_LBUTTONUP:
-				dragUp++
-				if armedClickPoint != 0 {
-					if uint32(lParam) != armedClickPoint || (clickReceipt>>16)&0x7fff != clickReceipt&0xffff+1 {
-						clickReceipt |= 1 << 31
-					}
-					clickReceipt++
-				}
-			case windowsIntegrationArmClicksMessage:
-				armedClickPoint, clickReceipt = uint32(wParam), 0
-				return 0
-			case windowsIntegrationQueryClicksMessage:
-				return uintptr(clickReceipt)
-			case windowsIntegrationQueryDragMessage:
-				return uintptr(dragDown)<<16 | uintptr(dragUp)
 			case windowsIntegrationFocusEditMessage:
 				win.SetFocus(editHandle)
 				return uintptr(win.GetFocus())
@@ -561,16 +532,11 @@ func queryWindowsIntegrationEditChanges(t *testing.T, handle win.HWND) uintptr {
 
 func sendWindowsIntegrationMessage(t *testing.T, handle win.HWND, message uint32) uintptr {
 	t.Helper()
-	return sendWindowsIntegrationMessageWithParam(t, handle, message, 0)
-}
-
-func sendWindowsIntegrationMessageWithParam(t *testing.T, handle win.HWND, message uint32, param uintptr) uintptr {
-	t.Helper()
 	var result uintptr
 	sent, _, callErr := windowsIntegrationSendMessageTimeout.Call(
 		uintptr(handle),
 		uintptr(message),
-		param,
+		0,
 		0,
 		windowsIntegrationAbortIfHung,
 		uintptr(windowsIntegrationMessageTimeout/time.Millisecond),

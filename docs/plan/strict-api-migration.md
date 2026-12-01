@@ -134,10 +134,12 @@ permission, cancellation, and cleanup causes; joined failures retain all causes.
 | `ScrollRelativeE` | `ScrollRelative` | Native Wayland and Pure-Go forward wheel deltas. Other CGO backends add the checked pointer observation |
 | `CloseWaylandInputE` | `CloseWaylandInput` | Cancel portal I/O before device locks; attempt all cleanup and join errors; retain retryable hold ownership |
 
-Shared core X11/XTEST cannot prove who owns a button hold. The six new checked
-drag, move-click, and scroll composites return `ErrNotSupported` there before
-moving or injecting anything. Standalone checked motion and legacy APIs retain
-their existing X11 behavior.
+Shared X11, Windows, and macOS input cannot prove continuous ownership of a
+button hold. Checked drag and move-click return `ErrNotSupported` before
+moving or injecting anything there, as do the checked X11 scroll composites
+that would pulse wheel buttons. Native Windows and macOS scroll events and
+standalone checked motion do not rely on that ownership. Legacy APIs are
+unchanged.
 
 Remaining display/window/conversion targets (LAB-257):
 

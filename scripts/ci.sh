@@ -197,6 +197,9 @@ env CGO_ENABLED=0 ROBOTGO_REQUIRE_X11_INTEGRATION=1 bash -euo pipefail -c 'xvfb-
       go test -tags x11integration -list "^TestPureGoX11" .)"
     printf "%s\n" "$listed"
     expected="$(printf "%s\n" \
+      TestPureGoX11CheckedButtonCompositesFailClosed \
+      TestPureGoX11CheckedCompositesRejectBeforeOpeningDevice \
+      TestPureGoX11CheckedScroll \
       TestPureGoX11RejectsImplicitDependencyPortalFallback \
       TestPureGoX11WindowCapabilitySelection \
       TestPureGoX11WindowCapabilityRejectsWaylandConflict \

@@ -22,16 +22,12 @@ import (
 const darwinWindowFixtureTitle = "RobotGo AX Window Fixture"
 
 type darwinWindowFixtureState struct {
-	Active      bool `json:"active"`
-	Visible     bool `json:"visible"`
-	Minimized   bool `json:"minimized"`
-	Closed      bool `json:"closed"`
-	KeyDown     bool `json:"keyDown"`
-	KeyUp       bool `json:"keyUp"`
-	ClickDown   int  `json:"clickDown"`
-	ClickUp     int  `json:"clickUp"`
-	WrongClick  bool `json:"wrongClick"`
-	ButtonsIdle bool `json:"buttonsIdle"`
+	Active    bool `json:"active"`
+	Visible   bool `json:"visible"`
+	Minimized bool `json:"minimized"`
+	Closed    bool `json:"closed"`
+	KeyDown   bool `json:"keyDown"`
+	KeyUp     bool `json:"keyUp"`
 }
 
 type darwinWindowFixture struct {
@@ -163,14 +159,7 @@ func exerciseDarwinFixtureInput(t *testing.T, fixture *darwinWindowFixture, pid 
 		targetX++
 	}
 	fixture.checkPointerPoint(t, targetX, targetY)
-	if !runtimeCGOEnabled && !fixture.state(t).ButtonsIdle {
-		t.Fatal("cannot start the owned pointer fixture while a button is pressed")
-	}
 	defer func() {
-		if !runtimeCGOEnabled && !fixture.state(t).ButtonsIdle {
-			t.Error("cannot restore cursor while a button is pressed")
-			return
-		}
 		if err := MoveE(originalX, originalY); err != nil {
 			t.Errorf("restore pointer: %v", err)
 			return
@@ -187,11 +176,6 @@ func exerciseDarwinFixtureInput(t *testing.T, fixture *darwinWindowFixture, pid 
 	}
 	fixture.checkPointerPoint(t, targetX, targetY)
 
-	if !runtimeCGOEnabled {
-		if !t.Run("checked-move-click", func(t *testing.T) { exerciseDarwinOwnedMoveClick(t, fixture, targetX, targetY) }) {
-			return
-		}
-	}
 	const key = F12
 	if err := KeyDown(key, pid); err != nil {
 		t.Fatalf("post key down to the owned fixture PID: %v", err)
