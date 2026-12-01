@@ -241,6 +241,23 @@ CGO_ENABLED=0 go test -run '^Test(ToUCUnicodeAndEscapes|UnicodeScalarBoundaries)
 These mocks do not establish real macOS/Windows application delivery or
 permission-granted runtime support; native CI still compiles against each SDK.
 
+`go test -run '^TestNativeDarwinKeyEvents$' -count=1 -v .` checks the CGO
+keyboard constructor with fake Quartz objects on every CGO host. It covers
+event type, remaining modifier masks, zero suppression, and failure before
+either half of a tap is sent. On macOS the same fixture also inspects real
+CoreGraphics event objects before posting; its sink only releases them. It
+does not monitor or inject input or require Accessibility consent. The native
+Apple Silicon suite runs this test by default. On the Intel runner the workflow
+enables CGO for this fixture separately from the Pure-Go suite.
+
+For Pure-Go media keys, both macOS architectures run
+`bash scripts/check-macos-media-construction.sh`. AppKit decodes down and up
+events for all 11 supported native codes after the constructor's autorelease
+pool has drained. The check requires the named round trip to pass. No event
+is posted, no player is started and no volume or brightness setting changes.
+This checks native event construction, not global delivery: registering a
+player's command handlers does not give the test exclusive routing.
+
 The macOS CGO PID-window helpers also run against hermetic AX/CoreFoundation
 C mocks on every CGO test host, without loading Apple frameworks or querying
 windows. They cover focused/main precedence, PID range/type/role/owner checks,
@@ -298,6 +315,15 @@ startup sleeps or OCR-operation retries are not used.
 Unix clipboard read/write cancellation tests likewise wait for a fake command's
 readiness before canceling, cover already-canceled contexts separately, and use
 only fixed fixture text without reading or changing the developer's clipboard.
+
+The macOS clipboard tests replace both pasteboard tools with temporary scripts
+and check the child locale and exact Unicode bytes. They also run on Linux
+against the same Darwin backend without a pasteboard or macOS SDK:
+
+```bash
+go test clipboard/clipboard.go clipboard/clipboard_darwin.go clipboard/clipboard_darwin_test.go
+```
+
 Native Wayland unit fixtures also cover pair detection without X11 fallback,
 regular/primary isolation, helper-version rejection before payload transfer,
 exact text/newline preservation, private-spool cleanup on every outcome, and

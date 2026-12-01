@@ -17,6 +17,8 @@ static size_t ROBOTGO_UTF16_UNITS(unsigned value, uint16_t units[2]) {
 #endif
 
 #if defined(IS_MACOSX)
+#include "darwin_key_source_c.h"
+
 static CGEventRef ROBOTGO_MAC_UNICODE_EVENT(CGEventSourceRef source,
 	const UniChar *units, UniCharCount length, bool down) {
 	CGEventRef event = CGEventCreateKeyboardEvent(source, 0, down);
@@ -29,7 +31,7 @@ static CGEventRef ROBOTGO_MAC_UNICODE_EVENT(CGEventSourceRef source,
 /* Retain the legacy C-facing signature; checked text uses the transaction
  * below so both events exist before the first one is posted. */
 void toggleUnicode(UniChar ch, const bool down, uintptr pid) {
-	CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+	CGEventSourceRef source = robotgo_mac_key_source();
 	if (source == NULL) {
 		return;
 	}
@@ -49,7 +51,7 @@ static int ROBOTGO_NATIVE_UNICODE_TYPE(unsigned value, uintptr pid, int8_t isPid
 	}
 	/* Copy by value instead of aliasing uint16_t storage as an SDK typedef. */
 	UniChar units[2] = { encoded[0], length == 2 ? encoded[1] : 0 };
-	CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+	CGEventSourceRef source = robotgo_mac_key_source();
 	if (source == NULL) {
 		return ROBOTGO_KEY_INJECTION_FAILED;
 	}
@@ -58,14 +60,15 @@ static int ROBOTGO_NATIVE_UNICODE_TYPE(unsigned value, uintptr pid, int8_t isPid
 	if (down != NULL) {
 		up = ROBOTGO_MAC_UNICODE_EVENT(source, units, (UniCharCount)length, false);
 	}
-	CFRelease(source);
 	if (down == NULL || up == NULL) {
 		if (down != NULL) { CFRelease(down); }
+		CFRelease(source);
 		return ROBOTGO_KEY_INJECTION_FAILED;
 	}
 	SendTo(pid, down);
 	microsleep(5.0);
 	SendTo(pid, up);
+	CFRelease(source);
 	return ROBOTGO_KEY_OK;
 }
 #elif defined(IS_WINDOWS)

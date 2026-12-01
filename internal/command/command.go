@@ -19,7 +19,13 @@ const CleanupDelay = 250 * time.Millisecond
 // Output runs a one-shot command and returns its standard output. It returns
 // exec.ErrWaitDelay when inherited I/O remains open past CleanupDelay.
 func Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return OutputWithEnv(ctx, nil, name, args...)
+}
+
+// OutputWithEnv is Output with a child environment. Nil inherits the parent environment.
+func OutputWithEnv(ctx context.Context, environment []string, name string, args ...string) ([]byte, error) {
 	cmd := newContextCommand(ctx, name, args...)
+	cmd.Env = environment
 	output, err := cmd.Output()
 	return output, finish(cmd, err)
 }

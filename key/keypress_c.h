@@ -2141,11 +2141,14 @@ static inline int robotgo_wayland_type_codepoints(const uint32_t *values,
 
 #include "unicode_c.h"
 
+#if defined(IS_MACOSX)
+#include "darwin_key_event_c.h"
+#endif
+
 int toggleKeyCode(MMKeyCode code, const bool down, MMKeyFlags flags, uintptr pid) {
 #if defined(IS_MACOSX)
-	/* The media keys all have 1000 added to them to help us detect them. */
-	if (code >= 1000) {
-		code = code - 1000; /* Get the real keycode. */
+	if (code >= ROBOTGO_MAC_MEDIA_KEY_OFFSET) {
+		code -= ROBOTGO_MAC_MEDIA_KEY_OFFSET;
 		NXEventData event;
 		kern_return_t kr;
 
@@ -2160,17 +2163,8 @@ int toggleKeyCode(MMKeyCode code, const bool down, MMKeyFlags flags, uintptr pid
 								NX_SYSDEFINED, loc, &event, kNXEventDataVersion, 0, FALSE);
 		assert(KERN_SUCCESS == kr);
 	} else {
-		CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
-		CGEventRef keyEvent = CGEventCreateKeyboardEvent(source, (CGKeyCode)code, down);
-		assert(keyEvent != NULL);
-
-		CGEventSetType(keyEvent, down ? kCGEventKeyDown : kCGEventKeyUp);
-		if (flags != 0) {
-			CGEventSetFlags(keyEvent, (CGEventFlags) flags);
-		}
-		
-		SendTo(pid, keyEvent);
-		CFRelease(source);
+		return robotgo_mac_send_physical_key(code, flags, pid,
+			down ? ROBOTGO_MAC_DOWN : ROBOTGO_MAC_UP);
 	}
 	return ROBOTGO_KEY_OK;
 #elif defined(IS_WINDOWS)
@@ -2209,6 +2203,11 @@ int toggleKeyCode(MMKeyCode code, const bool down, MMKeyFlags flags, uintptr pid
 }
 
 int robotgo_tap_key_code(MMKeyCode code, MMKeyFlags flags, uintptr pid) {
+#if defined(IS_MACOSX)
+	if (code < ROBOTGO_MAC_MEDIA_KEY_OFFSET) {
+		return robotgo_mac_send_physical_key(code, flags, pid, ROBOTGO_MAC_TAP);
+	}
+#endif
 #if defined(IS_LINUX) && !defined(DISPLAY_SERVER_WAYLAND)
 	(void)pid;
 	Display *display = XGetMainDisplay();

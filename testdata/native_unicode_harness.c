@@ -24,7 +24,7 @@ static uintptr delivered_pid;
 #if defined(IS_MACOSX)
 typedef uint16_t UniChar;
 typedef size_t UniCharCount;
-typedef struct Source { bool live; } *CGEventSourceRef;
+typedef struct Source { bool live; double suppression; } *CGEventSourceRef;
 typedef struct Event {
     bool live, down;
     UniChar units[2];
@@ -40,10 +40,15 @@ static CGEventSourceRef CGEventSourceCreate(int state) {
     assert(state == kCGEventSourceStateHIDSystemState && !source.live);
     if (fail_source) { return NULL; }
     source.live = true;
+    source.suppression = 0.25;
     return &source;
 }
+static void CGEventSourceSetLocalEventsSuppressionInterval(CGEventSourceRef ref, double interval) {
+    assert(ref == &source && ref->live);
+    ref->suppression = interval;
+}
 static CGEventRef CGEventCreateKeyboardEvent(CGEventSourceRef ref, int code, bool down) {
-    assert(ref == &source && source.live && code == 0);
+    assert(ref == &source && source.live && source.suppression == 0.0 && code == 0);
     create_calls++;
     if (create_calls == fail_create) { return NULL; }
     struct Event *event = &events[down ? 0 : 1];
@@ -69,7 +74,7 @@ static void CFRelease(void *ref) {
     }
 }
 static int SendTo(uintptr pid, CGEventRef event) {
-    assert(event->live);
+    assert(source.live && source.suppression == 0.0 && event->live);
     delivered_pid = pid;
     memcpy(delivered + delivered_length, event->units, event->length * sizeof(UniChar));
     delivered_length += event->length;

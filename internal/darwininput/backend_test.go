@@ -31,6 +31,7 @@ type recordedUnicodeEvent struct {
 }
 
 type fakeInputSystem struct {
+	fakeMediaTransport
 	readyErr         error
 	location         point
 	locationErr      error

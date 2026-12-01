@@ -83,7 +83,7 @@ group.
 | Platform/session | Build | Current behavior |
 |---|---|---|
 | macOS | CGO-enabled default build | Native implementation plus blocking build/API/display and non-prompting permission/error contracts; bounded process- or CGWindowID-targeted semantic inspection is implemented through macOS Accessibility; permission-granted capture/input/window/semantic behavior remains evidence-pending |
-| macOS | `CGO_ENABLED=0` | Blocking CoreGraphics bounds/Retina-scale and non-prompting permission diagnostics; pixel capture, Quartz input, Accessibility window operations, and bounded semantic inspection are implemented but permission-granted runtime evidence remains pending; maximize/topmost and media keys without stable native semantics return `ErrNotSupported` |
+| macOS | `CGO_ENABLED=0` | Blocking CoreGraphics bounds/Retina-scale and non-prompting permission diagnostics; pixel capture, Quartz input, Accessibility window operations, and bounded semantic inspection are implemented but permission-granted runtime evidence remains pending. [Media-key names and limits](docs/keys.md#pure-go-macos-media-keys); maximize/topmost remain unsupported. |
 | Windows | CGO-enabled default build | Native mouse, keyboard, capture, window, and process paths; bounded process- or HWND-targeted semantic inspection through Windows UI Automation |
 | Windows | `CGO_ENABLED=0` | Pure-Go capture/display bounds, real Win32 DPI scale and pixel-at-pointer queries, foreground-layout-aware `SendInput` keyboard/text plus clipboard paste, complete pointer input, Win32 window title/PID/handle/geometry/state/control operations, and bounded Windows UI Automation semantic inspection with explicit errors |
 | Linux/X11 | CGO-enabled default build | X11/XTest input, capture, window, and process paths; bounded process-targeted semantic inspection through an already-active AT-SPI2 bus |
@@ -128,8 +128,10 @@ Keyboard support includes key taps, combinations, ownership-checked persistent
 key states, optional process targeting, exact UTF-16 text (including non-BMP
 characters), delays, and clipboard-assisted paste. Printable `KeyTap` values
 use physical macOS ANSI key positions for shortcut compatibility; use
-`TypeStrE` when exact layout-independent text is required. Media/brightness
-keys and F21-F24 have no safe stable Quartz keycode and return
+`TypeStrE` when exact layout-independent text is required. The documented
+[media and brightness keys](docs/keys.md#pure-go-macos-media-keys) use
+system-wide events, not physical Quartz keycodes. They do not support
+process targeting or chord modifiers. Unmapped keys such as F21–F24 return
 `ErrNotSupported`.
 
 Pointer support includes absolute and relative movement, bounded smooth movement,
@@ -195,6 +197,11 @@ xcode-select --install
 
 Grant Accessibility and Screen Recording permissions to the application or
 terminal that runs RobotGo when macOS requests them.
+
+The CGO Quartz keyboard path preserves native modifier event types. On a
+Command, Option, Control, or Shift release, the supplied modifiers are the
+remaining mask, including an empty mask on final release. Sources for physical
+keys and Unicode text set their local-event suppression interval to zero.
 
 ### Windows
 
@@ -417,6 +424,9 @@ reject embedded NUL before changing the clipboard and prepare storage before
 clearing prior content; cancellation is checked before publication. Cleanup
 errors are returned, and an unavailable text format remains an error rather
 than a successful empty string. See [clipboard details](clipboard/README.md).
+
+On macOS, `pbcopy` and `pbpaste` use UTF-8 even when the calling process has
+no UTF-8 locale. The calling process's environment is unchanged.
 
 Unix clipboard helpers are selected at package initialization. In a Wayland
 session, clipboard access uses native `wl-copy`/`wl-paste`, including when
