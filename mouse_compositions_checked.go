@@ -34,10 +34,9 @@ func MoveClickE(x, y int, args ...interface{}) error {
 	return checkedPublicMoveClick(x, y, args, false)
 }
 
-// MovesClickE performs a default smooth move and then a checked click.
-// As with MoveClickE, the optional arguments configure only the click. It
-// returns ErrNotSupported if absolute smoothing or button ownership cannot
-// be verified.
+// MovesClickE is the checked smooth move-and-click API. As with MoveClickE,
+// the optional arguments configure only the click. No current backend can
+// complete it: either the absolute smooth start or ownership is unverifiable.
 func MovesClickE(x, y int, args ...interface{}) error {
 	return checkedPublicMoveClick(x, y, args, true)
 }

@@ -330,7 +330,7 @@ backend may support a single non-ASCII rune directly (the RemoteDesktop portal
 and Pure-Go X11 do), while another native keymap can return `ErrNotSupported`.
 Use `TypeStrE` or `UnicodeTypeE` when the intent is text input.
 
-Use `MoveClickE` or `MovesClickE` when a click must not follow a failed
+On a supported backend, use `MoveClickE` when a click must not follow a failed
 move. The older `MoveClick` and `MovesClick` can still click after movement
 fails. `MoveSmoothE` and `MoveSmoothRelativeE` report invalid options,
 unavailable backends, and movement failures instead of returning only a bool.
@@ -343,10 +343,13 @@ motion and button delivery as separate requests, so other input can intervene.
 Native Wayland rejects gaps between outputs and sends the target and button
 press in one virtual-pointer frame.
 
-`DragE` and `DragSmoothE` acquire their own button hold and attempt its release
-even if motion fails. A backend that cannot establish ownership refuses the
-drag. In particular, a portal session does not report the seat's initial pointer
-position or button state; checked drags do not start on that path.
+`DragE` acquires its own button hold on a native Wayland virtual pointer and
+attempts its release even if motion fails. A portal session does not report the
+seat's initial pointer position or button state, so checked drags do not start
+on that path. No current backend can complete `DragSmoothE` or `MovesClickE`.
+Wayland lacks the verified absolute starting position they require, and the
+shared desktop backends cannot prove button ownership. There is no working
+checked replacement for the two legacy smooth composites yet.
 Use `errors.Is` to inspect both motion and release failures; do not
 release a foreign button to recover. `ScrollSmoothE` validates the repetition
 count and stops on the first failed step. `ScrollRelativeE` preserves the

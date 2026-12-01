@@ -34,11 +34,9 @@ func DragE(x, y int, args ...string) error {
 	return nil
 }
 
-// DragSmoothE smoothly drags the left button to (x, y). It accepts the same
-// timing options as MoveSmoothE. Planning and acquisition must succeed before
-// movement; release is attempted on both success and failure. It returns
-// ErrNotSupported if absolute smoothing or button ownership cannot be
-// verified.
+// DragSmoothE is the checked smooth left-button drag API. It accepts the
+// same timing options as MoveSmoothE. No current backend can complete it:
+// either the absolute smooth start or button ownership is unverifiable.
 func DragSmoothE(x, y int, args ...interface{}) error {
 	options, err := parseCheckedSmoothMove(args, currentMouseDelay())
 	if err != nil {

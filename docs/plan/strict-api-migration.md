@@ -127,9 +127,9 @@ permission, cancellation, and cleanup causes; joined failures retain all causes.
 | `MoveSmoothE` | `MoveSmooth`, `MoveMouseSmooth` | Validate options, distinguish readiness/injection failure from false, preserve successful timing |
 | `MoveSmoothRelativeE` | `MoveSmoothRelative` | Use native relative support or checked observation plus absolute movement |
 | `DragE` | `Drag` | Acquire only RobotGo's hold, move, attempt release after failure, join errors |
-| `DragSmoothE` | `DragSmooth`, `DragMouse` | Checked smooth movement with deterministic release after acquired holds |
+| `DragSmoothE` | `DragSmooth`, `DragMouse` | Reserved checked API; no current backend can complete this smooth drag |
 | `MoveClickE` | `MoveClick` | Stop before clicking after failed movement |
-| `MovesClickE` | `MovesClick` | Checked default smooth movement followed by checked click |
+| `MovesClickE` | `MovesClick` | Reserved checked API; no current backend can complete this smooth move and click |
 | `ScrollSmoothE` | `ScrollSmooth` | Validate repetitions/delay, stop on failure, preserve successful timing |
 | `ScrollRelativeE` | `ScrollRelative` | Native Wayland and Pure-Go forward wheel deltas. Other CGO backends add the checked pointer observation |
 | `CloseWaylandInputE` | `CloseWaylandInput` | Cancel portal I/O before device locks; attempt all cleanup and join errors; retain retryable hold ownership |
