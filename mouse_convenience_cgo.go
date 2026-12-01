@@ -29,8 +29,6 @@ func Drag(x, y int, args ...string) {
 // Examples:
 //
 //	robotgo.DragSmooth(10, 10)
-//
-// Deprecated: use [DragSmoothE] for checked smooth dragging and cleanup.
 func DragSmooth(x, y int, args ...interface{}) {
 	dragSmoothWith(x, y, args, Toggle, MoveSmooth, MilliSleep)
 }
@@ -138,8 +136,6 @@ func moveClickWith(x, y int, args []interface{}, move func(int, int, ...int) err
 }
 
 // MovesClick move smooth and click the mouse
-//
-// Deprecated: use [MovesClickE] to avoid clicking after a failed smooth move.
 func MovesClick(x, y int, args ...interface{}) {
 	movesClickWith(x, y, args, MoveSmooth, ClickE, MilliSleep)
 }

@@ -763,7 +763,6 @@ func MoveSmoothRelative(x, y int, args ...interface{}) {
 	}
 }
 
-// Deprecated: use [DragSmoothE] to report input errors.
 func DragSmooth(x, y int, args ...interface{}) {
 	lowDelay, highDelay, extraDelay, ok := parseSmoothMoveArguments(args)
 	if !ok {

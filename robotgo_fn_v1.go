@@ -12,8 +12,6 @@ func MoveMouse(x, y int) {
 }
 
 // DragMouse is the legacy smooth left-button drag.
-//
-// Deprecated: use [DragSmoothE] for checked movement and release.
 func DragMouse(x, y int, args ...interface{}) {
 	if err := Toggle("left"); err != nil {
 		return

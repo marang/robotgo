@@ -228,14 +228,12 @@ func MoveArgs(x, y int) (int, int)            { mx, my := Location(); return mx 
 // Deprecated: use [MoveClickE] to report input errors.
 func MoveClick(x, y int, args ...interface{}) { Move(x, y); Click(args...) }
 
-// Deprecated: use [MovesClickE] to report input errors.
 func MovesClick(x, y int, args ...interface{}) { MoveSmooth(x, y); Click(args...) }
 func MoveMouse(x, y int)                       { Move(x, y) }
 
 // Deprecated: use [MoveSmoothE] to report input errors.
 func MoveMouseSmooth(x, y int, a ...interface{}) bool { return MoveSmooth(x, y, a...) }
 
-// Deprecated: use [DragSmoothE] to report input errors.
 func DragMouse(x, y int, args ...interface{}) { DragSmooth(x, y, args...) }
 func MouseClick(args ...interface{})          { Click(args...) }
 func MouseDown(args ...interface{}) error     { return Toggle(args...) }

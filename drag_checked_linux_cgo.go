@@ -15,10 +15,10 @@ func checkedDrag(x, y int, button string, smooth *checkedSmoothMoveOptions) erro
 	if server != DisplayServerWayland {
 		return ErrNotSupported
 	}
+	if smooth != nil {
+		return errWaylandAbsoluteSmoothing
+	}
 	_, err := runCheckedNativePointerOperation(server, func() error {
-		if smooth != nil {
-			return errWaylandAbsoluteSmoothing
-		}
 		tx, ty, err := checkedWaylandButtonTargetLocked(x, y)
 		if err != nil {
 			return err

@@ -23,10 +23,10 @@ func (p checkedClickPlan) execute(server DisplayServer) error {
 	if name != "left" && name != "right" && name != "center" {
 		return fmt.Errorf("%w: use scrolling for wheel input on this backend", ErrNotSupported)
 	}
+	if p.smooth != nil {
+		return errWaylandAbsoluteSmoothing
+	}
 	ready, err := runCheckedNativePointerOperation(server, func() error {
-		if p.smooth != nil {
-			return errWaylandAbsoluteSmoothing
-		}
 		tx, ty, err := checkedWaylandButtonTargetLocked(p.x, p.y)
 		if err != nil {
 			return err
