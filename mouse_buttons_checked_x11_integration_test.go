@@ -18,6 +18,9 @@ func TestNativeX11CheckedButtons(t *testing.T) {
 		if err := robotgo.MoveE(x, y); err != nil {
 			t.Fatal(err)
 		}
+		// Drain the setup motion only after the observer has crossed a server
+		// round trip; PollForEvent alone can race the incoming MotionNotify.
+		h.conn.Sync()
 		h.drainEvents()
 
 		// An explicit X11 target is subject to the same restriction even with
