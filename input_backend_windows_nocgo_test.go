@@ -10,6 +10,10 @@ import (
 	"go.izoone.com/robotgo/internal/windowsinput"
 )
 
+func TestPureGoWindowsSharedButtonsRefusedBeforeNativeService(t *testing.T) {
+	assertPureGoDesktopButtonRefusal(t, &windowsInputBackend{})
+}
+
 func TestPureGoWindowsInputBackendSelection(t *testing.T) {
 	backend := platformPureGoInputBackend()
 	if backend == nil || backend.Name() != featureBackendPureGoWindows {

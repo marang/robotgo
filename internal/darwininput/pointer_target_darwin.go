@@ -10,7 +10,7 @@ import (
 )
 
 func (system *nativeSystem) CheckPointerTarget(target point) error {
-	// Resolve this added capability only for checked operations.
+	// Legacy movement does not need this symbol.
 	addr, err := purego.Dlsym(system.coreGraphicsHandle, "CGGetDisplaysWithPoint")
 	if err != nil {
 		return fmt.Errorf("%w: resolve CGGetDisplaysWithPoint: %w", ErrUnsupported, err)

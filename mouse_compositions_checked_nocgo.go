@@ -3,22 +3,18 @@
 package robotgo
 
 func (p checkedClickPlan) execute(server DisplayServer) error {
-	backend, err := resolvePureGoCheckedButtons()
-	if err != nil {
-		return err
+	if resolvePureGoInputBackend() != nil {
+		return errPureGoButtonOwnership
 	}
 	if checkedPortalPressBlocked(p.button) {
 		return ErrInputOwnership
 	}
-	if backend == nil {
-		if server == DisplayServerWayland {
-			if used, err := p.tryPortal(false); used {
-				return err
-			}
+	if server == DisplayServerWayland {
+		if used, err := p.tryPortal(false); used {
+			return err
 		}
-		return ErrNotSupported
 	}
-	return backend.checkedMoveClick(p)
+	return ErrNotSupported
 }
 
 func (p checkedScrollRequest) execute() error {
@@ -30,10 +26,7 @@ func (p checkedScrollRequest) execute() error {
 		return err
 	}
 	receipt := currentScrollPortalReceipt(s)
-	backend, err := resolvePureGoCheckedButtons()
-	if err != nil {
-		return err
-	}
+	backend := resolvePureGoInputBackend()
 	if backend == nil {
 		if s.server == DisplayServerWayland {
 			if used, err := p.tryPortal(s, receipt); used {
@@ -42,10 +35,16 @@ func (p checkedScrollRequest) execute() error {
 		}
 		return ErrNotSupported
 	}
+	// Dedicated wheel events do not borrow pointer buttons. XTEST pulses do,
+	// so its adapter deliberately does not implement this capability.
+	wheel, ok := backend.(interface{ checkedWheel(int, int) error })
+	if !ok {
+		return ErrNotSupported
+	}
 	return p.run(func() error {
 		if err := s.check(); err != nil {
 			return err
 		}
-		return backend.Scroll(p.x, p.y)
+		return wheel.checkedWheel(p.x, p.y)
 	}, waitCheckedPointer)
 }

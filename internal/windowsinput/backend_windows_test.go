@@ -487,27 +487,6 @@ func TestInvalidDragIsSideEffectFree(t *testing.T) {
 	}
 }
 
-func TestImmediateDragJoinsMovementAndReleaseErrorsAndRetries(t *testing.T) {
-	moveErr, upErr := errors.New("move failed"), errors.New("release failed")
-	system := &fakeSystem{setErr: moveErr, down: map[uint16]bool{vkRButton: true}}
-	backend := newFakeBackend(system, nil)
-	if err := backend.Drag(2, 3, "right"); !errors.Is(err, ErrOwnership) || len(system.sends) != 0 {
-		t.Fatalf("foreign hold changed: %v", err)
-	}
-	delete(system.down, vkRButton)
-	system.sendPlan = []sendResult{{inserted: 1}, {err: upErr}}
-	err := backend.Drag(2, 3, "right")
-	if !errors.Is(err, moveErr) || !errors.Is(err, upErr) || !errors.Is(err, ErrDragReleasePending) {
-		t.Fatal(err)
-	}
-	if _, ok := backend.ownedButtons[mouseEventRightDown]; !ok {
-		t.Fatal("lost retryable hold")
-	}
-	if err := backend.Toggle("right", false); err != nil || len(backend.ownedButtons) != 0 {
-		t.Fatalf("retry failed: %v", err)
-	}
-}
-
 func TestDragPlanningFailureIsSideEffectFree(t *testing.T) {
 	cursorErr := errors.New("cursor query failed")
 	system := &fakeSystem{cursorErr: cursorErr}

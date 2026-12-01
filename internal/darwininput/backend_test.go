@@ -57,6 +57,8 @@ func (system *fakeInputSystem) Ready() error { return system.readyErr }
 
 func (system *fakeInputSystem) KeyboardReady() error { return system.readyErr }
 
+func (*fakeInputSystem) CheckPointerTarget(point) error { return nil }
+
 func (system *fakeInputSystem) CursorPosition() (point, error) {
 	return system.location, system.locationErr
 }
@@ -433,37 +435,6 @@ func TestDragAlwaysAttemptsReleaseAndScrollPreservesAxes(t *testing.T) {
 	}
 	if !reflect.DeepEqual(system.scrolls, [][2]int32{{-3, 4}}) {
 		t.Fatalf("scrolls = %v, want horizontal=-3 vertical=4", system.scrolls)
-	}
-}
-
-func TestImmediateDragOwnsAndMovesRequestedButton(t *testing.T) {
-	var sleeps []time.Duration
-	system := &fakeInputSystem{buttons: map[uint32]bool{buttonRight: true}}
-	backend := testBackend(system, &sleeps)
-	if err := backend.Drag(5, 4, "right"); !errors.Is(err, ErrOwnership) || len(system.mouseEvents) != 0 {
-		t.Fatalf("foreign hold mutated: %v %v", err, system.mouseEvents)
-	}
-	delete(system.buttons, buttonRight)
-	if err := backend.Drag(5, 4, "right"); err != nil {
-		t.Fatal(err)
-	}
-	var types []uint32
-	for _, e := range system.mouseEvents {
-		types = append(types, e.eventType)
-	}
-	if !reflect.DeepEqual(types, []uint32{eventRightMouseDown, eventRightMouseDragged, eventRightMouseUp}) {
-		t.Fatal(types)
-	}
-	system.postMouseErrAt = system.postMouseCalls + 2
-	if err := backend.Drag(9, 1, "right"); err == nil || system.buttons[buttonRight] {
-		t.Fatalf("move failure left a hold: %v", err)
-	}
-	system.postMouseErrAt = system.postMouseCalls + 3
-	if err := backend.Drag(7, 4, "right"); !errors.Is(err, ErrDragReleasePending) || !system.buttons[buttonRight] {
-		t.Fatalf("lost unconfirmed release: %v", err)
-	}
-	if err := backend.Toggle("right", false); err != nil || system.buttons[buttonRight] {
-		t.Fatalf("cannot retry release: %v", err)
 	}
 }
 

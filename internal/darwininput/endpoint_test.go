@@ -8,9 +8,10 @@ import (
 
 type endpointSystem struct {
 	*fakeInputSystem
-	probed                         []point
-	invalid, afterMove, releaseErr error
-	clip                           *point
+	probed  []point
+	invalid error
+	observe func(int) (point, error)
+	samples int
 }
 
 func (s *endpointSystem) CheckPointerTarget(p point) error {
@@ -18,81 +19,68 @@ func (s *endpointSystem) CheckPointerTarget(p point) error {
 	return s.invalid
 }
 
-func (s *endpointSystem) PostMouse(kind uint32, p point, button uint32, count int64) error {
-	if kind == eventRightMouseUp || kind == eventLeftMouseUp {
-		if s.releaseErr != nil {
-			return s.releaseErr
-		}
+func (s *endpointSystem) CursorPosition() (point, error) {
+	if len(s.mouseEvents) > 0 && s.observe != nil {
+		s.samples++
+		return s.observe(s.samples)
 	}
-	if err := s.fakeInputSystem.PostMouse(kind, p, button, count); err != nil {
-		return err
-	}
-	if kind == eventMouseMoved || kind == eventRightMouseDragged || kind == eventLeftMouseDragged {
-		if s.clip != nil {
-			s.location = *s.clip
-		}
-		s.locationErr = s.afterMove
-	}
-	return nil
+	return s.fakeInputSystem.CursorPosition()
 }
 
 func TestStrictQuartzMotionValidatesComputedDesktopTargetBeforeEffects(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		run  func(*Backend) error
-		want point
+		name     string
+		relative bool
+		want     point
 	}{
-		{"drag", func(b *Backend) error { return b.Drag(7, -4, "right") }, point{7, -4}},
-		{"drag-smooth", func(b *Backend) error { return b.DragSmoothChecked(7, -4, 0, 0) }, point{7, -4}},
-		{"smooth", func(b *Backend) error { return b.MoveSmoothChecked(7, -4, false, 0, 0) }, point{7, -4}},
-		{"relative", func(b *Backend) error { return b.MoveSmoothChecked(7, -4, true, 0, 0) }, point{0, -1}},
+		{"absolute", false, point{7, -4}},
+		{"relative", true, point{0, -1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rejected := errors.New("display gap")
-			s := &endpointSystem{fakeInputSystem: &fakeInputSystem{location: point{-7, 3}, buttons: map[uint32]bool{}}, invalid: rejected}
+			s := &endpointSystem{fakeInputSystem: &fakeInputSystem{location: point{-7, 3}}, invalid: rejected}
 			b := newBackend(func() (inputSystem, error) { return s, nil }, func(time.Duration) { t.Fatal("slept before admission") })
-			if err := tc.run(b); !errors.Is(err, rejected) || len(s.probed) != 1 || s.probed[0] != tc.want || len(s.mouseEvents) != 0 {
+			if err := b.MoveSmoothChecked(7, -4, tc.relative, 0, 0); !errors.Is(err, rejected) || len(s.probed) != 1 || s.probed[0] != tc.want || len(s.mouseEvents) != 0 {
 				t.Fatalf("err=%v probes=%v events=%v", err, s.probed, s.mouseEvents)
 			}
 		})
 	}
 }
 
-func TestStrictQuartzMotionCannotHideClippingWithAnUpAtTheRequestedPoint(t *testing.T) {
-	clipped := point{4.5, 6}
+func TestCheckedQuartzWaitsForObservationWithoutReposting(t *testing.T) {
+	target := point{4, 6}
+	queryErr := errors.New("cursor query failed")
 	for _, tc := range []struct {
-		name string
-		run  func(*Backend) error
-		up   uint32
+		name      string
+		observe   func(int) (point, error)
+		samples   int
+		succeeded bool
+		cause     error
 	}{
-		{"drag", func(b *Backend) error { return b.Drag(4, 6, "right") }, eventRightMouseUp},
-		{"drag-smooth", func(b *Backend) error { return b.DragSmoothChecked(4, 6, 0, 0) }, eventLeftMouseUp},
-		{"smooth", func(b *Backend) error { return b.MoveSmoothChecked(4, 6, false, 0, 0) }, 0},
+		{"ready", func(int) (point, error) { return target, nil }, 1, true, nil},
+		{"stale once", func(n int) (point, error) {
+			if n == 1 {
+				return point{3, 6}, nil
+			}
+			return target, nil
+		}, 2, true, nil},
+		{"clipped fraction", func(int) (point, error) { return point{4.5, 6}, nil }, 20, false, nil},
+		{"query failure", func(int) (point, error) { return point{}, queryErr }, 1, false, queryErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &endpointSystem{fakeInputSystem: &fakeInputSystem{buttons: map[uint32]bool{}}, clip: &clipped}
-			b := newBackend(func() (inputSystem, error) { return s, nil }, func(time.Duration) {})
-			if err := tc.run(b); err == nil || errors.Is(err, ErrDragReleasePending) || s.location != clipped {
-				t.Fatalf("clipped operation err=%v final=%v", err, s.location)
-			}
-			if tc.up != 0 {
-				last := s.mouseEvents[len(s.mouseEvents)-1]
-				if last.eventType != tc.up || last.location != clipped || s.buttons[last.button] {
-					t.Fatal(last)
+			s := &endpointSystem{fakeInputSystem: &fakeInputSystem{location: point{3, 6}}, observe: tc.observe}
+			waits := 0
+			b := newBackend(func() (inputSystem, error) { return s, nil }, func(d time.Duration) {
+				if d != 10*time.Millisecond {
+					t.Fatalf("unexpected observation delay: %v", d)
 				}
+				waits++
+			})
+			err := b.MoveSmoothChecked(4, 6, false, 0, 0)
+			if (err == nil) != tc.succeeded || (tc.cause != nil && !errors.Is(err, tc.cause)) ||
+				s.samples != tc.samples || waits != tc.samples-1 || s.postMouseCalls != 1 {
+				t.Fatalf("err=%v samples=%d waits=%d posts=%d", err, s.samples, waits, s.postMouseCalls)
 			}
 		})
-	}
-
-	observe, up := errors.New("cursor query failed"), errors.New("release rejected")
-	s := &endpointSystem{fakeInputSystem: &fakeInputSystem{buttons: map[uint32]bool{}}, afterMove: observe, releaseErr: up}
-	b := newBackend(func() (inputSystem, error) { return s, nil }, func(time.Duration) {})
-	err := b.Drag(4, 6, "right")
-	if !errors.Is(err, observe) || !errors.Is(err, up) || !errors.Is(err, ErrDragReleasePending) || !s.buttons[buttonRight] {
-		t.Fatalf("lost endpoint or release failure: %v", err)
-	}
-	s.locationErr, s.releaseErr = nil, nil
-	if err := b.Toggle("right", false); err != nil || s.buttons[buttonRight] {
-		t.Fatalf("cannot retry release: %v", err)
 	}
 }

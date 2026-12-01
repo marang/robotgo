@@ -26,8 +26,7 @@ var (
 	// ErrUnsupported reports an operation that Win32 cannot safely provide.
 	ErrUnsupported = errors.New("Pure-Go Windows input operation is unsupported")
 	// ErrOwnership reports an attempt to release or overwrite foreign input.
-	ErrOwnership          = errors.New("Pure-Go Windows input state is not owned by RobotGo")
-	ErrDragReleasePending = errors.New("owned Windows drag button release remains pending")
+	ErrOwnership = errors.New("Pure-Go Windows input state is not owned by RobotGo")
 
 	namedVirtualKeys = map[string]uint16{
 		"backspace": vkBack, "delete": vkDelete,
@@ -665,45 +664,8 @@ func (backend *Backend) Toggle(name string, down bool) error {
 	return backend.sendTrackedLocked([]trackedInput{trackedButtonInput(flag, down)})
 }
 
-// Drag is the checked single-step drag in virtual-screen coordinates.
-func (backend *Backend) Drag(x, y int, name string) error {
-	flag, key, err := mouseButton(name)
-	if err != nil {
-		return err
-	}
-	if err := validateCoordinate(x); err != nil {
-		return err
-	}
-	if err := validateCoordinate(y); err != nil {
-		return err
-	}
-	backend.mu.Lock()
-	defer backend.mu.Unlock()
-	if err := backend.mouseReadyLocked(); err != nil {
-		return err
-	}
-	return backend.dragLocked(int32(x), int32(y), flag, key, true, func() error {
-		return backend.system.SetCursorPosition(int32(x), int32(y))
-	})
-}
-
-func (backend *Backend) markDragReleaseLocked(flag uint32, result *error) {
-	if _, owned := backend.ownedButtons[flag]; owned && *result != nil {
-		*result = errors.Join(*result, ErrDragReleasePending)
-	}
-}
-
-// DragSmooth owns the left button for the complete legacy drag transaction.
+// DragSmooth owns the left button for the complete drag transaction.
 func (backend *Backend) DragSmooth(x, y int, lowDelay, highDelay float64) error {
-	return backend.dragSmooth(x, y, lowDelay, highDelay, false)
-}
-
-// DragSmoothChecked preflights and verifies the endpoint on the same button lease.
-func (backend *Backend) DragSmoothChecked(x, y int, lowDelay, highDelay float64) error {
-	return backend.dragSmooth(x, y, lowDelay, highDelay, true)
-}
-
-func (backend *Backend) dragSmooth(x, y int, lowDelay, highDelay float64, checked bool) error {
 	if !validSmoothDelayRange(lowDelay, highDelay) {
 		return fmt.Errorf("Pure-Go Windows invalid smooth-move delay range %g..%g ms", lowDelay, highDelay)
 	}
@@ -722,36 +684,16 @@ func (backend *Backend) dragSmooth(x, y int, lowDelay, highDelay float64, checke
 	if err != nil {
 		return err
 	}
-	return backend.dragLocked(int32(x), int32(y), mouseEventLeftDown, vkLButton, checked, func() error {
-		backend.sleep(dragStartDelay)
-		return backend.executeSmoothMoveLocked(plan)
-	})
-}
-
-// The physical button checked before acquisition is the same one tracked for
-// rollback and release. A failed preflight never acquires or releases a hold.
-func (backend *Backend) dragLocked(x, y int32, flag uint32, key uint16, checked bool, move func() error) (err error) {
-	if checked {
-		if err := backend.system.CheckPointerTarget(x, y); err != nil {
-			return err
-		}
-	}
-	if err := backend.buttonAvailableLocked(flag, key); err != nil {
+	if err := backend.buttonAvailableLocked(mouseEventLeftDown, vkLButton); err != nil {
 		return err
 	}
-	if checked {
-		defer backend.markDragReleaseLocked(flag, &err)
+	downErr := backend.sendTrackedLocked([]trackedInput{trackedButtonInput(mouseEventLeftDown, true)})
+	if downErr != nil {
+		return downErr
 	}
-	if err := backend.sendTrackedLocked([]trackedInput{trackedButtonInput(flag, true)}); err != nil {
-		return err
-	}
-	moveErr := move()
-	if checked && moveErr == nil {
-		// SetCursorPos can return success when the cursor is confined. Observe
-		// the result before releasing, even for an already-current target.
-		moveErr = backend.verifyPointerTargetLocked(x, y)
-	}
-	upErr := backend.sendTrackedLocked([]trackedInput{trackedButtonInput(flag, false)})
+	backend.sleep(dragStartDelay)
+	moveErr := backend.executeSmoothMoveLocked(plan)
+	upErr := backend.sendTrackedLocked([]trackedInput{trackedButtonInput(mouseEventLeftDown, false)})
 	return errors.Join(moveErr, upErr)
 }
 
