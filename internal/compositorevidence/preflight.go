@@ -144,7 +144,7 @@ func preflight(
 	if err := dependencies.socketReady(config.RuntimeDir, config.WaylandDisplay); err != nil {
 		return PreflightReport{}, fmt.Errorf("wayland socket check failed: %w", err)
 	}
-	sessionBusRequired := config.Cell != CellHyprlandWindow
+	sessionBusRequired := !config.Cell.requiresHyprland()
 	if sessionBusRequired && strings.TrimSpace(config.SessionBusAddress) == "" {
 		return PreflightReport{}, errors.New("session bus check failed")
 	}
@@ -153,9 +153,9 @@ func preflight(
 	if err != nil {
 		return PreflightReport{}, err
 	}
-	if config.Cell == CellHyprlandWindow {
+	if config.Cell.requiresHyprland() {
 		if compositor != "hyprland" {
-			return PreflightReport{}, errors.New("protected Hyprland window cell requires the pinned Hyprland image")
+			return PreflightReport{}, errors.New("protected Hyprland cell requires the pinned Hyprland image")
 		}
 	} else if config.Cell.NativeRequired() && compositor != "sway" {
 		return PreflightReport{}, errors.New("protected native Sway cells require the pinned Sway image")
@@ -286,11 +286,11 @@ func validatePreflightConfig(config PreflightConfig) error {
 		return errors.New("headless Sway isolation requires the wlroots lane")
 	}
 	if config.RequireHeadlessHyprland &&
-		(config.Lane != LaneWlroots || config.Cell != CellHyprlandWindow) {
-		return errors.New("headless Hyprland isolation requires the wlroots Hyprland window cell")
+		(config.Lane != LaneWlroots || !config.Cell.requiresHyprland()) {
+		return errors.New("headless Hyprland isolation requires the wlroots Hyprland cell")
 	}
-	if config.Cell == CellHyprlandWindow && !config.RequireHeadlessHyprland {
-		return errors.New("hyprland window evidence requires headless Hyprland isolation")
+	if config.Cell.requiresHyprland() && !config.RequireHeadlessHyprland {
+		return errors.New("headless Hyprland isolation is required for this evidence")
 	}
 	if config.RequireHeadlessHyprland {
 		if !strings.HasPrefix(config.VirtualDRMDevice, "/dev/dri/card") ||

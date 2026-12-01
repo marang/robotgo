@@ -40,29 +40,31 @@ const (
 	CellNativeCapture      Cell = "native-capture"
 	CellNativeWindow       Cell = "native-window"
 	CellHyprlandWindow     Cell = "hyprland-window"
+	CellHyprlandLocation   Cell = "hyprland-location"
 	CellNativeOutput       Cell = "native-output"
 	CellNativeOutputMulti  Cell = "native-output-multi"
 	CellPortalAvailability Cell = "portal-availability"
 )
 
 const (
-	remoteDesktopTestName   = "TestRemoteDesktopPortalRuntime"
-	remoteDesktopPackage    = "go.izoone.com/robotgo/input/portal"
-	remoteDesktopCommand    = "go test -count=1 -timeout=3m -tags=integration ./input/portal -run ^TestRemoteDesktopPortalRuntime$ -v"
-	screenCastTestName      = "TestPipeWireCapturePersistentSessionIntegration"
-	screenCastPackage       = "go.izoone.com/robotgo/screen/portal"
-	screenCastCommand       = "go test -count=1 -timeout=3m -tags=pipewire,integration ./screen/portal -run ^TestPipeWireCapturePersistentSessionIntegration$ -v"
-	swayPackage             = "go.izoone.com/robotgo"
-	swayCommandPrefix       = "go test -count=1 -timeout=2m -tags=wayland,swayintegration . -run ^"
-	swayCommandSuffix       = "$ -v"
-	swayInputTestName       = "TestSwayNativeInputRuntime"
-	swayCaptureTestName     = "TestSwayNativeCaptureRuntime"
-	swayWindowTestName      = "TestSwayNativeWindowRuntime"
-	hyprlandWindowTestName  = "TestHyprlandWindowRuntime"
-	swayOutputTestName      = "TestSwayNativeOutputRuntime"
-	swayOutputMultiTestName = "TestSwayNativeOutputMultiRuntime"
-	swayPortalTestName      = "TestSwayPortalAvailabilityRuntime"
-	hyprlandCommandPrefix   = "go test -asan -count=1 -timeout=2m -tags=wayland,hyprlandintegration . -run ^"
+	remoteDesktopTestName    = "TestRemoteDesktopPortalRuntime"
+	remoteDesktopPackage     = "go.izoone.com/robotgo/input/portal"
+	remoteDesktopCommand     = "go test -count=1 -timeout=3m -tags=integration ./input/portal -run ^TestRemoteDesktopPortalRuntime$ -v"
+	screenCastTestName       = "TestPipeWireCapturePersistentSessionIntegration"
+	screenCastPackage        = "go.izoone.com/robotgo/screen/portal"
+	screenCastCommand        = "go test -count=1 -timeout=3m -tags=pipewire,integration ./screen/portal -run ^TestPipeWireCapturePersistentSessionIntegration$ -v"
+	swayPackage              = "go.izoone.com/robotgo"
+	swayCommandPrefix        = "go test -count=1 -timeout=2m -tags=wayland,swayintegration . -run ^"
+	swayCommandSuffix        = "$ -v"
+	swayInputTestName        = "TestSwayNativeInputRuntime"
+	swayCaptureTestName      = "TestSwayNativeCaptureRuntime"
+	swayWindowTestName       = "TestSwayNativeWindowRuntime"
+	hyprlandWindowTestName   = "TestHyprlandWindowRuntime"
+	hyprlandLocationTestName = "TestHyprlandLocationRuntime"
+	swayOutputTestName       = "TestSwayNativeOutputRuntime"
+	swayOutputMultiTestName  = "TestSwayNativeOutputMultiRuntime"
+	swayPortalTestName       = "TestSwayPortalAvailabilityRuntime"
+	hyprlandCommandPrefix    = "go test -asan -count=1 -timeout=2m -tags=wayland,hyprlandintegration . -run ^"
 )
 
 var (
@@ -97,7 +99,7 @@ func ParseCell(value string) (Cell, error) {
 	cell := Cell(strings.ToLower(strings.TrimSpace(value)))
 	switch cell {
 	case CellRemoteDesktop, CellScreenCast, CellNativeInput,
-		CellNativeCapture, CellNativeWindow, CellHyprlandWindow, CellNativeOutput,
+		CellNativeCapture, CellNativeWindow, CellHyprlandWindow, CellHyprlandLocation, CellNativeOutput,
 		CellNativeOutputMulti,
 		CellPortalAvailability:
 		return cell, nil
@@ -133,7 +135,7 @@ func (cell Cell) ConsentRequired() bool {
 // NativeRequired reports whether the cell proves wlroots-native behavior.
 func (cell Cell) NativeRequired() bool {
 	switch cell {
-	case CellNativeInput, CellNativeCapture, CellNativeWindow, CellHyprlandWindow, CellNativeOutput,
+	case CellNativeInput, CellNativeCapture, CellNativeWindow, CellHyprlandWindow, CellHyprlandLocation, CellNativeOutput,
 		CellNativeOutputMulti:
 		return true
 	default:
@@ -162,11 +164,15 @@ func (cell Cell) TestSpec() (TestSpec, error) {
 		return swayTestSpec(swayCaptureTestName), nil
 	case CellNativeWindow:
 		return swayTestSpec(swayWindowTestName), nil
-	case CellHyprlandWindow:
+	case CellHyprlandWindow, CellHyprlandLocation:
+		name := hyprlandWindowTestName
+		if cell == CellHyprlandLocation {
+			name = hyprlandLocationTestName
+		}
 		return TestSpec{
 			Package: swayPackage,
-			Name:    hyprlandWindowTestName,
-			Command: hyprlandCommandPrefix + hyprlandWindowTestName + swayCommandSuffix,
+			Name:    name,
+			Command: hyprlandCommandPrefix + name + swayCommandSuffix,
 		}, nil
 	case CellNativeOutput:
 		return swayTestSpec(swayOutputTestName), nil
@@ -196,11 +202,15 @@ func (cell Cell) expectedWorkflow() string {
 	case CellNativeInput, CellNativeCapture, CellNativeWindow,
 		CellNativeOutput, CellNativeOutputMulti, CellPortalAvailability:
 		return "Sway E2E"
-	case CellHyprlandWindow:
+	case CellHyprlandWindow, CellHyprlandLocation:
 		return "Hyprland E2E"
 	default:
 		return ""
 	}
+}
+
+func (cell Cell) requiresHyprland() bool {
+	return cell == CellHyprlandWindow || cell == CellHyprlandLocation
 }
 
 func validateWorkflow(cell Cell, workflow string) error {

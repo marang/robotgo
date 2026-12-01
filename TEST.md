@@ -277,6 +277,9 @@ Native `SysScale` returns zero for an unavailable macOS mode or invalid mode
 widths, and for unavailable Windows DCs or nonpositive DPI. Existing `ScaleF`
 fallback behavior remains unchanged; Windows `ScaleX` keeps its zero failure
 sentinel rather than synthesizing a 96-DPI result.
+On Linux, `TestNativeScaleC/LINUX` uses Xlib's resource parser on synthetic
+X11 resources to check fractional DPI, invalid overrides and missing physical
+dimensions without opening a display.
 
 Default Linux screen tests use hermetic portal fixtures rather than persisting
 the developer's real desktop. Portal regression tests require temporary
@@ -1292,14 +1295,25 @@ success and failure. The hosted Sway job is safe for fork pull requests because
 it has read-only permissions, no credentials, no physical input devices, and no
 access to a developer or self-hosted desktop.
 
-The separate `Hyprland E2E` workflow proves compositor-specific active-window
-geometry on one GitHub-hosted `vkms` display. It loads and verifies exactly one
+The separate `Hyprland E2E` workflow checks compositor-specific active-window
+geometry and pointer observation on one GitHub-hosted `vkms` display. It
+loads and verifies exactly one
 virtual DRM card on the disposable host, passes only that card into a pinned
 Arch Linux container, and runs Hyprland without a network, `/dev/input`, render
 node, host display socket, writable checkout, or credentials. The test owns its
 `wev` fixture and verifies title, PID, exact bounds, legacy/error API parity,
 and explicit unsupported handle/client/PID-target contracts under
 AddressSanitizer and LeakSanitizer.
+
+The same isolated fixture places the virtual pointer at two known logical
+targets. Separate, fresh native-CGO and Pure-Go example processes must match
+the independent compositor query exactly. The separate `hyprland-location`
+artifact covers one scale-1 output at origin (0,0), not mixed-scale or
+negative-origin layouts or a mapping to screenshot pixels. Existing
+`hyprland-window` evidence keeps its original meaning. Local regression tests
+use private synthetic sockets only:
+`go test -run 'TestHyprland(Location|CursorReply)' .` (repeat with
+`-tags wayland` and `CGO_ENABLED=0`).
 
 Hosted kernel 7+ images provide the modules in `linux-modules`; older images
 still install the matching `linux-modules-extra` package. Package failures on

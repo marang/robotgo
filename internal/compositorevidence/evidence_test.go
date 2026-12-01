@@ -44,7 +44,7 @@ func validReport(lane Lane, cell Cell) PreflightReport {
 	if lane == LaneWlroots {
 		workflow = "Sway E2E"
 	}
-	if cell == CellHyprlandWindow {
+	if cell.requiresHyprland() {
 		compositor = "hyprland"
 		workflow = "Hyprland E2E"
 	}
@@ -106,6 +106,45 @@ func passedRawLog(spec TestSpec) []byte {
 			"PASS\n" +
 			"ok  \t" + spec.Package + "\t1.250s\n",
 	)
+}
+
+func TestHyprlandLocationDoesNotAcceptHistoricalWindowLog(t *testing.T) {
+	pointer, err := CellHyprlandLocation.TestSpec()
+	if err != nil || pointer.Name != "TestHyprlandLocationRuntime" {
+		t.Fatalf("pointer test identity = %+v, %v", pointer, err)
+	}
+	window, err := CellHyprlandWindow.TestSpec()
+	if err != nil || window.Name != "TestHyprlandWindowRuntime" {
+		t.Fatalf("historical identity = %+v, %v", window, err)
+	}
+	if _, err := parsePassedGoTest(passedRawLog(pointer), pointer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parsePassedGoTest(passedRawLog(window), window); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parsePassedGoTest(passedRawLog(window), pointer); err == nil {
+		t.Fatal("accepted window-only evidence as pointer observation")
+	}
+	for _, cell := range []Cell{CellHyprlandWindow, CellHyprlandLocation} {
+		dir, config := prepareFinalization(t, LaneWlroots, cell)
+		if _, err := Finalize(config); err != nil {
+			t.Fatal(err)
+		}
+		expect := VerifyExpectations{Commit: testCommit, Lane: LaneWlroots, Cell: cell,
+			Workflow: config.Workflow, RunID: config.RunID, RunAttempt: config.RunAttempt}
+		if _, err := VerifyDirectory(dir, expect); err != nil {
+			t.Fatal(err)
+		}
+		if cell == CellHyprlandWindow {
+			expect.Cell = CellHyprlandLocation
+		} else {
+			expect.Cell = CellHyprlandWindow
+		}
+		if _, err := VerifyDirectory(dir, expect); err == nil {
+			t.Fatal("accepted artifact for the wrong claim")
+		}
+	}
 }
 
 func TestSwayCellsHaveFixedEvidenceIdentity(t *testing.T) {

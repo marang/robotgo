@@ -194,18 +194,19 @@ func TestPublicInputValidationRunsBeforeBackendSelection(t *testing.T) {
 	}
 }
 
-func TestGetLocationColorPropagatesWaylandLocationError(t *testing.T) {
+func TestGetLocationColorUnsupportedWithoutWaylandLocation(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Wayland location failure is Linux-specific")
 	}
 	t.Setenv(envWaylandDisplay, "robotgo-location-color-test")
+	t.Setenv(envHyprlandSignature, "")
 	t.Setenv(envDisplay, "")
 	color, err := GetLocationColor()
 	if !errors.Is(err, ErrNotSupported) {
 		t.Fatalf("GetLocationColor error = %v, want ErrNotSupported", err)
 	}
 	if color != "" {
-		t.Fatalf("GetLocationColor color = %q after location failure, want empty", color)
+		t.Fatalf("GetLocationColor color = %q without a Wayland location, want empty", color)
 	}
 }
 

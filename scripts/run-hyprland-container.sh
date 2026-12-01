@@ -60,8 +60,7 @@ fi
 
 readonly container_name="robotgo-hyprland-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${mode}"
 readonly failure_reason_file="$RUNNER_TEMP/hyprland-hyprland-window-failure-reason"
-readonly container_runner_temp='/runner-temp'
-readonly evidence_directory_name='hyprland-e2e-hyprland-window'
+readonly container_runner_temp='/r'
 private_runner_temp=''
 cleanup() {
 	docker rm -f "$container_name" >/dev/null 2>&1 || true
@@ -140,18 +139,21 @@ elif ((status != 0)); then
 fi
 
 if ((status == 0)) && [[ "$mode" == 'normal' ]]; then
-	container_evidence="$private_runner_temp/$evidence_directory_name"
-	host_evidence="$RUNNER_TEMP/$evidence_directory_name"
-	if [[ -d "$container_evidence" && ! -L "$container_evidence" &&
-		! -e "$host_evidence" && ! -L "$host_evidence" ]]; then
-		mv -T -- "$container_evidence" "$host_evidence"
-	else
-		status=1
-		temporary_reason="$(mktemp "$RUNNER_TEMP/.hyprland-failure-reason.XXXXXX")"
-		printf '%s\n' 'container-transfer' >"$temporary_reason"
-		chmod 600 "$temporary_reason"
-		mv -T -- "$temporary_reason" "$failure_reason_file"
-	fi
+	for evidence_directory_name in hyprland-e2e-hyprland-window hyprland-e2e-hyprland-location; do
+		container_evidence="$private_runner_temp/$evidence_directory_name"
+		host_evidence="$RUNNER_TEMP/$evidence_directory_name"
+		if [[ -d "$container_evidence" && ! -L "$container_evidence" &&
+			! -e "$host_evidence" && ! -L "$host_evidence" ]]; then
+			mv -T -- "$container_evidence" "$host_evidence"
+		else
+			status=1
+			temporary_reason="$(mktemp "$RUNNER_TEMP/.hyprland-failure-reason.XXXXXX")"
+			printf '%s\n' 'container-transfer' >"$temporary_reason"
+			chmod 600 "$temporary_reason"
+			mv -T -- "$temporary_reason" "$failure_reason_file"
+			break
+		fi
+	done
 fi
 cleanup
 trap - EXIT INT TERM HUP

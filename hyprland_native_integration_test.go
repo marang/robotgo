@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -97,6 +98,47 @@ func TestHyprlandWindowRuntime(t *testing.T) {
 	fixture.close(t, true)
 }
 
+// Each fresh observer is a different process from the fixture injector. A
+// cached command, or an API that always returns the seat's initial location,
+// therefore cannot pass. Only synthetic points on the verified vkms output
+// are used; do not print coordinates in hosted evidence.
+func TestHyprlandLocationRuntime(t *testing.T) {
+	requireIsolatedHyprland(t)
+	defer CloseWaylandInput()
+	for _, point := range [][2]int{{320, 180}, {960, 540}} {
+		if err := moveVerifiedHyprlandFixturePointer(point[0], point[1], func(x, y int) error {
+			return MoveImmediateE(x, y)
+		}); err != nil {
+			t.Fatalf("could not verify or position the isolated fixture pointer: %v", err)
+		}
+		var expected string
+		for deadline := time.Now().Add(hyprlandFixtureWait); time.Now().Before(deadline); {
+			var oracle struct{ X, Y *int }
+			runHyprlandJSON(t, &oracle, "cursorpos")
+			// Normalization to the virtual pointer's integer extent can differ
+			// by one logical pixel. Both observers must still match exactly.
+			if oracle.X != nil && oracle.Y != nil &&
+				*oracle.X >= point[0]-1 && *oracle.X <= point[0]+1 &&
+				*oracle.Y >= point[1]-1 && *oracle.Y <= point[1]+1 {
+				expected = fmt.Sprintf("%d %d\n", *oracle.X, *oracle.Y)
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if expected == "" {
+			t.Fatal("independent pointer oracle did not confirm the known logical target")
+		}
+		for _, observer := range []string{"observe-cgo", "observe-purego"} {
+			ctx, cancel := context.WithTimeout(t.Context(), hyprlandFixtureWait)
+			got, err := exec.CommandContext(ctx, filepath.Join(os.Getenv(envHyprlandRuntimeDir), observer)).Output()
+			cancel()
+			if err != nil || string(got) != expected {
+				t.Fatalf("%s did not observe the fixture pointer", observer)
+			}
+		}
+	}
+}
+
 func requireIsolatedHyprland(t *testing.T) {
 	t.Helper()
 	checks := map[string]string{
@@ -112,6 +154,9 @@ func requireIsolatedHyprland(t *testing.T) {
 	}
 	if os.Getenv(envDisplay) != "" {
 		t.Fatal("isolated Hyprland contract requires DISPLAY to be unset")
+	}
+	if _, present := os.LookupEnv(cursorInheritedSocketEnv); present {
+		t.Fatal("isolated Hyprland contract requires WAYLAND_SOCKET to be unset")
 	}
 	if !strings.EqualFold(os.Getenv(envHyprlandDesktop), "hyprland") {
 		t.Fatal("isolated Hyprland contract requires the Hyprland desktop identity")

@@ -7,11 +7,10 @@ readonly script_dir
 # shellcheck source=hyprland-failure-stages.sh
 source "$script_dir/hyprland-failure-stages.sh"
 
-readonly runtime_prefix='robotgo-hyprland-runtime'
+# Leave room in sockaddr_un.sun_path for Hyprland's full instance signature.
+readonly runtime_prefix='robotgo-hyp-rt'
 readonly required_width=1280
 readonly required_height=720
-readonly cell='hyprland-window'
-readonly test_name='TestHyprlandWindowRuntime'
 readonly seatd_socket='/run/seatd.sock'
 
 if (($# != 0)); then
@@ -34,7 +33,7 @@ if [[ ! "$RUNNER_TEMP" = /* || "$RUNNER_TEMP" == / ]]; then
 	printf 'RUNNER_TEMP must be a non-root absolute path\n' >&2
 	exit 2
 fi
-readonly failure_reason_file="$RUNNER_TEMP/hyprland-$cell-failure-reason"
+readonly failure_reason_file="$RUNNER_TEMP/hyprland-hyprland-window-failure-reason"
 if [[ -e "$failure_reason_file" || -L "$failure_reason_file" ]]; then
 	printf 'Hyprland failure-reason path already exists\n' >&2
 	exit 2
@@ -200,6 +199,11 @@ for _ in {1..200}; do
 	if ((${#wayland_sockets[@]} == 1 && ${#instance_directories[@]} == 1)); then
 		export WAYLAND_DISPLAY="${wayland_sockets[0]##*/}"
 		export HYPRLAND_INSTANCE_SIGNATURE="${instance_directories[0]##*/}"
+		ipc_path="${instance_directories[0]}/.socket.sock"
+		if ((${#ipc_path} >= 108)); then
+			printf 'private compositor IPC path exceeds the Linux socket limit\n' >&2
+			exit 1
+		fi
 		if hyprctl monitors -j >/dev/null 2>&1; then
 			break
 		fi
@@ -250,62 +254,72 @@ else
 	evidence_ref="$GITHUB_REF"
 fi
 readonly evidence_ref
-readonly output_dir="$RUNNER_TEMP/hyprland-e2e-$cell"
+run_cell() {
+	local cell="$1" test_name="$2"
+	local output_dir="$RUNNER_TEMP/hyprland-e2e-$cell"
 
-failure_stage="$ROBOTGO_HYPRLAND_FAILURE_STAGE_PREFLIGHT"
-go run ./internal/cmd/compositorevidence preflight \
-	-lane wlroots \
-	-cell "$cell" \
-	-runner-temp "$RUNNER_TEMP" \
-	-output-dir "$output_dir" \
-	-commit "$ROBOTGO_APPROVED_COMMIT" \
-	-expected-commit "$ROBOTGO_APPROVED_COMMIT" \
-	-ref "$evidence_ref" \
-	-workflow "$ROBOTGO_EVIDENCE_WORKFLOW" \
-	-run-id "$GITHUB_RUN_ID" \
-	-run-attempt "$GITHUB_RUN_ATTEMPT" \
-	-output-count 1 \
-	-minimum-outputs 1 \
-	-require-headless-hyprland
+	failure_stage="$ROBOTGO_HYPRLAND_FAILURE_STAGE_PREFLIGHT"
+	go run ./internal/cmd/compositorevidence preflight \
+		-lane wlroots \
+		-cell "$cell" \
+		-runner-temp "$RUNNER_TEMP" \
+		-output-dir "$output_dir" \
+		-commit "$ROBOTGO_APPROVED_COMMIT" \
+		-expected-commit "$ROBOTGO_APPROVED_COMMIT" \
+		-ref "$evidence_ref" \
+		-workflow "$ROBOTGO_EVIDENCE_WORKFLOW" \
+		-run-id "$GITHUB_RUN_ID" \
+		-run-attempt "$GITHUB_RUN_ATTEMPT" \
+		-output-count 1 \
+		-minimum-outputs 1 \
+		-require-headless-hyprland
 
-failure_stage="$ROBOTGO_HYPRLAND_FAILURE_STAGE_INTEGRATION_TEST"
-# Keep cold-cache compiler diagnostics, which may contain private checkout
-# paths, out of the canonical evidence input. The private warm-up stream is
-# discarded on every exit path.
+	failure_stage="$ROBOTGO_HYPRLAND_FAILURE_STAGE_INTEGRATION_TEST"
+	setsid go test -asan -count=1 -timeout=2m -tags=wayland,hyprlandintegration . \
+		-run "^${test_name}$" -v >"$output_dir/raw-test.log" 2>&1 &
+	test_pid=$!
+	if wait "$test_pid"; then
+		test_status=0
+	else
+		test_status=$?
+	fi
+	terminate_group "$test_pid"
+	test_pid=''
+
+	if ((test_status == 0)); then
+		failure_stage="$ROBOTGO_HYPRLAND_FAILURE_STAGE_FINALIZE"
+	fi
+	go run ./internal/cmd/compositorevidence finalize \
+		-lane wlroots \
+		-cell "$cell" \
+		-runner-temp "$RUNNER_TEMP" \
+		-output-dir "$output_dir" \
+		-expected-commit "$ROBOTGO_APPROVED_COMMIT" \
+		-workflow "$ROBOTGO_EVIDENCE_WORKFLOW" \
+		-run-id "$GITHUB_RUN_ID" \
+		-run-attempt "$GITHUB_RUN_ATTEMPT" \
+		-test-exit-code "$test_status"
+	failure_stage="$ROBOTGO_HYPRLAND_FAILURE_STAGE_VERIFY"
+	go run ./internal/cmd/compositorevidence verify \
+		-lane wlroots \
+		-cell "$cell" \
+		-runner-temp "$RUNNER_TEMP" \
+		-output-dir "$output_dir" \
+		-expected-commit "$ROBOTGO_APPROVED_COMMIT" \
+		-workflow "$ROBOTGO_EVIDENCE_WORKFLOW" \
+		-run-id "$GITHUB_RUN_ID" \
+		-run-attempt "$GITHUB_RUN_ATTEMPT"
+	failure_stage="$ROBOTGO_HYPRLAND_FAILURE_STAGE_SUMMARY"
+	test -s "$output_dir/summary.md"
+}
+
+# Cold-cache compiler diagnostics may contain private paths. Expose which
+# build failed through the allowlisted stage, not its raw output.
+failure_stage="$ROBOTGO_HYPRLAND_FAILURE_STAGE_BUILD_NATIVE_TEST"
 go test -asan -run '^$' -tags=wayland,hyprlandintegration . >/dev/null 2>&1
-setsid go test -asan -count=1 -timeout=2m -tags=wayland,hyprlandintegration . \
-	-run "^${test_name}$" -v >"$output_dir/raw-test.log" 2>&1 &
-test_pid=$!
-if wait "$test_pid"; then
-	test_status=0
-else
-	test_status=$?
-fi
-terminate_group "$test_pid"
-test_pid=''
-
-if ((test_status == 0)); then
-	failure_stage="$ROBOTGO_HYPRLAND_FAILURE_STAGE_FINALIZE"
-fi
-go run ./internal/cmd/compositorevidence finalize \
-	-lane wlroots \
-	-cell "$cell" \
-	-runner-temp "$RUNNER_TEMP" \
-	-output-dir "$output_dir" \
-	-expected-commit "$ROBOTGO_APPROVED_COMMIT" \
-	-workflow "$ROBOTGO_EVIDENCE_WORKFLOW" \
-	-run-id "$GITHUB_RUN_ID" \
-	-run-attempt "$GITHUB_RUN_ATTEMPT" \
-	-test-exit-code "$test_status"
-failure_stage="$ROBOTGO_HYPRLAND_FAILURE_STAGE_VERIFY"
-go run ./internal/cmd/compositorevidence verify \
-	-lane wlroots \
-	-cell "$cell" \
-	-runner-temp "$RUNNER_TEMP" \
-	-output-dir "$output_dir" \
-	-expected-commit "$ROBOTGO_APPROVED_COMMIT" \
-	-workflow "$ROBOTGO_EVIDENCE_WORKFLOW" \
-	-run-id "$GITHUB_RUN_ID" \
-	-run-attempt "$GITHUB_RUN_ATTEMPT"
-failure_stage="$ROBOTGO_HYPRLAND_FAILURE_STAGE_SUMMARY"
-test -s "$output_dir/summary.md"
+run_cell hyprland-window TestHyprlandWindowRuntime
+failure_stage="$ROBOTGO_HYPRLAND_FAILURE_STAGE_BUILD_CGO_OBSERVER"
+CGO_ENABLED=1 go build -tags wayland -o "$runtime_dir/observe-cgo" ./examples/hyprland_location >/dev/null 2>&1
+failure_stage="$ROBOTGO_HYPRLAND_FAILURE_STAGE_BUILD_PUREGO_OBSERVER"
+CGO_ENABLED=0 go build -o "$runtime_dir/observe-purego" ./examples/hyprland_location >/dev/null 2>&1
+run_cell hyprland-location TestHyprlandLocationRuntime
