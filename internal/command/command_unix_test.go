@@ -338,7 +338,10 @@ func TestOutputCancellationTerminatesProcessGroup(t *testing.T) {
 	backend := writeTestCommand(t, `#!/bin/sh
 /bin/sleep 5 &
 child=$!
-printf '%s %s' "$$" "$child" > "$ROBOTGO_COMMAND_TEST_PGID"
+# The parent polls for the final path before canceling the process group.
+# Publish it only after both PIDs are written and the output is closed.
+printf '%s %s' "$$" "$child" > "$ROBOTGO_COMMAND_TEST_PGID.tmp" &&
+  /bin/mv "$ROBOTGO_COMMAND_TEST_PGID.tmp" "$ROBOTGO_COMMAND_TEST_PGID" || exit 1
 wait
 `)
 	processes := testProcesses{}

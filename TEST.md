@@ -1310,14 +1310,25 @@ success and failure. The hosted Sway job is safe for fork pull requests because
 it has read-only permissions, no credentials, no physical input devices, and no
 access to a developer or self-hosted desktop.
 
-The separate `Hyprland E2E` workflow proves compositor-specific active-window
-geometry on one GitHub-hosted `vkms` display. It loads and verifies exactly one
+The separate `Hyprland E2E` workflow checks compositor-specific active-window
+geometry and pointer observation on one GitHub-hosted `vkms` display. It
+loads and verifies exactly one
 virtual DRM card on the disposable host, passes only that card into a pinned
 Arch Linux container, and runs Hyprland without a network, `/dev/input`, render
 node, host display socket, writable checkout, or credentials. The test owns its
 `wev` fixture and verifies title, PID, exact bounds, legacy/error API parity,
 and explicit unsupported handle/client/PID-target contracts under
 AddressSanitizer and LeakSanitizer.
+
+The same isolated fixture places the virtual pointer at two known logical
+targets. Separate, fresh native-CGO and Pure-Go example processes must match
+the independent compositor query exactly. The separate `hyprland-location`
+artifact covers one scale-1 output at origin (0,0), not mixed-scale or
+negative-origin layouts or a mapping to screenshot pixels. Existing
+`hyprland-window` evidence keeps its original meaning. Local regression tests
+use private synthetic sockets only:
+`go test -run 'TestHyprland(Location|CursorReply)' .` (repeat with
+`-tags wayland` and `CGO_ENABLED=0`).
 
 Hosted kernel 7+ images provide the modules in `linux-modules`; older images
 still install the matching `linux-modules-extra` package. Package failures on
@@ -1428,9 +1439,19 @@ contract, binds the disposable account to that session through AccountsService,
 sets a fixed US XKB input source for the virtual keyboard, and rejects both
 generic `gnome-session` and `ubuntu-desktop-minimal`. The KDE image likewise
 installs the explicit Plasma Workspace/Wayland contract and rejects
-`plasma-desktop`. This avoids pulling unrelated applications and services
-through the throttled, reproducibility-pinned snapshot while retaining the
-real desktop sessions under test. The large kernel-extra package remains
+`plasma-desktop`. For both desktops, the timestamped Ubuntu snapshot in the
+manifest is the only source of package indexes: its signed Release metadata
+determines which versions and hashes APT may install. The kernel.org Ubuntu
+mirror supplies package bytes, not indexes. Each install downloads its full
+package set before invoking dpkg. If acquisition fails, the installer keeps
+verified archives. For missing packages with a reviewed Launchpad Librarian
+file ID for this snapshot, it tries that ID within a shared 90-second budget.
+Only bytes matching the signed APT selection's size and SHA-256 enter the
+cache. APT then fetches any remaining bytes from the timestamped snapshot
+with one transient retry. A missing signed index cannot be replaced by a file
+ID. Installation runs once, without downloading, after all archives verify.
+This applies only while building the image; it does not grant network access
+to the running test session. The large kernel-extra package remains
 version- and SHA-256-pinned but is fetched first from an Ubuntu-listed HTTPS
 mirror with a shorter budget, then from its immutable Launchpad artifact URL
 as a verified fallback, instead of the throttled snapshot. Partial and
@@ -1438,6 +1459,19 @@ installed archives are removed from temporary guest storage. APT downloads
 only signed package indexes, omitting translations, desktop metadata, and
 command-not-found indexes that cannot affect the pinned headless image package
 set.
+
+To exercise package acquisition without building a desktop, run the signed
+offline fixture as a non-root Linux user with GnuPG, Bubblewrap (unprivileged
+namespaces enabled), rootless Podman and a local `ubuntu:24.04` image. The
+one-use signing key stays in a private tmpfs. The test does not pull the image
+or use the host network:
+
+```bash
+CGO_ENABLED=0 ROBOTGO_REQUIRE_NOBLE_APT_FIXTURE=1 go test -count=1 -run '^TestOfflineNobleSnapshotAPT$' ./scripts
+```
+
+This checks the package trust and cleanup rules. It does not measure mirror
+speed or replace any of the four hosted single-output portal gates.
 
 The reproducible images, hosted supervisor, independent consent drivers,
 exact-tree transfer, and mandatory cleanup checks are documented in

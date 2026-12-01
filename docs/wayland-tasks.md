@@ -3,7 +3,9 @@ Wayland Support — Remaining Tasks
 Current implementation baseline:
 
 - Display server detection (`x11`/`wayland`) is in place.
-- Mouse and key input have Wayland backends.
+- Mouse and key input have Wayland backends. On Hyprland, Linux CGO and
+  Pure-Go can read the global logical pointer position through authenticated
+  compositor IPC. Other Wayland sessions still report unsupported observation.
 - Text clipboard access selects native `wl-copy`/`wl-paste` in Wayland sessions,
   including without X11. Regular/primary selections stay explicit; failures do
   not fall back to X11 or another selection. Writes require wl-clipboard 2.3.0+

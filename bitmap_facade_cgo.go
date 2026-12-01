@@ -16,15 +16,6 @@ func GetPixelColor(x, y int, displayId ...int) (string, error) {
 	return PadHex(c), nil
 }
 
-// GetLocationColor gets the color of the current mouse location.
-func GetLocationColor(displayId ...int) (string, error) {
-	x, y, err := LocationE()
-	if err != nil {
-		return "", err
-	}
-	return GetPixelColor(x, y, displayId...)
-}
-
 // FreeBitmapArr free and dealloc the C bitmap array
 func FreeBitmapArr(bit ...CBitmap) {
 	for i := 0; i < len(bit); i++ {

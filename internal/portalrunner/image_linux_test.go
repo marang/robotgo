@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -132,6 +133,20 @@ func TestComputeImageIdentityBindsEveryBuildInput(t *testing.T) {
 	}
 	if secondID == thirdID {
 		t.Fatal("builder input change did not change image identity")
+	}
+	if err := os.WriteFile(filepath.Join(repositoryRoot, sharedSnapshotAPT), []byte("updated acquisition\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fourthID, _, _, err := computeImageIdentity(manifestPath, repositoryRoot, guestRoot, portalLaneGNOME)
+	if err != nil || fourthID == thirdID {
+		t.Fatalf("shared package acquisition change did not invalidate the image: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repositoryRoot, sharedAPTLocators), []byte("updated locator\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fifthID, _, _, err := computeImageIdentity(manifestPath, repositoryRoot, guestRoot, portalLaneGNOME)
+	if err != nil || fifthID == fourthID {
+		t.Fatalf("shared package locator change did not invalidate the image: %v", err)
 	}
 }
 
@@ -748,6 +763,19 @@ func TestRepositoryKDEGuestActivatesPortalFrontendAndBackend(t *testing.T) {
 func TestRepositoryGuestProvisioningRetriesBoundedDownloads(t *testing.T) {
 	t.Parallel()
 
+	helper, err := os.ReadFile(filepath.Join("..", "..", sharedSnapshotAPT))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []string{
+		"Acquire::Retries=5", "Acquire::Languages=none", "Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false",
+		"Acquire::IndexTargets::deb::CNF::DefaultEnabled=false", "Acquire::http::Timeout=30",
+		"Acquire::https::Timeout=30", "DPkg::Lock::Timeout=60", "--error-on=any update",
+	} {
+		if !strings.Contains(string(helper), required) {
+			t.Errorf("shared installer omits %q", required)
+		}
+	}
 	for _, desktop := range []string{"gnome", "kde"} {
 		desktop := desktop
 		t.Run(desktop, func(t *testing.T) {
@@ -767,15 +795,9 @@ func TestRepositoryGuestProvisioningRetriesBoundedDownloads(t *testing.T) {
 			}
 			script := string(data)
 			for _, required := range []string{
-				"Acquire::Retries=5",
-				"Acquire::Languages=none",
-				"Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false",
-				"Acquire::IndexTargets::deb::CNF::DefaultEnabled=false",
-				"Acquire::http::Timeout=30",
-				"Acquire::https::Timeout=30",
-				"DPkg::Lock::Timeout=60",
-				`apt-get "${apt_options[@]}" update`,
-				`apt-get "${apt_options[@]}" install`,
+				`source "$(dirname "$0")/../snapshot-apt.sh"`,
+				`with_snapshot_apt "$apt_snapshot" https://mirrors.edge.kernel.org/ubuntu/`,
+				"snapshot_apt_install ca-certificates curl",
 				`--connect-timeout 15 --max-time "$maximum_time"`,
 				`--retry 5 --retry-delay 2 --retry-max-time "$maximum_time"`,
 				"--retry-all-errors",
@@ -786,8 +808,8 @@ func TestRepositoryGuestProvisioningRetriesBoundedDownloads(t *testing.T) {
 				"f445185d1664025f4ea95d24757baf398fd4a47b6caadcf1bd3b15a1205929f6",
 				`"$kernel_modules_url" "$kernel_modules_sha256" "$kernel_archive" 180`,
 				"'.packages[] | select(. != $package)'",
-				`install -y --no-install-recommends "$kernel_archive"`,
-				`trap 'rm -f -- "$kernel_archive"' EXIT`,
+				`snapshot_apt_install "${packages[@]}" "$kernel_archive"`,
+				`local kernel_archive="$snapshot_apt_dir/${kernel_modules_url##*/}"`,
 			} {
 				if !strings.Contains(script, required) {
 					t.Errorf(
@@ -801,9 +823,48 @@ func TestRepositoryGuestProvisioningRetriesBoundedDownloads(t *testing.T) {
 	}
 }
 
+func TestRepositorySnapshotPackageLocators(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join("..", "..")
+	data, err := os.ReadFile(filepath.Join(root, sharedAPTLocators))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, records, ok := strings.Cut(string(data), "\n")
+	if !ok || records == "" {
+		t.Fatal("package locator table has no snapshot or records")
+	}
+	for _, desktop := range []string{portalLaneGNOME, portalLaneKDE} {
+		m, err := LoadManifest(filepath.Join(root, "infrastructure", "portal-runner", desktop, "manifest.json"))
+		if err != nil || m.APTSnapshot != scope {
+			t.Fatalf("%s package locator table does not select its APT snapshot: %v", desktop, err)
+		}
+	}
+	row := regexp.MustCompile(`^([a-z0-9][a-z0-9.+-]*_[0-9A-Za-z.+~-]+_(?:amd64|all)\.deb)\t([1-9][0-9]{0,15})$`)
+	prev := ""
+	ids := make(map[string]bool)
+	for line := range strings.SplitSeq(strings.TrimSuffix(records, "\n"), "\n") {
+		m := row.FindStringSubmatch(line)
+		if m == nil || m[1] <= prev || ids[m[2]] {
+			t.Fatalf("malformed, duplicate, or unsorted package locator: %q", line)
+		}
+		prev, ids[m[2]] = m[1], true
+	}
+}
+
 func writeImageIdentityFixture(t *testing.T, repositoryRoot, guestRoot string) {
 	t.Helper()
 
+	shared := filepath.Join(repositoryRoot, sharedSnapshotAPT)
+	if err := os.MkdirAll(filepath.Dir(shared), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shared, []byte("acquisition\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repositoryRoot, sharedAPTLocators), []byte("locators\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(
 		filepath.Join(repositoryRoot, "internal", "portalrunner"),
 		0o700,
