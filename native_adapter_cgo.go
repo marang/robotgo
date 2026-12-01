@@ -51,6 +51,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"time"
 	"unsafe"
 
 	"github.com/vcaesar/tt"
@@ -643,7 +644,29 @@ func nativeCheckSmoothEndpoint(x, y int) error {
 }
 
 func nativeObservePointerEndpoint(x, y int) error {
-	return nativeMouseStatusError(C.rg_observe_pointer_endpoint(C.MMPointInt32Make(C.int32_t(x), C.int32_t(y))), "observe pointer endpoint")
+	point := C.MMPointInt32Make(C.int32_t(x), C.int32_t(y))
+	sample := func() (bool, error) {
+		status := C.rg_observe_pointer_endpoint(point)
+		return status == C.ROBOTGO_MOUSE_INJECTION_FAILED, nativeMouseStatusError(status, "observe pointer endpoint")
+	}
+	if runtime.GOOS == "darwin" {
+		return observeQuartzEndpoint(sample, time.Sleep)
+	}
+	_, err := sample()
+	return err
+}
+
+// Quartz posts asynchronously. Recheck only observations, never post twice.
+// Permission and other permanent errors still fail on the first observation.
+func observeQuartzEndpoint(sample func() (retry bool, err error), wait func(time.Duration)) error {
+	const maxSamples, interval = 20, 10 * time.Millisecond
+	for i := 1; ; i++ {
+		retry, err := sample()
+		if !retry || err == nil || i == maxSamples {
+			return err
+		}
+		wait(interval)
+	}
 }
 
 func nativeDesktopButtonAvailable(button string) error {
@@ -654,7 +677,13 @@ func (p checkedNativeSmoothPlan) run(drag bool) error {
 	backend := C.rg_smooth_backend{wayland: C.bool(p.waylandDelta), relative: C.bool(p.waylandDelta), drag: C.bool(drag), button: C.LEFT_BUTTON}
 	status := C.rg_run_smooth(C.MMPointInt32Make(C.int32_t(p.startX), C.int32_t(p.startY)),
 		C.MMPointInt32Make(C.int32_t(p.endX), C.int32_t(p.endY)), C.double(p.options.low), C.double(p.options.high), backend)
-	return nativeMouseStatusError(status, "smooth pointer motion")
+	if err := nativeMouseStatusError(status, "smooth pointer motion"); err != nil {
+		return err
+	}
+	if runtime.GOOS == "darwin" {
+		return nativeObservePointerEndpoint(p.endX, p.endY)
+	}
+	return nil
 }
 
 func nativeCheckedSmoothStep(x, y int, button string, server DisplayServer) error {

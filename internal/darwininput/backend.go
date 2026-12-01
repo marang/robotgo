@@ -324,7 +324,7 @@ func (backend *Backend) moveSmooth(x, y int, relative bool, lowDelay, highDelay 
 	if err := backend.executeSmoothMoveLocked(system, plan, eventMouseMoved, buttonLeft); err != nil || !checked {
 		return err
 	}
-	_, err = observedEndpoint(system, plan.endpoint(), point{})
+	_, err = backend.observedEndpoint(system, plan.endpoint(), point{})
 	return err
 }
 
@@ -332,17 +332,25 @@ func (p smoothMovePlan) endpoint() point {
 	return point{X: float64(p.targetX), Y: float64(p.targetY)}
 }
 
-// A Quartz up event carries coordinates. Prefer the actual cursor on a
-// clipped move; if it cannot be read, use the last observed starting point.
-func observedEndpoint(s inputSystem, target, fallback point) (point, error) {
-	actual, err := checkedQuartzPosition(s)
-	if err != nil {
-		return fallback, err
+// Quartz posts asynchronously. Allow a bounded observation delay, without
+// submitting any event again. A release carrying coordinates should use the
+// actual cursor on a clipped move, or the last sample if observation fails.
+func (backend *Backend) observedEndpoint(s inputSystem, target, fallback point) (point, error) {
+	const maxSamples, interval = 20, 10 * time.Millisecond
+	for i := 1; ; i++ {
+		actual, err := checkedQuartzPosition(s)
+		if err != nil {
+			return fallback, err
+		}
+		if actual == target {
+			return actual, nil
+		}
+		if i == maxSamples {
+			return actual, errors.New("pointer did not reach the requested Quartz endpoint")
+		}
+		fallback = actual
+		backend.sleep(interval)
 	}
-	if actual != target {
-		return actual, errors.New("pointer did not reach the requested Quartz endpoint")
-	}
-	return actual, nil
 }
 
 func checkedQuartzPosition(s inputSystem) (point, error) {
@@ -527,7 +535,7 @@ func (backend *Backend) Drag(x, y int, name string) (err error) {
 	}
 	defer backend.markDragReleaseLocked(button, &err)
 	moveErr := system.PostMouse(button.dragType, target, button.code, 1)
-	actual, observeErr := observedEndpoint(system, target, start)
+	actual, observeErr := backend.observedEndpoint(system, target, start)
 	return errors.Join(moveErr, observeErr, backend.releaseLocked(system, button, actual, 1))
 }
 
@@ -575,7 +583,7 @@ func (backend *Backend) dragSmooth(x, y int, lowDelay, highDelay float64, checke
 	moveErr := backend.executeSmoothMoveLocked(system, plan, button.dragType, button.code)
 	releaseLocation := plan.endpoint()
 	if checked {
-		actual, observeErr := observedEndpoint(system, releaseLocation, start)
+		actual, observeErr := backend.observedEndpoint(system, releaseLocation, start)
 		return errors.Join(moveErr, observeErr, backend.releaseLocked(system, button, actual, 1))
 	}
 	if moveErr != nil {

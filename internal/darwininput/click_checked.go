@@ -48,12 +48,8 @@ func (backend *Backend) MoveClickChecked(p pointerclick.Plan) error {
 		backend.lastLocation, backend.hasLocation = target, true
 	}
 	return p.Pulses(backend.sleep, doubleClickGap, func(count int) error {
-		pos, err := s.CursorPosition()
-		if err != nil {
+		if _, err := backend.observedEndpoint(s, target, point{}); err != nil {
 			return err
-		}
-		if pos != target {
-			return errors.New("pointer did not remain at the requested Quartz click target")
 		}
 		if err = backend.buttonAvailableLocked(s, button); err != nil {
 			return err

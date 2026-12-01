@@ -11,6 +11,46 @@ import (
 
 func (*fakeInputSystem) CheckPointerTarget(point) error { return nil }
 
+type staleQuartzObservation struct {
+	*fakeInputSystem
+	stale bool
+}
+
+func (s *staleQuartzObservation) CursorPosition() (point, error) {
+	// The first read after a move can still return the old cursor.
+	if s.stale && s.location == (point{4, 6}) {
+		s.stale = false
+		return point{3, 6}, nil
+	}
+	return s.fakeInputSystem.CursorPosition()
+}
+
+func TestCheckedQuartzWaitsForObservationWithoutReposting(t *testing.T) {
+	for _, name := range []string{"smooth", "move and click"} {
+		t.Run(name, func(t *testing.T) {
+			s := &staleQuartzObservation{&fakeInputSystem{location: point{3, 6}, buttons: make(map[uint32]bool)}, true}
+			var waits int
+			b := newBackend(func() (inputSystem, error) { return s, nil }, func(delay time.Duration) {
+				if delay == 10*time.Millisecond {
+					waits++
+				}
+			})
+			run := func() error { return b.MoveSmoothChecked(4, 6, false, 0, 0) }
+			wantPosts := 1
+			if name == "move and click" {
+				run = func() error { return b.MoveClickChecked(pointerclick.Plan{X: 4, Y: 6, Button: "left"}) }
+				wantPosts = 3
+			}
+			if err := run(); err != nil {
+				t.Fatal(err)
+			}
+			if waits != 1 || s.postMouseCalls != wantPosts {
+				t.Fatalf("posts=%d waits=%d; want %d posts and one wait", s.postMouseCalls, waits, wantPosts)
+			}
+		})
+	}
+}
+
 func TestCheckedQuartzClickPreservesTimingAndNativeClickCounts(t *testing.T) {
 	s := &fakeInputSystem{buttons: make(map[uint32]bool)}
 	var delays []time.Duration

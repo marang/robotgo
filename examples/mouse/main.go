@@ -12,6 +12,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 
 	"go.izoone.com/robotgo"
@@ -32,10 +33,14 @@ func move() error {
 
 	// drag mouse with smooth
 	if err := robotgo.DragSmoothE(10, 10); err != nil {
-		return err
-	}
-	if err := robotgo.DragSmoothE(100, 200, 1.0, 100.0); err != nil {
-		return err
+		if !errors.Is(err, robotgo.ErrNotSupported) {
+			return err
+		}
+		fmt.Println("Checked drag unavailable on this backend:", err)
+	} else {
+		if err := robotgo.DragSmoothE(100, 200, 1.0, 100.0); err != nil {
+			return err
+		}
 	}
 
 	// smooth move the mouse to 100, 200
