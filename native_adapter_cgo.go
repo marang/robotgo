@@ -12,6 +12,7 @@ package robotgo
 #endif
 
 #cgo linux CFLAGS: -I/usr/src
+#cgo linux,!wayland CFLAGS: -D_GNU_SOURCE
 #cgo linux,!wayland LDFLAGS: -L/usr/src -lm -lX11 -lXtst
 #cgo linux,wayland LDFLAGS: -L/usr/src -lm
 #cgo windows LDFLAGS: -lgdi32 -luser32

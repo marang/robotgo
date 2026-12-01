@@ -27,6 +27,27 @@ type bitmapStringPayload struct {
 	Data          string `json:"data"`
 }
 
+// GetLocationColor samples the pixel under the pointer. On Wayland, observed
+// logical coordinates do not identify a pixel across capture backends.
+func GetLocationColor(displayID ...int) (string, error) {
+	if waylandLocationSelected() {
+		return "", fmt.Errorf("%w: cannot map the Wayland pointer to a capture pixel", ErrNotSupported)
+	}
+	return getLocationColorWith(displayID, LocationE, GetPixelColor)
+}
+
+func getLocationColorWith(
+	displayID []int,
+	location func() (int, int, error),
+	pixelColor func(int, int, ...int) (string, error),
+) (string, error) {
+	x, y, err := location()
+	if err != nil {
+		return "", err
+	}
+	return pixelColor(x, y, displayID...)
+}
+
 // NewBitmap validates and copies raw pixel data into a RobotGo-owned Bitmap.
 // Use this constructor instead of assigning ImgBuf to arbitrary memory.
 func NewBitmap(data []byte, width, height, bytewidth int, bitsPixel, bytesPerPixel uint8) (Bitmap, error) {

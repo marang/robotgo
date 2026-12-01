@@ -780,9 +780,25 @@ Successful non-CGO capture reports `BackendX11` on supported X11 systems,
 `BackendPortal` on Linux/Wayland, and `BackendPureGo` on other supported
 Pure-Go platforms.
 
-Global pointer position and global foreign-window control are not universally
-available in Wayland core. `LocationE` and unsupported window operations return
-`ErrNotSupported`. Sway, Hyprland, and some wlroots environments have partial
+On Linux Wayland, `LocationE()` can read the active Hyprland compositor's
+signed global **logical** coordinates, in both CGO and Pure-Go builds.
+It checks that the display and the instance request socket under the private
+`XDG_RUNTIME_DIR` have the same user and compositor PID. Other compositors,
+unverifiable endpoints (including inherited `WAYLAND_SOCKET` descriptors),
+and malformed replies return an error matching `ErrNotSupported`. The query
+does not move the pointer, use cached input, or open a portal or X11 display.
+See [the one-shot example](examples/hyprland_location/main.go).
+These coordinates are not capture pixel offsets: output origins, scales and
+transforms may differ from the captured image. On Wayland, `GetLocationColor`
+returns `ErrNotSupported` without capturing or requesting portal consent, even
+when `LocationE` succeeds. Explicit pixel and capture APIs are unchanged.
+If the environment indicates a Wayland session but the CGO input backend
+selects X11, `MoveSmoothRelative` and `ScrollRelative` send no input:
+the observed and target coordinate systems cannot be matched.
+
+Global foreign-window control is not universally available in Wayland core;
+unsupported window operations return `ErrNotSupported`. Sway, Hyprland,
+and some wlroots environments have partial
 window support through compositor-specific tools; inspect capabilities instead
 of assuming parity with X11. Hyprland window mutations query
 `hyprctl status -j` and select the active `hyprlang` or Lua dispatcher syntax;
@@ -909,6 +925,9 @@ In CGO-enabled macOS and Windows builds, `SysScale` returns `0` when a
 display-mode/device-context query is unavailable or returns invalid widths/DPI.
 Windows `ScaleX` keeps `0` as its failure sentinel. Valid scales, display-ID
 selection, and the existing `ScaleF` fallback remain unchanged.
+On native X11, a positive finite `Xft.dpi` overrides the display's physical
+DPI. Invalid resource values leave the physical DPI in effect; if neither
+source is usable, the scale is 1.
 
 Use `CaptureImg()` with no arguments for a full-screen capture. Region capture
 requires at least `x, y, width, height`; partial argument lists, non-positive

@@ -162,15 +162,15 @@ func MoveRelativeE(x, y int) error {
 	return nil
 }
 
-// LocationE returns the current pointer position. Native Wayland does not
-// expose a trustworthy global pointer location, so it returns ErrNotSupported
-// instead of presenting the last injected position as an observation.
+// LocationE returns the observed pointer position. On Wayland, only an
+// authenticated Hyprland session can report global logical coordinates.
 func LocationE() (int, int, error) {
+	if waylandLocationSelected() {
+		return waylandPointerLocation()
+	}
 	unlock := func() {}
 	if runtime.GOOS == "linux" {
 		switch selectedDisplayServer() {
-		case DisplayServerWayland:
-			return 0, 0, fmt.Errorf("%w: global pointer location is not exposed by Wayland", ErrNotSupported)
 		case DisplayServerX11:
 		default:
 			return 0, 0, fmt.Errorf("%w: no supported display server is selected", ErrNotSupported)

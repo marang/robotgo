@@ -250,7 +250,7 @@ func GetLinuxCapabilities() LinuxCapabilities {
 				Fallback:  false,
 				Backend:   "wayland-virtual-pointer",
 				Reason:    "zwlr_virtual_pointer_v1 is available",
-				Notes:     "mouse injection available; Wayland does not expose the real global cursor position",
+				Notes:     "mouse injection available; global position requires verified Hyprland compositor IPC",
 			}
 		} else if portalErr := RemoteDesktopInputReady(RemoteDesktopPointer); portalErr == nil {
 			c.Mouse = FeatureCapability{
@@ -258,7 +258,7 @@ func GetLinuxCapabilities() LinuxCapabilities {
 				Fallback:  true,
 				Backend:   "portal-remote-desktop",
 				Reason:    "active RemoteDesktop portal session grants pointer input",
-				Notes:     "relative motion, button, and scroll fallback is active; global position remains unavailable",
+				Notes:     "relative motion, button, and scroll fallback is active; the portal cannot observe global position",
 			}
 		} else {
 			c.Mouse = FeatureCapability{

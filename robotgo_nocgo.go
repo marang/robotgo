@@ -909,6 +909,9 @@ func ScrollDir(amount int, direction ...interface{}) {
 }
 func Location() (int, int) { x, y, _ := LocationE(); return x, y }
 func LocationE() (int, int, error) {
+	if waylandLocationSelected() {
+		return waylandPointerLocation()
+	}
 	var x, y int
 	used, err := withPureGoInputBackend(func(backend pureGoInputBackend) error {
 		var locationErr error

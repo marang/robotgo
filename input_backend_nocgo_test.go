@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -125,6 +126,12 @@ func zeroInputDelays(t *testing.T) {
 }
 
 func TestNonCGOInputDispatchUsesSelectedPlatformBackend(t *testing.T) {
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("WAYLAND_SOCKET", "")
+	if err := os.Unsetenv("WAYLAND_SOCKET"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_SESSION_TYPE", "")
 	backend := &fakePureGoInputBackend{location: Point{X: -12, Y: 34}}
 	installFakePureGoInputBackend(t, backend)
 	zeroInputDelays(t)

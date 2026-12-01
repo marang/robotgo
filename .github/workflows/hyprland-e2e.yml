@@ -133,7 +133,7 @@ jobs:
           fi
           test "$reason" = \
             'isolated Hyprland evidence failed at sanitized stage: induced-failure'
-          if compgen -G "$RUNNER_TEMP/robotgo-hyprland-runtime.*" >/dev/null; then
+          if compgen -G "$RUNNER_TEMP/robotgo-hyp-rt.*" >/dev/null; then
             echo 'induced failure retained an isolated Hyprland runtime' >&2
             exit 1
           fi
@@ -162,17 +162,19 @@ jobs:
             echo 'isolated Hyprland evidence failed; private runtime output was removed' >&2
             exit "$status"
           fi
-          go run ./internal/cmd/compositorevidence verify \
-            -lane wlroots \
-            -cell hyprland-window \
-            -runner-temp "$RUNNER_TEMP" \
-            -output-dir "$RUNNER_TEMP/hyprland-e2e-hyprland-window" \
-            -expected-commit "$ROBOTGO_APPROVED_COMMIT" \
-            -workflow "$ROBOTGO_EVIDENCE_WORKFLOW" \
-            -run-id "$GITHUB_RUN_ID" \
-            -run-attempt "$GITHUB_RUN_ATTEMPT"
-          cat "$RUNNER_TEMP/hyprland-e2e-hyprland-window/summary.md" \
-            >>"$GITHUB_STEP_SUMMARY"
+          for cell in hyprland-window hyprland-location; do
+            go run ./internal/cmd/compositorevidence verify \
+              -lane wlroots \
+              -cell "$cell" \
+              -runner-temp "$RUNNER_TEMP" \
+              -output-dir "$RUNNER_TEMP/hyprland-e2e-$cell" \
+              -expected-commit "$ROBOTGO_APPROVED_COMMIT" \
+              -workflow "$ROBOTGO_EVIDENCE_WORKFLOW" \
+              -run-id "$GITHUB_RUN_ID" \
+              -run-attempt "$GITHUB_RUN_ATTEMPT"
+            cat "$RUNNER_TEMP/hyprland-e2e-$cell/summary.md" \
+              >>"$GITHUB_STEP_SUMMARY"
+          done
       - name: Upload compatibility evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -181,6 +183,16 @@ jobs:
             ${{ runner.temp }}/hyprland-e2e-hyprland-window/evidence.json
             ${{ runner.temp }}/hyprland-e2e-hyprland-window/test.log
             ${{ runner.temp }}/hyprland-e2e-hyprland-window/summary.md
+          if-no-files-found: error
+          retention-days: 90
+      - name: Upload pointer observation evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hyprland-location
+          path: |
+            ${{ runner.temp }}/hyprland-e2e-hyprland-location/evidence.json
+            ${{ runner.temp }}/hyprland-e2e-hyprland-location/test.log
+            ${{ runner.temp }}/hyprland-e2e-hyprland-location/summary.md
           if-no-files-found: error
           retention-days: 90
       - name: Remove Hyprland evidence workspace
@@ -207,18 +219,20 @@ jobs:
             "$RUNNER_TEMP/hyprland-cleanup-supervisor.log" \
             "$RUNNER_TEMP/hyprland-supervisor.log" \
             "$RUNNER_TEMP/hyprland-hyprland-window-failure-reason"
-          rm -f -- \
-            "$RUNNER_TEMP/hyprland-e2e-hyprland-window/raw-test.log" \
-            "$RUNNER_TEMP/hyprland-e2e-hyprland-window/.preflight.json" || true
-          go run ./internal/cmd/compositorevidence cleanup \
-            -runner-temp "$RUNNER_TEMP" \
-            -output-dir "$RUNNER_TEMP/hyprland-e2e-hyprland-window"
+          for cell in hyprland-window hyprland-location; do
+            rm -f -- \
+              "$RUNNER_TEMP/hyprland-e2e-$cell/raw-test.log" \
+              "$RUNNER_TEMP/hyprland-e2e-$cell/.preflight.json" || true
+            go run ./internal/cmd/compositorevidence cleanup \
+              -runner-temp "$RUNNER_TEMP" \
+              -output-dir "$RUNNER_TEMP/hyprland-e2e-$cell"
+          done
           find "$RUNNER_TEMP" -mindepth 1 -maxdepth 1 -type d \
-            -name 'robotgo-hyprland-runtime.*' -exec rm -rf -- {} +
+            -name 'robotgo-hyp-rt.*' -exec rm -rf -- {} +
           find "$RUNNER_TEMP" -mindepth 1 -maxdepth 1 -type d \
             -name 'robotgo-hyprland-container.*' -exec rm -rf -- {} +
           test -z "$(find "$RUNNER_TEMP" -mindepth 1 -maxdepth 1 -type d \
-            -name 'robotgo-hyprland-runtime.*' -print -quit)"
+            -name 'robotgo-hyp-rt.*' -print -quit)"
           test -z "$(find "$RUNNER_TEMP" -mindepth 1 -maxdepth 1 -type d \
             -name 'robotgo-hyprland-container.*' -print -quit)"
           if [ -n "${ROBOTGO_HYPRLAND_IMAGE:-}" ]; then
