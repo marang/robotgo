@@ -26,11 +26,11 @@ int main(void) {
     robotgo_x11_owned_keycodes[37] = 2;
     if (robotgo_x11_release_owned_keys() != ROBOTGO_KEY_INJECTION_FAILED ||
         calls != 3 || sequence[0] != 38 || sequence[1] != 39 || sequence[2] != 37 ||
-        first->active || !second->active || second->resolved.keycode != 39 ||
-        second->resolved.modifiers[0] != 0) return 1;
-    /* A foreign client may now own 37 or 38: do not send either up again. */
+        first->active || second->active) return 1;
+    /* A foreign client may now hold any of these shared keycodes, including
+     * 39, whose release failed. A second cleanup must not replay any event. */
     fail_key = 0;
     if (robotgo_x11_release_owned_keys() != ROBOTGO_KEY_OK ||
-        calls != 4 || sequence[3] != 39 || second->active) return 2;
-    return robotgo_x11_release_owned_keys() != ROBOTGO_KEY_OK || calls != 4;
+        calls != 3 || second->active) return 2;
+    return robotgo_x11_release_owned_keys() != ROBOTGO_KEY_OK || calls != 3;
 }
