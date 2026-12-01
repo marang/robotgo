@@ -24,17 +24,17 @@ func TestNativeX11CheckedScroll(t *testing.T) {
 	if !robotgo.GetRuntimeBackendInfo().CGOEnabled {
 		t.Skip("native CGO")
 	}
-	runPrivateX11CheckedScroll(t, true)
+	runPrivateX11CheckedScroll(t)
 }
 
 func TestPureGoX11CheckedScroll(t *testing.T) {
 	if robotgo.GetRuntimeBackendInfo().CGOEnabled {
 		t.Skip("Pure-Go")
 	}
-	runPrivateX11CheckedScroll(t, false)
+	runPrivateX11CheckedScroll(t)
 }
 
-func runPrivateX11CheckedScroll(t *testing.T, native bool) {
+func runPrivateX11CheckedScroll(t *testing.T) {
 	t.Helper()
 	if os.Getenv(x11RequiredEnv) != "1" {
 		t.Skip("requires the disposable Xvfb integration runner")
@@ -61,53 +61,6 @@ func runPrivateX11CheckedScroll(t *testing.T, native bool) {
 		t.Fatal(err)
 	}
 	h.drainEvents()
-	for _, tc := range []struct{ delta, button int }{{2, 4}, {-2, 5}} {
-		if err := robotgo.ScrollSmoothE(tc.delta, 1, 0); err != nil {
-			t.Fatal(err)
-		}
-		button := xproto.Button(tc.button)
-		assertButtonEvents(t, h.waitForButtonEvents(4), []x11ButtonEvent{
-			{pressed: true, button: button}, {button: button},
-			{pressed: true, button: button}, {button: button},
-		})
-	}
-	if err := robotgo.ScrollSmoothE(1, 1, 0, 1); !errors.Is(err, robotgo.ErrNotSupported) {
-		t.Fatalf("horizontal plus vertical = %v", err)
-	}
-	if err := robotgo.ScrollSmoothE(1001, 1, 0); err == nil {
-		t.Fatal("accepted excessive vertical wheel input")
-	}
-	h.assertNoInputEvent("rejected mixed or excessive scroll", 50*time.Millisecond)
-
-	// Native relative observation and delivery must agree on this Xvfb's origin.
-	mx, my := h.queryPointer()
-	if !native {
-		mx, my = 0, 0
-	}
-	if err := robotgo.ScrollRelativeE(-mx, 1-my, 0); err != nil {
-		t.Fatal(err)
-	}
-	assertButtonEvents(t, h.waitForButtonEvents(2), []x11ButtonEvent{{pressed: true, button: 4}, {button: 4}})
-
-	result := make(chan error, 1)
-	go func() { result <- robotgo.ScrollSmoothE(1, 2, 250) }()
-	assertButtonEvents(t, h.waitForButtonEvents(2), []x11ButtonEvent{{pressed: true, button: 4}, {button: 4}})
-	if err := robotgo.CloseMainDisplayE(); err != nil {
-		t.Fatal(err)
-	}
-	if err := robotgo.MouseReady(); err != nil {
-		t.Fatal(err)
-	} // same selector, new live connection
-	select {
-	case err := <-result:
-		if !errors.Is(err, robotgo.ErrNotSupported) {
-			t.Fatalf("reopened display: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("smooth scroll did not stop")
-	}
-	h.assertNoInputEvent("remaining scroll detents on replacement", 50*time.Millisecond)
-
 	mapping, err := xproto.GetPointerMapping(h.conn).Reply()
 	if err != nil || mapping == nil || len(mapping.Map) < 5 {
 		t.Fatalf("read Xvfb button map: %v", err)
@@ -121,57 +74,37 @@ func runPrivateX11CheckedScroll(t *testing.T, native bool) {
 	}
 	swapped := append([]byte(nil), mapping.Map...)
 	swapped[3], swapped[4] = swapped[4], swapped[3]
-	swapped[0], swapped[2] = swapped[2], swapped[0]
-	setMap(swapped)
-	t.Cleanup(func() { setMap(mapping.Map) })
-	h.fakeButton(4, true)
-	assertButtonEvents(t, h.waitForButtonEvents(1), []x11ButtonEvent{{pressed: true, button: 5}})
-	for _, fresh := range []bool{false, true} {
-		if fresh {
-			if err := robotgo.CloseMainDisplayE(); err != nil {
-				t.Fatal(err)
+	for _, tc := range []struct {
+		name    string
+		mapping []byte
+		logical xproto.Button
+		mask    uint16
+	}{
+		{"identity", mapping.Map, 4, xproto.ButtonMask4},
+		{"remapped", swapped, 5, xproto.ButtonMask5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setMap(tc.mapping)
+			t.Cleanup(func() { setMap(mapping.Map) })
+			h.conn.Sync()
+			h.drainEvents()
+			h.fakeButton(4, true)
+			t.Cleanup(func() { h.fakeButton(4, false) })
+			assertButtonEvents(t, h.waitForButtonEvents(1), []x11ButtonEvent{{pressed: true, button: tc.logical}})
+			for _, action := range []func() error{
+				func() error { return robotgo.ScrollSmoothE(1, 2, 0) },
+				func() error { return robotgo.ScrollSmoothE(0, 1, 0) },
+				func() error { return robotgo.ScrollRelativeE(0, 0) },
+				func() error { return robotgo.ScrollRelativeE(0, 1) },
+			} {
+				if err := action(); !errors.Is(err, robotgo.ErrNotSupported) {
+					t.Fatalf("checked scroll on shared X11: %v", err)
+				}
 			}
-		}
-		if err := robotgo.ScrollSmoothE(1, 1, 0); !errors.Is(err, robotgo.ErrNotSupported) {
-			t.Fatalf("non-identity wheel mapping (fresh=%v) = %v", fresh, err)
-		}
-	}
-	h.assertNoInputEvent("scroll with remapped wheel", 50*time.Millisecond)
-	if h.inputState().pointerMask&xproto.ButtonMask5 == 0 {
-		t.Fatal("released the foreign remapped wheel")
-	}
-	h.fakeButton(4, false)
-	h.waitForButtonEvents(1)
-	if !native {
-		h.fakeButton(1, true)
-		assertButtonEvents(t, h.waitForButtonEvents(1), []x11ButtonEvent{{pressed: true, button: 3}})
-		for _, action := range []func() error{
-			func() error { return robotgo.MoveClickE(x11WindowX+20, x11WindowY+20) },
-			func() error { return robotgo.MovesClickE(x11WindowX+20, x11WindowY+20) },
-			func() error { return robotgo.DragE(x11WindowX+20, x11WindowY+20) },
-			func() error { return robotgo.DragSmoothE(x11WindowX+20, x11WindowY+20) },
-		} {
-			if err := action(); !errors.Is(err, robotgo.ErrNotSupported) {
-				t.Fatalf("remapped checked pointer: %v", err)
+			if h.inputState().pointerMask&tc.mask == 0 {
+				t.Fatal("released a foreign wheel button")
 			}
-		}
-		h.assertNoInputEvent("action on remapped held pointer", 50*time.Millisecond)
-		if h.inputState().pointerMask&xproto.ButtonMask3 == 0 {
-			t.Fatal("released the foreign remapped pointer")
-		}
-		h.fakeButton(1, false)
-		h.waitForButtonEvents(1)
+			h.assertNoInputEvent("checked scroll with a foreign wheel hold", 50*time.Millisecond)
+		})
 	}
-	setMap(mapping.Map)
-
-	h.fakeButton(4, true)
-	t.Cleanup(func() { h.fakeButton(4, false) })
-	h.waitForButtonEvents(1)
-	if err := robotgo.ScrollSmoothE(1, 1, 0); !errors.Is(err, robotgo.ErrInputOwnership) {
-		t.Fatalf("foreign hold = %v", err)
-	}
-	if state := h.inputState(); state.pointerMask&xproto.ButtonMask4 == 0 {
-		t.Fatal("released foreign wheel hold")
-	}
-	h.assertNoInputEvent("scroll over foreign hold", 50*time.Millisecond)
 }

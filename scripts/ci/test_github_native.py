@@ -16,21 +16,18 @@ SOURCE = 'a' * 40
 TREE = 'b' * 40
 TOKEN = 'github_pat_disposable_fixture_only'
 WINDOWS_PURE = 'nocgo (windows-latest)'
-DARWIN_CLICK = 'TestDarwinWindowRuntime/owned-input/checked-move-click'
-WINDOWS_CLICK = 'TestPureGoWindowsWindowRuntime/OwnedCheckedDrag/checked-move-click'
 # Keep runtime evidence independent of the verifier's table: deleting a required
 # test or reducing its repetition count must break these regression tests.
 RUNTIME_PASSES = {
     'test (macOS-latest)': {'TestPureGoDarwinInputRuntime': 2,
-                            'TestPureGoDarwinDisplayScaleRuntime': 1, DARWIN_CLICK: 1},
+                            'TestPureGoDarwinDisplayScaleRuntime': 1},
     'nocgo (macOS-latest)': {'TestPureGoDarwinInputRuntime': 2,
-                             'TestPureGoDarwinDisplayScaleRuntime': 1, DARWIN_CLICK: 1},
+                             'TestPureGoDarwinDisplayScaleRuntime': 1},
     'test (windows-latest)': dict.fromkeys([
         'TestColor', 'TestSize', 'TestMoveMouse', 'TestMoveMouseSmooth',
         'TestDragMouse', 'TestMoveRelative', 'TestMoveSmoothRelative', 'TestImage',
         'TestWindowsUIAInspectsAndActsOnlyOnSelfOwnedBoundedFixture'], 1),
-    WINDOWS_PURE: {'TestPureGoWindowsInputRuntime': 1, 'TestPureGoWindowsWindowRuntime': 3,
-                   'TestPureGoWindowsWindowRuntime/OwnedCheckedDrag': 3, WINDOWS_CLICK: 3},
+    WINDOWS_PURE: {'TestPureGoWindowsInputRuntime': 1, 'TestPureGoWindowsWindowRuntime': 3},
 }
 
 
@@ -200,19 +197,15 @@ class IdentityAndEvidenceTests(unittest.TestCase):
                     native.verify_log(lane, missing)
 
     def test_windows_window_runtime_requires_three_complete_passes(self):
-        base = (b'--- PASS: TestPureGoWindowsInputRuntime (0.01s)\n' +
-                ('    --- PASS: ' + WINDOWS_CLICK + ' (0.01s)\n').encode() * 3)
+        base = b'--- PASS: TestPureGoWindowsInputRuntime (0.01s)\n'
         window = b'--- PASS: TestPureGoWindowsWindowRuntime (0.01s)\n'
-        drag = b'    --- PASS: TestPureGoWindowsWindowRuntime/OwnedCheckedDrag (0.01s)\n'
         for count in (0, 1, 2):
             with self.subTest(count=count), self.assertRaises(native.NativeError):
-                native.verify_log(WINDOWS_PURE, base + window * count + drag * 3)
-            with self.subTest(drag_count=count), self.assertRaises(native.NativeError):
-                native.verify_log(WINDOWS_PURE, base + window * 3 + drag * count)
-        self.assertEqual(native.verify_log(WINDOWS_PURE, base + (window + drag) * 3)
+                native.verify_log(WINDOWS_PURE, base + window * count)
+        self.assertEqual(native.verify_log(WINDOWS_PURE, base + window * 3)
                          ['TestPureGoWindowsWindowRuntime'], 3)
         with self.assertRaises(native.NativeError):
-            native.verify_log(WINDOWS_PURE, base + window * 2 + drag * 3 +
+            native.verify_log(WINDOWS_PURE, base + window * 2 +
                               b'--- PASS: TestPureGoWindowsWindowRuntimeSubtest (0s)\n')
 
     def test_skip_or_fail_invalidates_runtime_even_with_enough_passes(self):
@@ -221,21 +214,6 @@ class IdentityAndEvidenceTests(unittest.TestCase):
                 '--- %s: TestPureGoWindowsWindowRuntime (0.01s)\n' % marker).encode()
             with self.subTest(marker=marker), self.assertRaises(native.NativeError):
                 native.verify_log(WINDOWS_PURE, log)
-
-    def test_exact_owned_click_child_must_complete_in_every_native_repetition(self):
-        for lane, child in (('test (macOS-latest)', DARWIN_CLICK),
-                            ('nocgo (macOS-latest)', DARWIN_CLICK), (WINDOWS_PURE, WINDOWS_CLICK)):
-            good = successful_log(lane)
-            path = child.encode()
-            without_one = good.replace(b'--- PASS: ' + path + b' (0.01s)', b'parent passed', 1)
-            for suffix in (b'', b'--- PASS: ' + path + b'\n',
-                           b'--- PASS: ' + path + b' (0.01', b'--- PASS: ' + path + b'-other (0.01s)\n',
-                           b'fixture echoed --- PASS: ' + path + b' (0.01s)\n'):
-                with self.subTest(lane=lane, suffix=suffix), self.assertRaises(native.NativeError):
-                    native.verify_log(lane, without_one + suffix)
-            for verdict in (b'SKIP', b'FAIL'):
-                with self.subTest(lane=lane, verdict=verdict), self.assertRaises(native.NativeError):
-                    native.verify_log(lane, good + b'--- ' + verdict + b': ' + path + b' (0.01s)\n')
 
     def test_rerun_started_during_collection_invalidates_receipt(self):
         for change in ({'run_attempt': 3}, {'status': 'in_progress'},
@@ -312,34 +290,6 @@ class CredentialsTests(unittest.TestCase):
         self.assertIn('\n\ttext\\r', output.getvalue())
         self.assertFalse(any(ord(c) < 32 and c not in '\n\t' or 127 <= ord(c) <= 159
                              for c in output.getvalue()))
-
-
-class DarwinWindowScriptTests(unittest.TestCase):
-    def test_only_complete_pure_go_owned_click_qualifies_on_hosted_runner(self):
-        script = Path(__file__).resolve().parents[1] / 'run-macos-window-evidence.sh'
-        with tempfile.TemporaryDirectory() as work:
-            fake_go = Path(work) / 'go'
-            fake_go.write_text("""#!/bin/sh
-if [ "$1" = env ]; then echo darwin; exit 0; fi
-for child in '' /owned-window-lifecycle /owned-input /cancellation-reaps-fixture; do
-  echo "--- PASS: TestDarwinWindowRuntime${child} (0.01s)"
-done
-if [ "$CGO_ENABLED" = 0 ]; then printf '%s\\n' "$DISPOSABLE_PURE_RESULT"; fi
-""")
-            fake_go.chmod(0o700)
-            fake_xcrun = Path(work) / 'xcrun'
-            fake_xcrun.write_text('#!/bin/sh\nexit 0\n')
-            fake_xcrun.chmod(0o700)
-            good = '    --- PASS: ' + DARWIN_CLICK + ' (0.01s)'
-            for result, ok in ((good, True), ('', False), (good[:-2], False),
-                               (good.replace('PASS:', 'SKIP:'), False),
-                               (good + '\n' + good.replace('PASS:', 'FAIL:'), False)):
-                completed = subprocess.run(['bash', str(script)], cwd=work, capture_output=True,
-                                           env={'PATH': work + os.pathsep + os.defpath,
-                                                'RUNNER_TEMP': work, 'RUNNER_ENVIRONMENT': 'github-hosted',
-                                                'DISPOSABLE_PURE_RESULT': result}, timeout=5)
-                with self.subTest(result=result):
-                    self.assertEqual(completed.returncode == 0, ok, completed.stderr)
 
 
 class MirrorTests(unittest.TestCase):

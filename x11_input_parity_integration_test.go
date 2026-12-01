@@ -176,75 +176,32 @@ func TestX11BackendBehavioralParity(t *testing.T) {
 		})
 	})
 
-	t.Run("checked move click", func(t *testing.T) {
+	t.Run("checked composites refuse shared X11 before dispatch", func(t *testing.T) {
 		const x, y = x11WindowX + 4, x11WindowY + 8
 		if err := robotgo.MoveE(x, y); err != nil {
 			t.Fatal(err)
 		}
 		harness.conn.Sync()
 		harness.drainEvents()
-		// Query the fixture client's wire events after a server roundtrip.
-		// Motion after confinement is possible; no button may be posted there.
-		assertPulses := func(count int, button xproto.Button, wantX, wantY int) {
-			t.Helper()
-			harness.conn.Sync()
-			n := 0
-			for {
-				event, err := harness.conn.PollForEvent()
-				if err != nil {
-					t.Fatal(err)
+		for _, tc := range []struct {
+			name string
+			call func() error
+		}{
+			{"MoveClickE", func() error { return robotgo.MoveClickE(x+2, y, "right") }},
+			{"MovesClickE", func() error { return robotgo.MovesClickE(x, y+2, "left", true) }},
+			{"DragE", func() error { return robotgo.DragE(x+3, y, "left") }},
+			{"DragSmoothE", func() error { return robotgo.DragSmoothE(x+3, y, 0.0, 0.0, 0) }},
+			{"ScrollSmoothE", func() error { return robotgo.ScrollSmoothE(1, 1, 0) }},
+			{"ScrollRelativeE", func() error { return robotgo.ScrollRelativeE(0, 1, 0) }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if err := tc.call(); !errors.Is(err, robotgo.ErrNotSupported) {
+					t.Fatalf("shared X11 checked operation = %v, want ErrNotSupported", err)
 				}
-				if event == nil {
-					break
-				}
-				var b xproto.ButtonPressEvent
-				var down bool
-				switch e := event.(type) {
-				case xproto.ButtonPressEvent:
-					b, down = e, true
-				case xproto.ButtonReleaseEvent:
-					b = xproto.ButtonPressEvent(e)
-				default:
-					continue
-				}
-				if down != (n%2 == 0) || b.Detail != button || b.Event != harness.window || int(b.RootX) != wantX || int(b.RootY) != wantY {
-					t.Fatalf("unexpected button event %d on window %#x at (%d,%d), button=%d down=%v", n, b.Event, b.RootX, b.RootY, b.Detail, down)
-				}
-				n++
-			}
-			if n != 2*count {
-				t.Fatalf("got %d button transitions at (%d,%d), want %d", n, wantX, wantY, 2*count)
-			}
+				assertPointerLocation(t, harness, x, y)
+			})
 		}
-		if err := robotgo.MoveClickE(x+2, y, "right"); err != nil {
-			t.Fatal(err)
-		}
-		assertPulses(1, x11ButtonRight, x+2, y)
-		if err := robotgo.MovesClickE(x, y+2, "left", true); err != nil {
-			t.Fatal(err)
-		}
-		assertPulses(2, x11ButtonLeft, x, y+2)
-		if err := robotgo.MoveClickE(-1, y, "right"); err == nil {
-			t.Fatal("accepted off-screen target")
-		}
-		assertPointerLocation(t, harness, x, y+2)
-		assertPulses(0, 0, 0, 0)
-		mask := uint16(xproto.EventMaskButtonPress | xproto.EventMaskButtonRelease)
-		reply, err := xproto.GrabPointer(harness.conn, false, harness.window, mask, xproto.GrabModeAsync, xproto.GrabModeAsync, harness.window, 0, xproto.TimeCurrentTime).Reply()
-		if err != nil || reply == nil || reply.Status != xproto.GrabStatusSuccess {
-			t.Fatalf("fixture pointer confinement: %v %v", reply, err)
-		}
-		t.Cleanup(func() {
-			if err := xproto.UngrabPointerChecked(harness.conn, xproto.TimeCurrentTime).Check(); err != nil {
-				t.Error(err)
-			}
-		})
-		for _, click := range []func(int, int, ...interface{}) error{robotgo.MoveClickE, robotgo.MovesClickE} {
-			if err := click(x11WindowX-1, y, "left", true); err == nil {
-				t.Fatal("accepted move clipped by the client's pointer grab")
-			}
-			assertPulses(0, 0, 0, 0)
-		}
+		harness.assertNoInputEvent("checked composite on shared X11", 100*time.Millisecond)
 	})
 
 	t.Run("pointer", func(t *testing.T) {

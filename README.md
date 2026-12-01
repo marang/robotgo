@@ -356,6 +356,12 @@ existing distinction: Pure-Go and native Wayland forward wheel deltas; other
 CGO backends add the observed cursor position. For direct wheel deltas
 regardless of build, use `ScrollE`.
 
+On X11, the new checked drag, move-and-click and scroll composites return
+`ErrNotSupported` before sending input. XTEST button state cannot prove
+ownership of the press, including the button pairs used for wheel input.
+Existing X11 input APIs retain their behavior. Checked movement without
+button input, such as `MoveSmoothE`, remains available on X11.
+
 CGO macOS and Windows text input preserves supplementary Unicode characters
 using UTF-16 surrogate pairs. macOS event creation and Windows event/message
 submission failures are returned by the checked APIs. Windows keeps failed

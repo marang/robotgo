@@ -57,13 +57,18 @@ go test -count=1 -race -tags 'wayland test' ./screen -run '^TestNativeWaylandChe
 
 These tests start a private compositor socket; they do not send desktop input
 to the developer's session. The X11 parity suites run on an isolated Xvfb.
+They verify that the new checked button composites refuse shared X11 before
+motion or button dispatch and leave owned test-fixture holds intact. Legacy
+button and wheel paths and the separate strict movement paths are still tested
+on the private server.
 On the immutable Windows runner, the Pure-Go window job must report three
 passes each of `OwnedCheckedDrag` and its `checked-move-click` subtest on
 the fixture's own HWND. On macOS ARM64 and Intel, look for one Pure-Go
 `TestDarwinWindowRuntime/owned-input/checked-move-click` pass per runner.
 It verifies single and double clicks on the fixture's own AppKit window. A
 passing parent, a non-prompting permission preflight, or a cross-build is
-not evidence of click delivery. Without a permission-granted runtime pass,
+not evidence of click delivery. Check the named receipts on the exact native
+jobs as well as the general branch gate. Without a permission-granted runtime pass,
 the macOS evidence gap remains [LAB-69](https://linear.app/riotbox/issue/LAB-69).
 
 The CGO capture conversion tests use C-owned synthetic bitmaps. They check
