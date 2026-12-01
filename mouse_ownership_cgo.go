@@ -84,10 +84,6 @@ func releaseNativeMouseHoldsLocked(server DisplayServer) error {
 			if hold.backend != persistentInputBackendNative {
 				continue
 			}
-			if hold.checkedDrag {
-				releaseErr = errors.Join(releaseErr, releaseCheckedDragLocked(name, hold, nativeCheckedDragToggle))
-				continue
-			}
 			releaseErr = errors.Join(releaseErr, toggleTrackedNativeMouseHold(
 				mouseHolds,
 				name,

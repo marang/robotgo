@@ -93,18 +93,15 @@ static int rg_check_smooth_endpoint(MMPointInt32 p) {
 }
 
 typedef struct {
-	bool wayland, relative, drag;
-	MMMouseButton button;
+	bool wayland, relative;
 } rg_smooth_backend;
 
 static int rg_checked_motion(MMPointInt32 prev, MMPointInt32 next, void *context) {
-	rg_smooth_backend *backend = context;
 #if defined(IS_MACOSX)
 	if (!AXIsProcessTrusted()) { return ROBOTGO_MOUSE_PERMISSION_DENIED; }
-	CGEventType type = backend->drag ? MMMouseDragToCGEventType(backend->button) : kCGEventMouseMoved;
 	CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
 	if (!source) { return ROBOTGO_MOUSE_INJECTION_FAILED; }
-	CGEventRef event = CGEventCreateMouseEvent(source, type, CGPointFromMMPointInt32(next), (CGMouseButton)backend->button);
+	CGEventRef event = CGEventCreateMouseEvent(source, kCGEventMouseMoved, CGPointFromMMPointInt32(next), kCGMouseButtonLeft);
 	CFRelease(source);
 	if (!event) { return ROBOTGO_MOUSE_INJECTION_FAILED; }
 	MMPointInt32 pos;
@@ -121,6 +118,7 @@ static int rg_checked_motion(MMPointInt32 prev, MMPointInt32 next, void *context
 		ROBOTGO_MOUSE_PERMISSION_DENIED : ROBOTGO_MOUSE_INJECTION_FAILED; }
 	return ROBOTGO_MOUSE_OK;
 #elif defined(IS_LINUX)
+	rg_smooth_backend *backend = context;
 	if (backend->wayland) {
 #ifdef ROBOTGO_USE_WAYLAND
 		if (!rg_wl_vptr || !rg_wl_display) { return ROBOTGO_MOUSE_NO_DISPLAY; }

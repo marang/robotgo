@@ -1,16 +1,12 @@
 /* Included only by the owning mouse translation unit, after mouse_c.h. */
 #ifndef ROBOTGO_CHECKED_DRAG_C_H
 #define ROBOTGO_CHECKED_DRAG_C_H
-#include "checked_desktop_button.h"
 
 /* Never re-detect the display server while an input transaction owns a
  * button. In particular, release cannot open an X display as a fallback. */
-static int rg_checked_pointer_toggle_at(bool wayland, MMMouseButton button, bool down, int click_state, const MMPointInt32 *point) {
-	(void)click_state;
-	(void)point;
-#if defined(IS_LINUX)
+static int rg_checked_pointer_toggle_at(bool wayland, MMMouseButton button, bool down, const MMPointInt32 *point) {
+#if defined(IS_LINUX) && defined(ROBOTGO_USE_WAYLAND)
 	if (wayland) {
-#ifdef ROBOTGO_USE_WAYLAND
 		uint32_t code; unsigned int index;
 		int status = robotgo_wayland_mouse_button_code(button, &code, &index);
 		if (status != ROBOTGO_MOUSE_OK) return status;
@@ -37,58 +33,31 @@ static int rg_checked_pointer_toggle_at(bool wayland, MMMouseButton button, bool
 			rg_wl_release_queued[index] = !down;
 		}
 		return status;
+	}
 #else
-		return ROBOTGO_MOUSE_UNSUPPORTED;
+	(void)wayland; (void)button; (void)down; (void)point;
 #endif
-	}
 	return ROBOTGO_MOUSE_UNSUPPORTED;
-#elif defined(IS_WINDOWS)
-	if (down) {
-		int status = rg_desktop_button_available(button, point);
-		if (status != ROBOTGO_MOUSE_OK) return status;
-	}
-	return toggleMouse(down, button);
-#elif defined(IS_MACOSX)
-	if (down) {
-		int status = rg_desktop_button_available(button, point);
-		if (status != ROBOTGO_MOUSE_OK) return status;
-	} else if (!AXIsProcessTrusted()) return ROBOTGO_MOUSE_PERMISSION_DENIED;
-	CGPoint pos;
-	if (point) {
-		pos = CGPointFromMMPointInt32((*point));
-	} else {
-		CGEventRef current = CGEventCreate(NULL);
-		if (!current) return ROBOTGO_MOUSE_INJECTION_FAILED;
-		pos = CGEventGetLocation(current);
-		CFRelease(current);
-	}
-	CGEventRef e = CGEventCreateMouseEvent(NULL, MMMouseToCGEventType(down, button), pos, (CGMouseButton)button);
-	if (!e) return ROBOTGO_MOUSE_INJECTION_FAILED;
-	if (click_state > 0) CGEventSetIntegerValueField(e, kCGMouseEventClickState, click_state);
-	CGEventPost(kCGHIDEventTap, e);
-	CFRelease(e);
-	return ROBOTGO_MOUSE_OK;
-#else
-	return ROBOTGO_MOUSE_UNSUPPORTED;
-#endif
-}
-
-static int robotgo_checked_pointer_toggle(bool wayland, MMMouseButton button, bool down, int click_state) {
-	return rg_checked_pointer_toggle_at(wayland, button, down, click_state, NULL);
-}
-static int rg_checked_click_toggle_at(bool wayland, MMMouseButton button, bool down,
-                                      int click_state, int32_t x, int32_t y) {
-	MMPointInt32 point = MMPointInt32Make(x, y);
-	return rg_checked_pointer_toggle_at(wayland, button, down, click_state, &point);
 }
 
 /* rg_init_wayland() has opened the leased virtual pointer. Bounds may change
  * after preflight; the movement primitive also rechecks before posting. */
+static int rg_checked_wayland_move(MMPointInt32 point) {
+#if defined(IS_LINUX) && defined(ROBOTGO_USE_WAYLAND)
+	rg_smooth_backend backend = { .wayland = true };
+	return rg_checked_motion(point, point, &backend);
+#else
+	(void)point;
+	return ROBOTGO_MOUSE_UNSUPPORTED;
+#endif
+}
+
 static int robotgo_checked_wayland_drag_target(int32_t x, int32_t y) {
 #if defined(IS_LINUX) && defined(ROBOTGO_USE_WAYLAND)
 	uint32_t sx, sy;
 	return rg_wl_checked_coordinates(MMPointInt32Make(x, y), &sx, &sy);
 #else
+	(void)x; (void)y;
 	return ROBOTGO_MOUSE_UNSUPPORTED;
 #endif
 }

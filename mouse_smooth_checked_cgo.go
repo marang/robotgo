@@ -15,6 +15,8 @@ type checkedNativeSmoothPlan struct {
 	waylandDelta               bool
 }
 
+var errWaylandAbsoluteSmoothing = fmt.Errorf("%w: absolute smoothing requires an observed Wayland pointer position", ErrNotSupported)
+
 func checkedSmoothNativeScaleLocked(server DisplayServer) (float64, error) {
 	if !currentScale() && runtime.GOOS != "windows" {
 		return 1, nil
@@ -48,7 +50,7 @@ func checkedSmoothTarget(x, y int, scale float64, server DisplayServer) (int, in
 func prepareSmoothNativeLocked(x, y int, relative bool, options checkedSmoothMoveOptions, server DisplayServer) (checkedNativeSmoothPlan, error) {
 	p := checkedNativeSmoothPlan{options: options}
 	if runtime.GOOS == "linux" && server == DisplayServerWayland && !relative {
-		return p, fmt.Errorf("%w: absolute smoothing requires an observed Wayland pointer position", ErrNotSupported)
+		return p, errWaylandAbsoluteSmoothing
 	}
 	scale, err := checkedSmoothNativeScaleLocked(server)
 	if err != nil {
@@ -107,7 +109,7 @@ func platformSmoothMove(x, y int, relative bool, options checkedSmoothMoveOption
 		if err != nil {
 			return err
 		}
-		_, err = runCheckedNativePointerOperation(server, func() error { return p.run(false) })
+		_, err = runCheckedNativePointerOperation(server, p.run)
 		return err
 	}
 	_, err := runCheckedNativePointerOperation(server, func() error {
@@ -115,7 +117,7 @@ func platformSmoothMove(x, y int, relative bool, options checkedSmoothMoveOption
 		if err != nil {
 			return err
 		}
-		return p.run(false)
+		return p.run()
 	})
 	return err
 }

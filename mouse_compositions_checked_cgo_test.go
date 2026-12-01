@@ -4,7 +4,7 @@ package robotgo
 
 import (
 	"context"
-	"errors"
+	"go/build"
 	"math"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +15,28 @@ import (
 	"time"
 )
 
-func TestNativePhysicalButtonObservation(t *testing.T) {
+func TestCheckedNativeButtonBackendSelection(t *testing.T) {
+	// Match the production build constraints without consulting a display or
+	// invoking a gesture. A desktop build must select only the refusal stubs.
+	for _, platform := range []string{"darwin", "windows", "linux"} {
+		for _, arch := range []string{"amd64", "arm64"} {
+			platformBuild := build.Default
+			platformBuild.GOOS, platformBuild.GOARCH, platformBuild.CgoEnabled = platform, arch, true
+			for file, want := range map[string]bool{
+				"mouse_button_composites_unsupported_cgo.go": platform != "linux",
+				"drag_checked_linux_cgo.go":                  platform == "linux",
+				"mouse_click_checked_cgo.go":                 platform == "linux",
+			} {
+				got, err := platformBuild.MatchFile(".", file)
+				if err != nil || got != want {
+					t.Errorf("%s/%s: %s selected=%t, want %t; err=%v", platform, arch, file, got, want, err)
+				}
+			}
+		}
+	}
+}
+
+func TestNativeSharedDesktopButtonTransitionsUnsupported(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cc, err := exec.CommandContext(ctx, "go", "env", "CC").Output()
@@ -40,27 +61,6 @@ func TestNativePhysicalButtonObservation(t *testing.T) {
 				t.Fatalf("run: %v\n%s", err, out)
 			}
 		})
-	}
-}
-
-func TestNativeClickPlansRejectPhysicalHoldBeforeMotion(t *testing.T) {
-	for _, smooth := range []bool{false, true} {
-		p, err := planCheckedMoveClick(1, 2, []interface{}{"right"}, smooth, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		preheld := true
-		probe := func() error {
-			if preheld {
-				return ErrInputOwnership
-			}
-			return nil
-		}
-		move := func() error { t.Fatal("moved the already-held pointer"); return nil }
-		click := func() error { t.Fatal("pulsed the already-held button"); return nil }
-		if err := p.runNative(probe, move, click); !errors.Is(err, ErrInputOwnership) {
-			t.Fatal(err)
-		}
 	}
 }
 

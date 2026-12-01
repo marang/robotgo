@@ -669,12 +669,8 @@ func observeQuartzEndpoint(sample func() (retry bool, err error), wait func(time
 	}
 }
 
-func nativeDesktopButtonAvailable(button string) error {
-	return nativeMouseStatusError(C.rg_desktop_button_available(CheckMouse(button), nil), "check physical pointer button")
-}
-
-func (p checkedNativeSmoothPlan) run(drag bool) error {
-	backend := C.rg_smooth_backend{wayland: C.bool(p.waylandDelta), relative: C.bool(p.waylandDelta), drag: C.bool(drag), button: C.LEFT_BUTTON}
+func (p checkedNativeSmoothPlan) run() error {
+	backend := C.rg_smooth_backend{wayland: C.bool(p.waylandDelta), relative: C.bool(p.waylandDelta)}
 	status := C.rg_run_smooth(C.MMPointInt32Make(C.int32_t(p.startX), C.int32_t(p.startY)),
 		C.MMPointInt32Make(C.int32_t(p.endX), C.int32_t(p.endY)), C.double(p.options.low), C.double(p.options.high), backend)
 	if err := nativeMouseStatusError(status, "smooth pointer motion"); err != nil {
@@ -686,10 +682,9 @@ func (p checkedNativeSmoothPlan) run(drag bool) error {
 	return nil
 }
 
-func nativeCheckedSmoothStep(x, y int, button string, server DisplayServer) error {
+func nativeCheckedWaylandMove(x, y int) error {
 	point := C.MMPointInt32Make(C.int32_t(x), C.int32_t(y))
-	backend := C.rg_smooth_backend{wayland: C.bool(server == DisplayServerWayland), drag: C.bool(button != ""), button: CheckMouse(button)}
-	return nativeMouseStatusError(C.rg_checked_motion(point, point, unsafe.Pointer(&backend)), "move owned drag")
+	return nativeMouseStatusError(C.rg_checked_wayland_move(point), "move owned Wayland pointer")
 }
 
 func nativeMoveMouseRelative(x, y int) { C.moveMouseRelative(C.int32_t(x), C.int32_t(y)) }
@@ -730,7 +725,7 @@ func nativeSetXDisplayName(name string) error {
 func nativeCloseMainDisplay() { C.close_main_display() }
 
 func nativeCheckedDragToggle(server DisplayServer, name string, down bool) error {
-	status := C.robotgo_checked_pointer_toggle(C.bool(server == DisplayServerWayland), CheckMouse(name), C.bool(down), 0)
+	status := C.rg_checked_pointer_toggle_at(C.bool(server == DisplayServerWayland), CheckMouse(name), C.bool(down), nil)
 	err := nativeMouseStatusError(status, "toggle owned pointer button")
 	if down && status == C.ROBOTGO_MOUSE_DELIVERY_PENDING {
 		return errors.Join(errDragPressQueued, err)
@@ -742,8 +737,9 @@ func nativeCheckedWaylandDragTarget(x, y int) error {
 	return nativeMouseStatusError(C.robotgo_checked_wayland_drag_target(C.int32_t(x), C.int32_t(y)), "validate Wayland drag target")
 }
 
-func nativeCheckedClickToggleAt(server DisplayServer, name string, down bool, clickState, x, y int) error {
-	status := C.rg_checked_click_toggle_at(C.bool(server == DisplayServerWayland), CheckMouse(name), C.bool(down), C.int(clickState), C.int32_t(x), C.int32_t(y))
+func nativeCheckedClickToggleAt(server DisplayServer, name string, down bool, x, y int) error {
+	point := C.MMPointInt32Make(C.int32_t(x), C.int32_t(y))
+	status := C.rg_checked_pointer_toggle_at(C.bool(server == DisplayServerWayland), CheckMouse(name), C.bool(down), &point)
 	err := nativeMouseStatusError(status, "toggle the owned pointer at the click target")
 	if down && status == C.ROBOTGO_MOUSE_DELIVERY_PENDING {
 		return errors.Join(errDragPressQueued, err)

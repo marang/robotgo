@@ -256,11 +256,6 @@ func Toggle(key ...interface{}) error {
 }
 
 func toggleMouseLocked(name string, down, applyDelay bool) error {
-	if hold, ok := mouseHolds[name]; ok && !down && hold.checkedDrag {
-		unlockDisplay := lockNativeMouseDisplay(hold.server)
-		defer unlockDisplay()
-		return releaseCheckedDragLocked(name, hold, nativeCheckedDragToggle)
-	}
 	if runtime.GOOS != "linux" {
 		if err := toggleTrackedNativeMouseHold(
 			mouseHolds,
@@ -274,6 +269,11 @@ func toggleMouseLocked(name string, down, applyDelay bool) error {
 			MilliSleep(currentMouseDelay())
 		}
 		return nil
+	}
+	if hold, ok := mouseHolds[name]; ok && !down && hold.checkedDrag {
+		unlockDisplay := lockNativeMouseDisplay(hold.server)
+		defer unlockDisplay()
+		return releaseCheckedDragLocked(name, hold, nativeCheckedDragToggle)
 	}
 	server := selectedDisplayServer()
 
