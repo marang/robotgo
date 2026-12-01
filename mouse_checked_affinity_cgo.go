@@ -13,6 +13,10 @@ import (
 // on any backend may satisfy an operation addressed to a different endpoint.
 var errCheckedPointerAffinity = fmt.Errorf("%w: cannot establish pointer endpoint identity", ErrNotSupported)
 
+// A core X11 button mask cannot distinguish our press from another client's
+// later press of the same button. Do not start a composite that must release it.
+var errCheckedX11ButtonOwnership = fmt.Errorf("%w: core X11 cannot establish continuous button ownership", ErrNotSupported)
+
 // Callers hold the mouse transaction lock. This guard is for acquisition, not
 // for releasing a previously acquired button or closing its original handle.
 func runCheckedNativePointerOperation(server DisplayServer, operation func() error) (bool, error) {
@@ -64,7 +68,7 @@ func checkedNativeEndpointMatchesLocked(server DisplayServer) bool {
 		if want == "" {
 			want = os.Getenv(envDisplay)
 		}
-		bound := nativeScrollX11NameLocked()
+		bound := nativeOpenX11PointerNameLocked()
 		return want != "" && (bound == "" || bound == want)
 	default:
 		return detected == server

@@ -9,28 +9,22 @@ import (
 )
 
 func (p checkedClickPlan) execute(server DisplayServer) error {
+	if runtime.GOOS == "linux" && server == DisplayServerX11 {
+		return errCheckedX11ButtonOwnership
+	}
 	unlock := lockLinuxMouse()
 	defer unlock()
 	name := canonicalMouseHoldName(p.button)
 	if activeMouseHoldLocked(name) || checkedPortalPressBlocked(name) {
 		return ErrInputOwnership
 	}
-	standard := name == "left" || name == "right" || name == "center"
-	// Core X11 can observe and safely pulse its two vertical-wheel buttons,
-	// but not horizontal buttons 6/7. Other backends expose scrolling as axes.
-	x11 := runtime.GOOS == "linux" && server == DisplayServerX11
 	wayland := runtime.GOOS == "linux" && server == DisplayServerWayland
-	verticalWheel := x11 && (name == "wheelUp" || name == "wheelDown")
-	if !standard && !verticalWheel {
+	if name != "left" && name != "right" && name != "center" {
 		return fmt.Errorf("%w: use scrolling for wheel input on this backend", ErrNotSupported)
 	}
 	ready, err := runCheckedNativePointerOperation(server, func() error {
 		var beforeMove func() error
-		if x11 {
-			if err := nativeCheckedX11ButtonPreflight(name); err != nil {
-				return err
-			}
-		} else if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 			beforeMove = func() error { return nativeDesktopButtonAvailable(name) }
 		}
 		var move func() error
@@ -78,20 +72,13 @@ func (p checkedClickPlan) execute(server DisplayServer) error {
 						return err
 					}
 				}
-				if standard {
-					toggle := func(server DisplayServer, button string, down bool) error {
-						if x11 {
-							return nativeCheckedX11ClickToggleAt(button, down, tx, ty)
-						}
-						return nativeCheckedClickToggleAt(server, button, down, i, tx, ty)
-					}
-					if err := runCheckedDragLocked(name, server, toggle, func() error {
-						MilliSleep(5)
-						return nil
-					}); err != nil {
-						return err
-					}
-				} else if err := nativeCheckedX11WheelClickAt(name, tx, ty); err != nil {
+				toggle := func(server DisplayServer, button string, down bool) error {
+					return nativeCheckedClickToggleAt(server, button, down, i, tx, ty)
+				}
+				if err := runCheckedDragLocked(name, server, toggle, func() error {
+					MilliSleep(5)
+					return nil
+				}); err != nil {
 					return err
 				}
 			}

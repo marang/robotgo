@@ -27,28 +27,6 @@ func (p checkedScrollRequest) execute() error {
 		return err
 	}
 	receipt := currentScrollPortalReceipt(s)
-	var x11Name string
-	if server == DisplayServerX11 && nativeX11BackendCompiled() {
-		x11Name = GetXDisplayName()
-		if x11Name == "" {
-			x11Name = s.display
-		}
-	}
-	beforeProbe := func() error {
-		if err := s.check(); err != nil {
-			return err
-		}
-		if server == DisplayServerX11 && nativeX11BackendCompiled() {
-			target := getXDisplayNameLocked()
-			if target == "" {
-				target = s.display
-			}
-			if target != x11Name {
-				return errCheckedPointerAffinity
-			}
-		}
-		return nil
-	}
 	observe := p.relative && (runtime.GOOS != "linux" || server != DisplayServerWayland)
 	if observe {
 		if p.x < math.MinInt32 || p.x > math.MaxInt32 || p.y < math.MinInt32 || p.y > math.MaxInt32 {
@@ -58,9 +36,12 @@ func (p checkedScrollRequest) execute() error {
 		if err := checkedScrollAxes(p.x, p.y); err != nil {
 			return err
 		}
-		if p.x == 0 && p.y == 0 {
-			return p.run(func() error { return nil }, waitCheckedPointer)
-		}
+	}
+	if server == DisplayServerX11 {
+		return errCheckedX11ButtonOwnership
+	}
+	if !observe && p.x == 0 && p.y == 0 {
+		return p.run(func() error { return nil }, waitCheckedPointer)
 	}
 	// Each delivery holds the mouse and native display leases. Inter-pulse
 	// waits hold neither; cleanup/replacement invalidates the generation and
@@ -73,7 +54,7 @@ func (p checkedScrollRequest) execute() error {
 		defer unlock()
 		var submitted bool
 		event := func() error {
-			if err := beforeProbe(); err != nil {
+			if err := s.check(); err != nil {
 				return errors.Join(errCheckedPointerAffinity, err)
 			}
 			current := nativeScrollGenerationLocked(server)
@@ -111,7 +92,7 @@ func (p checkedScrollRequest) execute() error {
 		if err := s.check(); err != nil {
 			return err
 		}
-		ready, err := runCheckedNativePointerOperationAfter(server, beforeProbe, event)
+		ready, err := runCheckedNativePointerOperationAfter(server, s.check, event)
 		fallback = checkedScrollCanFallBack(server, ready, submitted, err)
 		return err
 	}, waitCheckedPointer)

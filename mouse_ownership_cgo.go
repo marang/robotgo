@@ -98,18 +98,7 @@ func releaseNativeMouseHoldsLocked(server DisplayServer) error {
 		return releaseErr
 	}
 	if server == DisplayServerX11 {
-		// The legacy bulk release does not check for a changed button map.
-		// Resolve checked holds first; an uncertain release needs this exact
-		// connection for a retry, never a speculative legacy up.
-		for name, hold := range mouseHolds {
-			if hold.backend == persistentInputBackendNative && hold.server == server && hold.checkedDrag {
-				releaseErr = errors.Join(releaseErr, releaseCheckedDragLocked(name, hold, nativeCheckedDragToggle))
-			}
-		}
-		if errors.Is(releaseErr, ErrInputReleasePending) {
-			return releaseErr
-		}
-		releaseErr = errors.Join(releaseErr, nativeReleaseX11MouseHolds())
+		releaseErr = nativeReleaseX11MouseHolds()
 	}
 	for name, hold := range mouseHolds {
 		matches := hold.server == server ||

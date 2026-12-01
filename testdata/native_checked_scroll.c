@@ -49,17 +49,7 @@ static void CGEventPost(int tap, CGEventRef e) { assert(tap == kCGHIDEventTap &&
 static void CFRelease(void *object) {
 	if (object == &source) ++source_releases; else { assert(object == &event); ++event_releases; }
 }
-#elif defined(IS_X11)
-typedef int MMMouseButton;
-enum { RG_X11_PULSE };
-static int pulses, fail_at, wanted_button = 4;
-static bool fail_release;
-static int rg_checked_x11_button(int button, int op, bool at, int32_t x, int32_t y, bool *pending) {
-	assert(button == wanted_button && op == RG_X11_PULSE && !at && !x && !y);
-	*pending = ++pulses == fail_at && fail_release;
-	return pulses == fail_at ? ROBOTGO_MOUSE_INJECTION_FAILED : ROBOTGO_MOUSE_OK;
-}
-#elif defined(IS_LINUX)
+#elif defined(IS_LINUX) && !defined(IS_X11)
 #define ROBOTGO_USE_WAYLAND
 #define DISPLAY_SERVER_WAYLAND /* no X11 symbol is available */
 typedef int32_t wl_fixed_t;
@@ -107,13 +97,11 @@ int main(void) {
 	assert(rg_checked_scroll(false, 2, -3, &submitted) == ROBOTGO_MOUSE_OK && submitted);
 	assert(posts == 1 && event_releases == 1 && source_releases == 2);
 #elif defined(IS_X11)
-	assert(rg_checked_scroll(false, 1, 1, &submitted) == ROBOTGO_MOUSE_UNSUPPORTED && !submitted && !pulses);
-	fail_at = 1;
-	assert(rg_checked_scroll(false, 0, 3, &submitted) == ROBOTGO_MOUSE_INJECTION_FAILED && !submitted && pulses == 1);
-	pulses = 0; fail_at = 2;
-	assert(rg_checked_scroll(false, 0, 3, &submitted) == ROBOTGO_MOUSE_INJECTION_FAILED && submitted && pulses == 2);
-	pulses = 0; fail_at = 1; fail_release = true; wanted_button = 5;
-	assert(rg_checked_scroll(false, 0, -2, &submitted) == ROBOTGO_MOUSE_DELIVERY_PENDING && submitted && pulses == 1);
+	/* No XTEST symbols: even a vertical pulse needs unprovable button ownership. */
+	assert(rg_checked_scroll(false, 0, 0, &submitted) == ROBOTGO_MOUSE_UNSUPPORTED && !submitted);
+	assert(rg_checked_scroll(false, 1, 1, &submitted) == ROBOTGO_MOUSE_UNSUPPORTED && !submitted);
+	assert(rg_checked_scroll(false, 0, 3, &submitted) == ROBOTGO_MOUSE_UNSUPPORTED && !submitted);
+	assert(rg_checked_scroll(false, 0, -2, &submitted) == ROBOTGO_MOUSE_UNSUPPORTED && !submitted);
 #elif defined(IS_LINUX)
 	assert(rg_checked_scroll(true, 1, -1, &submitted) == ROBOTGO_MOUSE_NO_DISPLAY && !submitted);
 	rg_wl_vptr = &vptr;
