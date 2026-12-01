@@ -12,9 +12,6 @@ func Drag(x, y int, args ...string) {
 	if len(args) > 0 {
 		button = args[0]
 	}
-	if checkedPortalPressBlocked(button) {
-		return
-	}
 	server := selectedDisplayServer()
 	_, err := runNativeMouseOperation(server, func() error {
 		x, y = moveScaleLocked(x, y)

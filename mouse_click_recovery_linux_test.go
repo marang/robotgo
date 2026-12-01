@@ -74,6 +74,12 @@ func TestCheckedPortalClickPendingReleaseUsesOriginalDevice(t *testing.T) {
 	}
 	t.Setenv(envWaylandDisplay, "")
 	t.Setenv(envDisplay, "invalid-fixture-not-an-X11-address")
+	// A legacy click on a different native endpoint must reach that backend.
+	// This deliberately invalid display cannot open; a portal ownership error
+	// would instead indicate the operation was blocked before dispatch.
+	if err := ClickImmediateE("left"); err == nil || errors.Is(err, ErrInputOwnership) {
+		t.Errorf("legacy X11 click: %v", err)
+	}
 	if err := MouseUp("left"); !errors.Is(err, ErrInputReleasePending) || !errors.Is(err, replyLost) {
 		t.Errorf("failed retry: %v", err)
 	}
@@ -90,6 +96,38 @@ func TestCheckedPortalClickPendingReleaseUsesOriginalDevice(t *testing.T) {
 	want := []string{"button:273:true", "absolute:17:3:5", "absolute:17:3:5", "button:272:true", "button:272:false", "button:272:false", "button:272:false", "button:273:false"}
 	if closed != 0 || !slices.Equal(events, want) {
 		t.Fatalf("closed=%d events=%v; want %v", closed, events, want)
+	}
+}
+
+func TestCheckedPortalClickRetiredDeviceIsNotRetryable(t *testing.T) {
+	for _, name := range []string{"initial release", "retried release"} {
+		t.Run(name, func(t *testing.T) {
+			open := checkedClickRecoveryDevice(t)
+			old := open()
+			done := make(chan struct{})
+			old.done = done
+			transportErr := errors.New("fixture: notification failed")
+			old.upErr = transportErr
+			release := func() error { return MoveClickE(3, 5) }
+			if name == "retried release" {
+				if err := release(); !errors.Is(err, ErrInputReleasePending) {
+					t.Fatalf("original device is still open: %v", err)
+				}
+				release = func() error { return MouseUp("left") }
+			}
+			old.beforeUp = func(context.Context) { close(done) }
+			if err := release(); !errors.Is(err, transportErr) ||
+				!errors.Is(err, inputportal.ErrClosed) || errors.Is(err, ErrInputReleasePending) {
+				t.Fatalf("release on retired device: %v", err)
+			}
+			next := open()
+			if err := MouseUp("left"); !errors.Is(err, ErrInputOwnership) {
+				t.Fatalf("stale release after replacement: %v", err)
+			}
+			if events, _ := next.snapshot(); len(events) != 0 {
+				t.Fatalf("replacement received stale input: %v", events)
+			}
+		})
 	}
 }
 

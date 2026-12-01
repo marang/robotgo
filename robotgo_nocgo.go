@@ -766,7 +766,7 @@ func MoveSmoothRelative(x, y int, args ...interface{}) {
 // Deprecated: use [DragSmoothE] to report input errors.
 func DragSmooth(x, y int, args ...interface{}) {
 	lowDelay, highDelay, extraDelay, ok := parseSmoothMoveArguments(args)
-	if !ok || checkedPortalPressBlocked("left") {
+	if !ok {
 		return
 	}
 	used, err := withPureGoInputBackend(func(backend pureGoInputBackend) error {
@@ -791,9 +791,6 @@ func clickE(applyDelay bool, args ...interface{}) error {
 	name, double, err := parseClickArguments(args)
 	if err != nil {
 		return err
-	}
-	if checkedPortalPressBlocked(name) {
-		return ErrInputOwnership
 	}
 	used, err := withPureGoInputBackend(func(backend pureGoInputBackend) error {
 		return backend.Click(name, double)

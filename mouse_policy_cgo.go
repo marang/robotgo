@@ -200,7 +200,7 @@ func clickE(applyDelay bool, args ...interface{}) error {
 	unlockMouse := lockLinuxMouse()
 	defer unlockMouse()
 	name = canonicalMouseHoldName(name)
-	if _, held := mouseHolds[name]; held || checkedPortalPressBlocked(name) {
+	if _, held := mouseHolds[name]; held {
 		return ErrInputOwnership
 	}
 	server := selectedDisplayServer()

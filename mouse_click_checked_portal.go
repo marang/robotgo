@@ -58,13 +58,30 @@ func forgetCheckedPortalRelease(button int32, generation uint64) {
 	}
 }
 
+// A Notify failure can both return a transport error and close the original
+// session. Keep the delivery error even when cancellation won that race.
+func releaseLeasedPortalButton(s remoteDesktopInputSession, button int32) error {
+	var deliveryErr error
+	err := remoteDesktopEvent(func(ctx context.Context) error {
+		deliveryErr = s.PointerButton(ctx, button, false)
+		return deliveryErr
+	})
+	if deliveryErr != nil && !errors.Is(err, deliveryErr) {
+		return errors.Join(err, deliveryErr)
+	}
+	return err
+}
+
 // Caller holds the operation lease on the original device. Another retry
 // may already have consumed the receipt while this one was waiting.
 func retryLeasedPortalRelease(s remoteDesktopInputSession, button int32, expected uint64) error {
 	if gen, active, _ := checkedPortalRelease(button); !active || gen != expected {
 		return ErrInputOwnership
 	}
-	if err := remoteDesktopEvent(func(ctx context.Context) error { return s.PointerButton(ctx, button, false) }); err != nil {
+	if err := releaseLeasedPortalButton(s, button); err != nil {
+		if remoteDesktopSessionClosed(s) {
+			return errors.Join(inputportal.ErrClosed, err)
+		}
 		return errors.Join(ErrInputReleasePending, err)
 	}
 	forgetCheckedPortalRelease(button, expected)
@@ -204,9 +221,7 @@ func (p checkedClickPlan) tryPortal(native bool) (bool, error) {
 				}
 				// A dispatched down, even one whose acknowledgement failed, may
 				// need release. Stay on this exact virtual device.
-				upErr := remoteDesktopEvent(func(ctx context.Context) error {
-					return s.PointerButton(ctx, button, false)
-				})
+				upErr := releaseLeasedPortalButton(s, button)
 				if upErr != nil {
 					remoteDesktopInputState.Lock()
 					if remoteDesktopInputState.checkedReleases == nil {
@@ -214,6 +229,12 @@ func (p checkedClickPlan) tryPortal(native bool) (bool, error) {
 					}
 					remoteDesktopInputState.checkedReleases[button] = generation
 					remoteDesktopInputState.Unlock()
+					// Keep the receipt even for a retired device so a late Up
+					// never releases a button on a replacement session. Only
+					// promise a retry if the original device is still open.
+					if remoteDesktopSessionClosed(s) {
+						return errors.Join(downErr, upErr, inputportal.ErrClosed)
+					}
 					return errors.Join(downErr, fmt.Errorf("%w: portal click", ErrInputReleasePending), upErr)
 				}
 				if downErr != nil {
