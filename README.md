@@ -128,8 +128,10 @@ Keyboard support includes key taps, combinations, ownership-checked persistent
 key states, optional process targeting, exact UTF-16 text (including non-BMP
 characters), delays, and clipboard-assisted paste. Printable `KeyTap` values
 use physical macOS ANSI key positions for shortcut compatibility; use
-`TypeStrE` when exact layout-independent text is required. Media/brightness
-keys and F21-F24 have no safe stable Quartz keycode and return
+`TypeStrE` when exact layout-independent text is required. The documented
+[media and brightness keys](docs/keys.md#pure-go-macos-media-keys) use
+system-wide events, not physical Quartz keycodes. They do not support
+process targeting or chord modifiers. Unmapped keys such as F21–F24 return
 `ErrNotSupported`.
 
 Pointer support includes absolute and relative movement, bounded smooth movement,
