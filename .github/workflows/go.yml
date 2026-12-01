@@ -295,7 +295,8 @@ jobs:
             printf '%s\n' "$events"
             exit 1
           fi
-          jq -es 'any(.[]; .Action == "pass" and .Test == "TestNativeDarwinKeyEvents/CoreGraphics")' <<<"$events"
+          jq -es 'any(.[]; .Action == "pass" and .Test == "TestNativeDarwinKeyEvents/CoreGraphics")' <<<"$events" >/dev/null
+          printf '%s\n' 'PASS: TestNativeDarwinKeyEvents/CoreGraphics'
       - name: Verify macOS synthetic capture pixels
         id: macos_capture
         if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')

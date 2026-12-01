@@ -97,6 +97,7 @@ func TestMacOSPureGoWorkflowUsesIntelWithoutRenamingProtectedChecks(t *testing.T
 	for _, required := range []string{
 		"if: runner.os == 'macOS'", `CGO_ENABLED: "1"`,
 		"-run '^TestNativeDarwinKeyEvents$/^CoreGraphics$'", `.Action == "pass" and .Test == "TestNativeDarwinKeyEvents/CoreGraphics"`,
+		"'PASS: TestNativeDarwinKeyEvents/CoreGraphics'",
 	} {
 		if !strings.Contains(quartz, required) {
 			t.Errorf("Intel CGO create-only fixture omits %q", required)
