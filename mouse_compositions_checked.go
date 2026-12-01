@@ -28,13 +28,16 @@ func checkedMouseSelectorError(server DisplayServer) error {
 }
 
 // MoveClickE moves to (x, y) and clicks only if the move succeeded. Invalid
-// click options are rejected before the pointer moves.
+// click options are rejected before the pointer moves. Shared X11, Windows
+// and macOS input returns ErrNotSupported before moving or clicking.
 func MoveClickE(x, y int, args ...interface{}) error {
 	return checkedPublicMoveClick(x, y, args, false)
 }
 
 // MovesClickE performs a default smooth move and then a checked click.
-// As with MoveClickE, the optional arguments configure only the click.
+// As with MoveClickE, the optional arguments configure only the click. It
+// returns ErrNotSupported if absolute smoothing or button ownership cannot
+// be verified.
 func MovesClickE(x, y int, args ...interface{}) error {
 	return checkedPublicMoveClick(x, y, args, true)
 }
@@ -122,7 +125,8 @@ func checkedScrollWait(mouseDelay int, args []int) (int, error) {
 
 // ScrollSmoothE scrolls vertically in steps, stopping on the first failure.
 // Optional arguments are repetitions (default 5), interval in milliseconds
-// (default 100) and horizontal distance per step (default 0).
+// (default 100) and horizontal distance per step (default 0). Shared core
+// X11 returns ErrNotSupported because its wheel events use button presses.
 func ScrollSmoothE(to int, args ...int) error {
 	p, err := planSmoothScroll(args)
 	if err != nil {
@@ -143,6 +147,7 @@ func ScrollSmoothE(to int, args ...int) error {
 // ScrollRelativeE keeps the legacy build-specific coordinate contract: Pure-Go
 // and native Wayland use wheel deltas directly; other CGO backends add the
 // observed pointer position. A failed observation never becomes a zero origin.
+// Shared core X11 returns ErrNotSupported before issuing wheel button presses.
 func ScrollRelativeE(x, y int, args ...int) error {
 	wait, err := checkedScrollWait(currentMouseDelay(), args)
 	if err != nil {

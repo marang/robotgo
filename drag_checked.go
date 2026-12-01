@@ -4,9 +4,9 @@ import "fmt"
 
 // DragE presses a previously unheld button, moves to (x, y), and releases
 // that button even if movement fails. It defaults to left; right and center
-// (or middle) are also supported. A backend that cannot establish ownership
-// returns an error before pressing. ErrInputReleasePending means a matching
-// MouseUp or backend close can retry the release.
+// (or middle) are also supported. Shared X11, Windows and macOS input
+// returns ErrNotSupported before pressing. ErrInputReleasePending means a
+// matching MouseUp or backend close can retry on the original owned device.
 func DragE(x, y int, args ...string) error {
 	if len(args) > 1 {
 		return fmt.Errorf("robotgo: DragE accepts at most one button")
@@ -36,7 +36,9 @@ func DragE(x, y int, args ...string) error {
 
 // DragSmoothE smoothly drags the left button to (x, y). It accepts the same
 // timing options as MoveSmoothE. Planning and acquisition must succeed before
-// movement; an acquired hold is released on both success and failure.
+// movement; release is attempted on both success and failure. It returns
+// ErrNotSupported if absolute smoothing or button ownership cannot be
+// verified.
 func DragSmoothE(x, y int, args ...interface{}) error {
 	options, err := parseCheckedSmoothMove(args, currentMouseDelay())
 	if err != nil {
