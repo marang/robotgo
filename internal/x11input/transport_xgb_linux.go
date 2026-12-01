@@ -143,24 +143,6 @@ func (connection *xgbConnection) QueryPointer(root xproto.Window) (PointerState,
 	return PointerState{RootX: reply.RootX, RootY: reply.RootY, Mask: reply.Mask, OtherScreen: !reply.SameScreen}, nil
 }
 
-func (connection *xgbConnection) checkedButton(root xproto.Window, physical byte) (checkedButtonState, error) {
-	m, err := xproto.GetPointerMapping(connection.connection).Reply()
-	if err != nil {
-		return checkedButtonState{}, err
-	}
-	if !x11ButtonStateObservable(physical) || m == nil || int(physical) > len(m.Map) || m.Map[int(physical)-1] != physical {
-		return checkedButtonState{}, nil
-	}
-	p, err := connection.QueryPointer(root)
-	if err != nil {
-		return checkedButtonState{}, err
-	}
-	// QueryPointer's mask is the logical pointer's state even when its root
-	// is not the queried window's root. Only acquisition needs screen affinity;
-	// a coordinate-free release still belongs to this original connection.
-	return checkedButtonState{Identity: true, Down: p.Mask&x11ButtonMask(physical) != 0, OtherScreen: p.OtherScreen}, nil
-}
-
 func (connection *xgbConnection) RootSize(root xproto.Window) (uint16, uint16, error) {
 	reply, err := xproto.GetGeometry(connection.connection, xproto.Drawable(root)).Reply()
 	if err != nil {

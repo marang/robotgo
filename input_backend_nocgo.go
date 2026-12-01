@@ -40,14 +40,32 @@ type pureGoInputBackend interface {
 	MoveAbsolute(x, y int, displayID []int) error
 	MoveRelative(x, y int) error
 	MoveSmooth(x, y int, relative bool, lowDelay, highDelay float64) error
-	checkedDrag(x, y int, button string, smooth *checkedSmoothMoveOptions) error
 	DragSmooth(x, y int, lowDelay, highDelay float64) error
 	Location() (int, int, error)
 	Click(button string, double bool) error
-	checkedMoveClick(checkedClickPlan) error
 	Toggle(button string, down bool) error
 	Scroll(x, y int) error
 	Close() error
+}
+
+// Checked composites require an ownership-safe pointer backend. In particular,
+// X11 core XTEST has shared button state (including its wheel pulses), not a
+// per-acquisition identity. Never open its guardian or move before refusing.
+type pureGoCheckedButtonBackend interface {
+	pureGoInputBackend
+	checkedDrag(x, y int, button string, smooth *checkedSmoothMoveOptions) error
+	checkedMoveClick(checkedClickPlan) error
+}
+
+func resolvePureGoCheckedButtons() (pureGoCheckedButtonBackend, error) {
+	backend := resolvePureGoInputBackend()
+	if backend == nil {
+		return nil, nil // No native backend; existing Wayland portal rules apply.
+	}
+	if checked, ok := backend.(pureGoCheckedButtonBackend); ok {
+		return checked, nil
+	}
+	return nil, fmt.Errorf("%w: %s cannot prove pointer-button ownership", ErrNotSupported, backend.Name())
 }
 
 var resolvePureGoInputBackend = platformPureGoInputBackend

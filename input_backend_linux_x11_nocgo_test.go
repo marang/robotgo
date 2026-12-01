@@ -4,10 +4,43 @@ package robotgo
 
 import (
 	"errors"
+	"os"
 	"testing"
 
 	"go.izoone.com/robotgo/internal/x11input"
 )
+
+func TestPureGoX11CheckedCompositesRejectBeforeOpeningDevice(t *testing.T) {
+	t.Setenv(envDisplay, ":checked-fixture")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv(envXDGSessionType, "x11")
+	t.Setenv(checkedPointerWaylandSocket, "")
+	if err := os.Unsetenv(checkedPointerWaylandSocket); err != nil {
+		t.Fatal(err)
+	}
+	openAttempts := 0
+	installFakePureGoInputBackend(t, &x11InputBackend{core: x11input.New(x11input.Config{
+		ResolveDisplay: func() (string, error) {
+			openAttempts++
+			return "", errors.New("unexpected X11 connection attempt")
+		},
+	})})
+	for _, action := range []func() error{
+		func() error { return DragE(1, 2) },
+		func() error { return DragSmoothE(1, 2) },
+		func() error { return MoveClickE(1, 2) },
+		func() error { return MovesClickE(1, 2) },
+		func() error { return ScrollSmoothE(1) },
+		func() error { return ScrollRelativeE(0, -1) },
+	} {
+		if err := action(); !errors.Is(err, ErrNotSupported) {
+			t.Fatalf("checked X11 composite: %v, want ErrNotSupported", err)
+		}
+	}
+	if openAttempts != 0 {
+		t.Fatalf("checked X11 composites attempted to open a device %d times", openAttempts)
+	}
+}
 
 func TestTranslatePureGoX11ErrorPreservesJoinedCauses(t *testing.T) {
 	cause := errors.New("specific X11 failure")

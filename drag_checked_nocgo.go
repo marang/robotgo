@@ -5,13 +5,16 @@ package robotgo
 import "fmt"
 
 func checkedDrag(x, y int, button string, smooth *checkedSmoothMoveOptions) error {
-	if checkedPortalPressBlocked(button) {
-		return ErrInputOwnership
-	}
 	if err := checkedMouseSelectorError(selectedDisplayServer()); err != nil {
 		return err
 	}
-	backend := resolvePureGoInputBackend()
+	backend, err := resolvePureGoCheckedButtons()
+	if err != nil {
+		return err
+	}
+	if checkedPortalPressBlocked(button) {
+		return ErrInputOwnership
+	}
 	if backend == nil {
 		// The portal tracks this virtual device's button requests, but does
 		// not report the seat's initial pointer position or button state.

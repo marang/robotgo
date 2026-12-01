@@ -251,53 +251,8 @@ func (backend *x11InputBackend) checkedSmooth(x, y int, relative bool, lowDelay,
 	return translatePureGoX11Error(backend.core.MoveSmoothChecked(x, y, relative, lowDelay, highDelay))
 }
 
-func (backend *x11InputBackend) checkedMoveClick(p checkedClickPlan) error {
-	button, err := x11MouseButton(p.button)
-	if err != nil {
-		return err
-	}
-	wait := p.delay
-	plan := x11input.MoveClickPlan{X: p.x, Y: p.y, Button: button, Double: p.double}
-	if p.smooth != nil {
-		plan.Smooth, plan.LowDelay, plan.HighDelay = true, p.smooth.low, p.smooth.high
-		wait = p.smooth.postDelay
-	}
-	plan.BeforeClick = time.Duration(wait) * time.Millisecond
-	err = backend.core.MoveClickChecked(plan, func() (string, error) {
-		if err := checkedMouseSelectorError(DisplayServerX11); err != nil {
-			return "", err
-		}
-		return resolvePureGoX11Display()
-	})
-	if errors.Is(err, x11input.ErrOwnership) {
-		return errors.Join(ErrInputOwnership, err)
-	}
-	if err != nil {
-		return translatePureGoX11Error(err)
-	}
-	return waitCheckedPointer(p.delay)
-}
-
 func (backend *x11InputBackend) DragSmooth(x, y int, lowDelay, highDelay float64) error {
 	return translatePureGoX11Error(backend.core.DragSmooth(x, y, lowDelay, highDelay))
-}
-
-func (backend *x11InputBackend) checkedDrag(x, y int, name string, smooth *checkedSmoothMoveOptions) error {
-	var err error
-	if smooth != nil {
-		err = backend.core.DragSmoothChecked(x, y, smooth.low, smooth.high)
-	} else {
-		button, buttonErr := x11MouseButton(name)
-		if buttonErr != nil {
-			return buttonErr
-		}
-		err = backend.core.Drag(x, y, button)
-	}
-	err = translatePureGoX11Error(err)
-	if errors.Is(err, x11input.ErrOwnership) {
-		return errors.Join(ErrInputOwnership, err)
-	}
-	return err
 }
 
 func (backend *x11InputBackend) Location() (int, int, error) {
@@ -323,14 +278,6 @@ func (backend *x11InputBackend) Toggle(name string, down bool) error {
 
 func (backend *x11InputBackend) Scroll(x, y int) error {
 	return translatePureGoX11Error(backend.core.Scroll(x, y))
-}
-
-func (backend *x11InputBackend) checkedScroll(p checkedScrollRequest, s checkedScrollSelector) error {
-	err := backend.core.ScrollChecked(p.x, p.y, s.display, s.check, func(send func() error) error { return p.run(send, waitCheckedPointer) })
-	if errors.Is(err, x11input.ErrOwnership) {
-		return errors.Join(ErrInputOwnership, err)
-	}
-	return translatePureGoX11Error(err)
 }
 
 func (backend *x11InputBackend) Close() error {

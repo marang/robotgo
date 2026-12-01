@@ -211,24 +211,6 @@ func TestPureGoX11PointerInput(t *testing.T) {
 	}
 	assertPointerLocation(t, harness, dragX, dragY)
 
-	for _, tc := range []struct {
-		name   string
-		button xproto.Button
-		x, y   int
-		run    func(int, int) error
-	}{
-		{"strict right drag", x11ButtonRight, dragX + 2, dragY, func(x, y int) error { return robotgo.DragE(x, y, "right") }},
-		{"strict left smooth drag", x11ButtonLeft, dragX, dragY, func(x, y int) error { return robotgo.DragSmoothE(x, y, 0.0, 0.0, 0) }},
-	} {
-		if err := tc.run(tc.x, tc.y); err != nil {
-			t.Fatalf("%s: %v", tc.name, err)
-		}
-		if got, want := harness.waitForButtonEvents(2), []x11ButtonEvent{{pressed: true, button: tc.button}, {button: tc.button}}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s: %v want %v", tc.name, got, want)
-		}
-		assertPointerLocation(t, harness, tc.x, tc.y)
-	}
-
 	if err := robotgo.ClickE("left"); err != nil {
 		t.Fatalf("ClickE: %v", err)
 	}
@@ -246,10 +228,6 @@ func TestPureGoX11PointerInput(t *testing.T) {
 	if got, want := harness.waitForButtonEvents(1), []x11ButtonEvent{{pressed: true, button: x11ButtonRight}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("right-button down events = %+v, want %+v", got, want)
 	}
-	if err := robotgo.DragE(dragX+4, dragY, "right"); !errors.Is(err, robotgo.ErrInputOwnership) {
-		t.Fatalf("drag over existing hold: %v", err)
-	}
-	harness.assertNoInputEvent("drag over existing hold", 50*time.Millisecond)
 	if err := robotgo.Toggle("right", "up"); err != nil {
 		t.Fatalf("Toggle right up: %v", err)
 	}
@@ -266,6 +244,12 @@ func TestPureGoX11PointerInput(t *testing.T) {
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("vertical scroll events = %+v, want %+v", got, want)
 	}
+	if err := robotgo.ScrollImmediateE(0, 1); err != nil {
+		t.Fatal(err)
+	}
+	assertButtonEvents(t, harness.waitForButtonEvents(2), []x11ButtonEvent{
+		{pressed: true, button: x11ButtonWheelUp}, {button: x11ButtonWheelUp},
+	})
 	if err := robotgo.Toggle("wheelUp", "down"); err != nil {
 		t.Fatalf("hold wheel button before ScrollE: %v", err)
 	}

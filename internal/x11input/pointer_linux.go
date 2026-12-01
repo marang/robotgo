@@ -126,23 +126,12 @@ func x11ButtonStateObservable(button byte) bool {
 	return x11ButtonMask(button) != 0
 }
 
-// Preserve the legacy error text; checked adapters can also match ownership.
-type x11ButtonOwnershipError string
-
-func (e x11ButtonOwnershipError) Error() string     { return string(e) }
-func (e x11ButtonOwnershipError) Is(err error) bool { return err == ErrOwnership }
-
 func (backend *Backend) acquireButtonLocked(button byte, pointerMask uint16) error {
-	if backend.checkedPhysical == button {
-		if err := backend.checkButtonAvailableLocked(button); err != nil {
-			return err
-		}
-	}
 	if _, held := backend.buttons[button]; held {
-		return x11ButtonOwnershipError(fmt.Sprintf("robotgo: X11 button %d is already held by this RobotGo backend", button))
+		return fmt.Errorf("robotgo: X11 button %d is already held by this RobotGo backend", button)
 	}
 	if mask := x11ButtonMask(button); mask != 0 && pointerMask&mask != 0 {
-		return x11ButtonOwnershipError(fmt.Sprintf("robotgo: X11 button %d is already held; refusing to alter foreign input state", button))
+		return fmt.Errorf("robotgo: X11 button %d is already held; refusing to alter foreign input state", button)
 	}
 	if err := backend.sendButtonLocked(button, true); err != nil {
 		return err
@@ -151,12 +140,6 @@ func (backend *Backend) acquireButtonLocked(button byte, pointerMask uint16) err
 		backend.buttons = make(map[byte]struct{})
 	}
 	backend.buttons[button] = struct{}{}
-	if backend.checkedPhysical == button {
-		if backend.checkedHolds == nil {
-			backend.checkedHolds = make(map[byte]bool)
-		}
-		backend.checkedHolds[button] = true
-	}
 	backend.buttonOrder = append(backend.buttonOrder, button)
 	return nil
 }
@@ -165,23 +148,10 @@ func (backend *Backend) releaseOwnedButtonLocked(button byte) error {
 	if _, held := backend.buttons[button]; !held {
 		return fmt.Errorf("robotgo: X11 button %d is not held by this RobotGo backend", button)
 	}
-	if backend.checkedHolds[button] {
-		s, err := backend.conn.checkedButton(backend.root, button)
-		if err != nil {
-			return errors.Join(errX11Connection, err)
-		}
-		if !s.Identity || !s.Down {
-			delete(backend.checkedHolds, button)
-			delete(backend.buttons, button)
-			backend.buttonOrder = removeX11Button(backend.buttonOrder, button)
-			return fmt.Errorf("%w: checked X11 button %d no longer held on its original mapping", ErrOwnership, button)
-		}
-	}
 	if err := backend.sendButtonLocked(button, false); err != nil {
 		return err
 	}
 	delete(backend.buttons, button)
-	delete(backend.checkedHolds, button)
 	backend.buttonOrder = removeX11Button(backend.buttonOrder, button)
 	return nil
 }
@@ -407,9 +377,16 @@ func (backend *Backend) MoveSmoothChecked(x, y int, relative bool, lowDelay, hig
 	}
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
-	return backend.withPointerOwnershipLocked(0, func(target *Backend) error {
-		return target.moveSmoothCheckedLocked(x, y, relative, lowDelay, highDelay)
-	})
+	if backend.cleanupPending {
+		return errors.New("robotgo: previous X11 cleanup is incomplete; retry CloseMainDisplayE")
+	}
+	if len(backend.buttons) != 0 || len(backend.keyRefs) != 0 || len(backend.scratchByKeysym) != 0 {
+		// A connection error must not trigger recovery of unrelated legacy holds.
+		isolated := New(backend.config)
+		err := isolated.moveSmoothCheckedLocked(x, y, relative, lowDelay, highDelay)
+		return errors.Join(err, isolated.closeLocked())
+	}
+	return backend.moveSmoothCheckedLocked(x, y, relative, lowDelay, highDelay)
 }
 
 func (backend *Backend) moveSmoothCheckedLocked(x, y int, relative bool, lowDelay, highDelay float64) error {
@@ -444,116 +421,18 @@ func (backend *Backend) moveSmoothCheckedLocked(x, y int, relative bool, lowDela
 	return nil
 }
 
-// Drag holds the backend lease across acquisition, movement and release.
-func (backend *Backend) Drag(x, y int, button Button) error {
-	if _, _, err := x11Coordinates(x, y); err != nil {
-		return err
-	}
-	if !x11ButtonStateObservable(button) {
-		return fmt.Errorf("%w: X11 cannot observe button %d", ErrUnsupported, button)
-	}
-	backend.mu.Lock()
-	defer backend.mu.Unlock()
-	return backend.withPointerOwnershipLocked(button, func(target *Backend) error { return target.dragLocked(x, y, button) })
-}
-
-// Recovering a failed X11 connection releases all input owned by its guardian.
-// If there are unrelated holds, use a separate short-lived connection so even
-// a transport/ungrab failure during this transaction cannot release an earlier hold.
-func (backend *Backend) withPointerOwnershipLocked(button Button, perform func(*Backend) error) error {
-	if backend.cleanupPending {
-		return errors.New("robotgo: previous X11 cleanup is incomplete; retry CloseMainDisplayE")
-	}
-	if _, held := backend.buttons[button]; held {
-		return fmt.Errorf("%w: X11 button %d already held", ErrOwnership, button)
-	}
-	if len(backend.buttons) == 0 && len(backend.keyRefs) == 0 && len(backend.scratchByKeysym) == 0 {
-		backend.checkedPhysical = button
-		defer func() { backend.checkedPhysical = 0 }()
-		return perform(backend)
-	}
-	isolated := New(backend.config)
-	isolated.checkedPhysical = button
-	err := perform(isolated)
-	return errors.Join(err, isolated.closeLocked())
-}
-
-func (backend *Backend) dragLocked(x, y int, button Button) error {
-	if err := backend.openLocked(); err != nil {
-		return err
-	}
-	if err := backend.checkPointerTargetLocked(x, y); err != nil {
-		return err
-	}
-	if _, err := backend.checkedPointerOriginLocked(); err != nil {
-		return err
-	}
-	if err := backend.acquireButtonTransactionLocked(button); err != nil {
-		if errors.Is(err, errX11Connection) {
-			return backend.failLocked("acquire drag button", err)
-		}
-		return err
-	}
-	moveErr := backend.moveLocked(x, y)
-	upErr := backend.finishCheckedDragLocked(button, x, y)
-	if err := errors.Join(moveErr, upErr); err != nil {
-		return backend.failLocked("drag pointer", err)
-	}
-	return nil
-}
-
-// Check the endpoint immediately before release under the same short server
-// grab. Confinement, a changed screen, or a failed observation must not skip
-// the release; preserve both errors if that also fails.
-func (backend *Backend) finishCheckedDragLocked(button byte, x, y int) error {
-	return backend.withServerGrabLocked(func() error {
-		end, endpointErr := backend.pointerStateLocked()
-		if endpointErr == nil && (end.OtherScreen || int(end.RootX) != x || int(end.RootY) != y) {
-			endpointErr = errors.New("robotgo: X11 drag pointer did not reach the requested endpoint")
-		}
-		return errors.Join(endpointErr, backend.releaseOwnedButtonLocked(button))
-	})
-}
-
 func (backend *Backend) DragSmooth(x, y int, lowDelay, highDelay float64) error {
 	if err := validateX11SmoothMove(x, y, lowDelay, highDelay); err != nil {
 		return err
 	}
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
-	return backend.dragSmoothLocked(x, y, lowDelay, highDelay, false)
-}
-
-// DragSmoothChecked also protects pre-existing holds during connection recovery.
-func (backend *Backend) DragSmoothChecked(x, y int, lowDelay, highDelay float64) error {
-	if err := validateX11SmoothMove(x, y, lowDelay, highDelay); err != nil {
-		return err
-	}
-	backend.mu.Lock()
-	defer backend.mu.Unlock()
-	return backend.withPointerOwnershipLocked(x11ButtonLeft, func(target *Backend) error { return target.dragSmoothLocked(x, y, lowDelay, highDelay, true) })
-}
-
-func (backend *Backend) dragSmoothLocked(x, y int, lowDelay, highDelay float64, checked bool) error {
 	if err := backend.openLocked(); err != nil {
 		return err
 	}
-	var plan x11SmoothMovePlan
-	if checked {
-		if err := backend.checkPointerTargetLocked(x, y); err != nil {
-			return err
-		}
-		origin, err := backend.checkedPointerOriginLocked()
-		if err != nil {
-			return err
-		}
-		plan = completeX11SmoothPlan(x11SmoothMovePlan{startX: int(origin.RootX), startY: int(origin.RootY), targetX: x, targetY: y}, lowDelay, highDelay)
-	} else {
-		var err error
-		plan, err = backend.planSmoothMoveLocked(x, y, false, lowDelay, highDelay)
-		if err != nil {
-			return backend.failLocked("plan smooth pointer drag", err)
-		}
+	plan, err := backend.planSmoothMoveLocked(x, y, false, lowDelay, highDelay)
+	if err != nil {
+		return backend.failLocked("plan smooth pointer drag", err)
 	}
 	downErr := backend.acquireButtonTransactionLocked(x11ButtonLeft)
 	if downErr != nil && !errors.Is(downErr, errX11Connection) {
@@ -568,11 +447,7 @@ func (backend *Backend) dragSmoothLocked(x, y int, lowDelay, highDelay float64, 
 	}
 	var upErr error
 	if downErr == nil {
-		if checked {
-			upErr = backend.finishCheckedDragLocked(x11ButtonLeft, x, y)
-		} else {
-			upErr = backend.releaseButtonTransactionLocked(x11ButtonLeft)
-		}
+		upErr = backend.releaseButtonTransactionLocked(x11ButtonLeft)
 	}
 	eventErr := errors.Join(moveErr, upErr)
 	if eventErr != nil {
@@ -675,11 +550,6 @@ func (backend *Backend) scrollWheelLocked(button byte, count uint64) error {
 
 func (backend *Backend) pulseButtonTransactionLocked(button byte) error {
 	return backend.withServerGrabLocked(func() error {
-		if backend.checkedPhysical == button {
-			if err := backend.checkButtonAvailableLocked(button); err != nil {
-				return err
-			}
-		}
 		pointer, err := backend.pointerStateLocked()
 		if err != nil {
 			return err
@@ -745,19 +615,10 @@ func (backend *Backend) releaseButtonTransactionLocked(button byte) error {
 }
 
 func (backend *Backend) clickButtonTransactionLocked(button byte) error {
-	return backend.clickButtonAtLocked(button, nil)
-}
-
-func (backend *Backend) clickButtonAtLocked(button byte, verify func(PointerState) error) error {
 	return backend.withServerGrabLocked(func() error {
 		pointer, err := backend.pointerStateLocked()
 		if err != nil {
 			return err
-		}
-		if verify != nil {
-			if err := verify(pointer); err != nil {
-				return err
-			}
 		}
 		if _, held := backend.buttons[button]; held {
 			return fmt.Errorf("robotgo: X11 button %d is already held by this RobotGo backend", button)

@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	guardianProtocolVersion   uint16 = 5
+	guardianProtocolVersion   uint16 = 6
 	guardianMaximumFrame             = 1 << 20
 	guardianMaximumInputSteps        = 4096
 )
@@ -37,7 +37,6 @@ const (
 	guardianOperationChangeKeyboardMapping = "change-keyboard-mapping"
 	guardianOperationPressedKeys           = "pressed-keys"
 	guardianOperationQueryPointer          = "query-pointer"
-	guardianOperationCheckedButton         = "checked-button"
 	guardianOperationRootSize              = "root-size"
 	guardianOperationFakeInput             = "fake-input"
 	guardianOperationFakeInputSequence     = "fake-input-sequence"
@@ -115,11 +114,6 @@ type guardianQueryPointerRequest struct {
 
 type guardianQueryPointerResponse struct {
 	State PointerState `json:"state"`
-}
-
-type guardianCheckedButtonRequest struct {
-	Root     xproto.Window
-	Physical byte
 }
 
 type guardianRootSizeResponse struct {

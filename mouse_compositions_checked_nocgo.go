@@ -3,10 +3,13 @@
 package robotgo
 
 func (p checkedClickPlan) execute(server DisplayServer) error {
+	backend, err := resolvePureGoCheckedButtons()
+	if err != nil {
+		return err
+	}
 	if checkedPortalPressBlocked(p.button) {
 		return ErrInputOwnership
 	}
-	backend := resolvePureGoInputBackend()
 	if backend == nil {
 		if server == DisplayServerWayland {
 			if used, err := p.tryPortal(false); used {
@@ -27,7 +30,10 @@ func (p checkedScrollRequest) execute() error {
 		return err
 	}
 	receipt := currentScrollPortalReceipt(s)
-	backend := resolvePureGoInputBackend()
+	backend, err := resolvePureGoCheckedButtons()
+	if err != nil {
+		return err
+	}
 	if backend == nil {
 		if s.server == DisplayServerWayland {
 			if used, err := p.tryPortal(s, receipt); used {
@@ -35,11 +41,6 @@ func (p checkedScrollRequest) execute() error {
 			}
 		}
 		return ErrNotSupported
-	}
-	if leased, ok := backend.(interface {
-		checkedScroll(checkedScrollRequest, checkedScrollSelector) error
-	}); ok {
-		return leased.checkedScroll(p, s)
 	}
 	return p.run(func() error {
 		if err := s.check(); err != nil {

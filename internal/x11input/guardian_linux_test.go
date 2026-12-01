@@ -47,7 +47,6 @@ type guardianTestConnection struct {
 	modifiers                   []xproto.Keycode
 	pressed                     []byte
 	pointer                     PointerState
-	remapped                    byte
 	inputs                      []guardianTestInput
 	grabbed                     bool
 	closed                      bool
@@ -246,54 +245,6 @@ func (connection *guardianTestConnection) PressedKeys() ([]byte, error) {
 }
 
 func (*guardianTestConnection) RootSize(xproto.Window) (uint16, uint16, error) { return 1280, 720, nil }
-
-func (connection *guardianTestConnection) checkedButton(root xproto.Window, physical byte) (checkedButtonState, error) {
-	connection.mu.Lock()
-	defer connection.mu.Unlock()
-	return checkedButtonState{Identity: physical != connection.remapped, Down: connection.pointer.Mask&x11ButtonMask(physical) != 0}, nil
-}
-
-func TestGuardianCheckedButtonCrashCleanupHonorsMapping(t *testing.T) {
-	for _, remap := range []bool{false, true} {
-		t.Run(fmt.Sprint("remap=", remap), func(t *testing.T) {
-			transport := newGuardianTestConnection()
-			c, done := newInProcessGuardian(t, transport)
-			if err := c.GrabServer(); err != nil {
-				t.Fatal(err)
-			}
-			if state, err := c.checkedButton(1, 1); err != nil || !state.Identity || state.Down {
-				t.Fatalf("checked admission: %+v %v", state, err)
-			}
-			if err := c.FakeInput(byte(xproto.ButtonPress), 1, 1, 0, 0); err != nil {
-				t.Fatal(err)
-			}
-			if err := c.UngrabServer(); err != nil {
-				t.Fatal(err)
-			}
-			if remap {
-				transport.mu.Lock()
-				// Original physical 1 went up; now physical 1 is held by another
-				// client as logical 3. A cleanup release would clear that hold.
-				transport.remapped = 1
-				transport.pointer.Mask = xproto.ButtonMask3
-				transport.mu.Unlock()
-			}
-			c.finish(errors.New("simulated parent EOF"))
-			if err := <-done; err != nil {
-				t.Fatal(err)
-			}
-			transport.mu.Lock()
-			defer transport.mu.Unlock()
-			wantEvents, wantMask := 2, uint16(0)
-			if remap {
-				wantEvents, wantMask = 1, xproto.ButtonMask3
-			}
-			if len(transport.inputs) != wantEvents || transport.pointer.Mask != wantMask {
-				t.Fatalf("inputs=%v mask=%#x", transport.inputs, transport.pointer.Mask)
-			}
-		})
-	}
-}
 
 func (connection *guardianTestConnection) QueryPointer(xproto.Window) (PointerState, error) {
 	connection.mu.Lock()

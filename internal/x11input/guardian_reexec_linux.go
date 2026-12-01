@@ -25,10 +25,9 @@ type guardianMappingClaim struct {
 }
 
 type guardianOwnedInput struct {
-	eventType     byte
-	detail        byte
-	root          xproto.Window
-	checkedButton bool
+	eventType byte
+	detail    byte
+	root      xproto.Window
 }
 
 type guardianServer struct {
@@ -43,12 +42,11 @@ type guardianServer struct {
 	cleanupWorkDone     <-chan struct{}
 	cleanupDeadline     time.Time
 
-	cleanupTimeout  time.Duration
-	requestTimeout  time.Duration
-	crashSettle     time.Duration
-	grabbed         bool
-	checkedPhysical byte // checked press admission expires with this server grab
-	closed          bool
+	cleanupTimeout time.Duration
+	requestTimeout time.Duration
+	crashSettle    time.Duration
+	grabbed        bool
+	closed         bool
 
 	mappings     map[xproto.Keycode]*guardianMappingClaim
 	mappingOrder []xproto.Keycode
@@ -306,7 +304,6 @@ func (server *guardianServer) dispatch(envelope guardianEnvelope) (any, error) {
 			return nil, err
 		}
 		server.grabbed = true
-		server.checkedPhysical = 0
 		return nil, nil
 	case guardianOperationUngrabServer:
 		if !server.grabbed {
@@ -316,7 +313,6 @@ func (server *guardianServer) dispatch(envelope guardianEnvelope) (any, error) {
 			return nil, err
 		}
 		server.grabbed = false
-		server.checkedPhysical = 0
 		return nil, nil
 	case guardianOperationKeyboardMapping:
 		var request guardianKeyboardMappingRequest
@@ -337,24 +333,6 @@ func (server *guardianServer) dispatch(envelope guardianEnvelope) (any, error) {
 	case guardianOperationPressedKeys:
 		keys, err := server.connection.PressedKeys()
 		return guardianPressedKeysResponse{Keys: keys}, err
-	case guardianOperationCheckedButton:
-		var request guardianCheckedButtonRequest
-		if err := decodeGuardianPayload(envelope.Payload, &request); err != nil {
-			return nil, err
-		}
-		state, err := server.connection.checkedButton(request.Root, request.Physical)
-		if err == nil && server.grabbed {
-			server.checkedPhysical = 0
-			if owned, ok := server.ownedButtons[request.Physical]; ok && owned.checkedButton && (!state.Identity || !state.Down) {
-				// Changing a physical button's map requires it to have been
-				// released. Its current hold no longer belongs to this guardian.
-				server.removeOwnedInput(request.Physical, false)
-			}
-			if state.Identity && !state.Down && !state.OtherScreen {
-				server.checkedPhysical = request.Physical
-			}
-		}
-		return state, err
 	case guardianOperationQueryPointer:
 		var request guardianQueryPointerRequest
 		if err := decodeGuardianPayload(envelope.Payload, &request); err != nil {
@@ -669,7 +647,6 @@ func (server *guardianServer) fakeInputSequence(request guardianFakeInputSequenc
 
 func (server *guardianServer) armOwnedInput(request guardianFakeInputRequest, key bool) {
 	owned := guardianOwnedInput{eventType: request.EventType, detail: request.Detail, root: request.Root}
-	owned.checkedButton = !key && server.grabbed && server.checkedPhysical == request.Detail
 	if key {
 		if _, exists := server.ownedKeys[request.Detail]; exists {
 			return
@@ -819,18 +796,6 @@ func (server *guardianServer) releaseOwnedInput() error {
 	var releaseErr error
 	for index := len(server.inputOrder) - 1; index >= 0; index-- {
 		owned := server.inputOrder[index]
-		if owned.checkedButton {
-			state, err := server.connection.checkedButton(owned.root, owned.detail)
-			if err != nil {
-				releaseErr = errors.Join(releaseErr, err)
-				continue
-			}
-			if !state.Identity || !state.Down {
-				delete(server.ownedButtons, owned.detail)
-				server.inputOrder[index] = guardianOwnedInput{}
-				continue // never release a remapped or already-up button
-			}
-		}
 		releaseType := owned.eventType + 1
 		if err := server.connection.FakeInput(releaseType, owned.detail, owned.root, 0, 0); err != nil {
 			releaseErr = errors.Join(releaseErr, fmt.Errorf("release X11 guardian input %d/%d: %w", owned.eventType, owned.detail, err))
