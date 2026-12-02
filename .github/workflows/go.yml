@@ -179,6 +179,10 @@ jobs:
           test "$(go env GOARCH)" = arm64
           test "$(go env CGO_ENABLED)" = 1
 
+      - name: Verify Pure-Go macOS media event construction
+        if: runner.os == 'macOS'
+        run: bash scripts/check-macos-media-construction.sh
+
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
@@ -192,6 +196,11 @@ jobs:
       - name: Get dependencies
         run: |
           go mod download
+
+      - name: Verify Pure-Go native dialogs
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
+        timeout-minutes: 7
+        run: bash scripts/check-native-dialogs.sh
 
       - name: Verify macOS synthetic capture pixels
         id: macos_capture
@@ -278,6 +287,25 @@ jobs:
         run: |
           test "$(uname -m)" = x86_64
           test "$(go env GOARCH)" = amd64
+      - name: Verify Pure-Go macOS media event construction
+        if: runner.os == 'macOS'
+        run: bash scripts/check-macos-media-construction.sh
+      - name: Test Quartz key construction on Intel
+        if: runner.os == 'macOS'
+        env:
+          CGO_ENABLED: "1"
+        shell: bash
+        run: |
+          if ! events=$(go test -json -count=1 -run '^TestNativeDarwinKeyEvents$/^CoreGraphics$' .); then
+            printf '%s\n' "$events"
+            exit 1
+          fi
+          jq -es 'any(.[]; .Action == "pass" and .Test == "TestNativeDarwinKeyEvents/CoreGraphics")' <<<"$events" >/dev/null
+          printf '%s\n' 'PASS: TestNativeDarwinKeyEvents/CoreGraphics'
+      - name: Verify Pure-Go native dialogs
+        if: (runner.os == 'macOS' || runner.os == 'Windows') && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')
+        timeout-minutes: 7
+        run: bash scripts/check-native-dialogs.sh
       - name: Verify macOS synthetic capture pixels
         id: macos_capture
         if: runner.os == 'macOS' && runner.environment == 'github-hosted' && github.repository == 'marang/robotgo' && startsWith(github.ref, 'refs/heads/ci/entire/')

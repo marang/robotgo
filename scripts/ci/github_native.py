@@ -2,6 +2,7 @@
 """Fixed RobotGo CI mirror and verification; install reviewed bytes on the host."""
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 
 REPOSITORY = 'marang/robotgo'
 REPOSITORY_ID = 965149209
@@ -19,6 +21,20 @@ ENTIRE = 'entire://aws-eu-central-1.entire.io/et/marang/robotgo'
 GITHUB = 'https://github.com/marang/robotgo.git'
 SHA = re.compile(r'^[0-9a-f]{40}$')
 LIMIT = 4 * 1024 * 1024
+# This published commit anchors the dialog fixture contract.
+# Unrelated and historical heads retain the original native requirements.
+DIALOGS_FROM = 'cb13401d11499b95e35ff8505b17626d84133e1d'
+DIALOG_STEP = 'Verify Pure-Go native dialogs'
+DARWIN_DIALOGS = tuple('TestPureGoDarwinAlertIntegration' + suffix for suffix in
+                       ('', '/SwiftNativeControl', '/Accept', '/Reject', '/CancelCleanup', '/Abort')
+                       ) + ('TestPureGoDarwinAlertOwnedNotificationCancel',)
+WINDOWS_DIALOGS = tuple('TestPureGoWindowsAlertRuntime' + suffix for suffix in
+                        ('', '/Accept', '/Cancel', '/TitlebarClose', '/CancelCleanup'))
+DIALOG_RECEIPTS = {'test (macOS-latest)': DARWIN_DIALOGS, 'nocgo (macOS-latest)': DARWIN_DIALOGS,
+                   'nocgo (windows-latest)': WINDOWS_DIALOGS}
+# Downloaded Actions job logs prefix each record with a UTC timestamp. Keep
+# the shell wrapper's exact receipt distinct from Go's duration-bearing result.
+PROVIDER_LINE = re.compile(r'(?m)^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ([^\r\n]*)\r?\n')
 REQUIRED = {
     'test (macOS-latest)': (
         {'Verify native macOS ARM64 runner', 'Build', 'Test',
@@ -77,7 +93,7 @@ def command(argv, env, *, cwd=None, timeout=120, log=False):
                                     timeout=timeout, preexec_fn=bound)
             out.seek(0); data = out.read(LIMIT + 1)
             require(result.returncode == 0 and len(data) < LIMIT,
-                    'GitHub job log unavailable or exceeds the download limit')
+                    'bounded GitHub download unavailable or exceeds the size limit')
             return data
     result = subprocess.run(argv, env=env, cwd=cwd, capture_output=True, timeout=timeout)
     require(result.returncode == 0, 'trusted Git/GitHub command failed (exit %s)' % result.returncode)
@@ -129,13 +145,13 @@ def mirror(sha, token):
     return {'source': sha, 'tree': tree, 'branch': branch(sha), 'already_mirrored': bool(previous)}
 
 
-def api(path, env, *, pages=False):
+def api(path, env, *, pages=False, bounded=False):
     args = ['/usr/bin/gh', 'api', '--hostname', 'github.com',
             '-H', 'Accept: application/vnd.github+json',
             '-H', 'X-GitHub-Api-Version: 2026-03-10', path]
     if pages:
         args.extend(['--paginate', '--slurp'])
-    return json.loads(command(args, env))
+    return json.loads(command(args, env, **({'log': True} if bounded else {})))
 
 
 def verify_run(run, sha):
@@ -149,7 +165,7 @@ def verify_run(run, sha):
             'invalid actual GitHub run/attempt identity')
 
 
-def verify_jobs(run, jobs):
+def verify_jobs(run, jobs, *, require_dialogs=False):
     native = {}
     for job in jobs:
         name = job.get('name')
@@ -162,7 +178,10 @@ def verify_jobs(run, jobs):
         require(job.get('status') == 'completed' and job.get('conclusion') == 'success',
                 'native GitHub lane failed or incomplete: ' + name)
         steps = job.get('steps', [])
-        for expected in REQUIRED[name][0]:
+        required_steps = REQUIRED[name][0]
+        if require_dialogs and name in DIALOG_RECEIPTS:
+            required_steps = required_steps | {DIALOG_STEP}
+        for expected in required_steps:
             selected = [step for step in steps if step.get('name') == expected]
             require(len(selected) == 1 and selected[0].get('status') == 'completed'
                     and selected[0].get('conclusion') == 'success',
@@ -170,6 +189,21 @@ def verify_jobs(run, jobs):
         native[name] = job
     require(set(native) == set(REQUIRED), 'missing required native GitHub lanes')
     return native
+
+
+def dialog_counts(name, raw):
+    expected = DIALOG_RECEIPTS.get(name)
+    if not expected:
+        return {}
+    text = raw.decode('utf-8', errors='replace')
+    counts = dict.fromkeys(expected, 0)
+    for record in PROVIDER_LINE.finditer(text):
+        line = record[1]
+        if line.startswith('PASS: ') and (case := line[6:]) in counts:
+            counts[case] += 1
+    for case, count in counts.items():
+        require(count == 1, 'dialog shell PASS missing or duplicated: ' + case)
+    return counts
 
 
 def verify_log(name, data):
@@ -182,6 +216,58 @@ def verify_log(name, data):
         require(count >= minimum, 'required runtime PASS missing: ' + test)
         counts[test] = count
     return counts
+
+
+def dialog_contract(sha, env):
+    # Page 2 omits the potentially large changed-file list. The comparison
+    # metadata still binds the canonical policy anchor to the verified SHA.
+    path = '/repos/' + REPOSITORY + '/compare/' + DIALOGS_FROM + '...' + sha
+    comparison = api(path + '?per_page=1&page=2', env, bounded=True)
+    ancestor = comparison.get('merge_base_commit', {}).get('sha', '')
+    status = comparison.get('status')
+    ahead, behind = comparison.get('ahead_by'), comparison.get('behind_by')
+    require(comparison.get('base_commit', {}).get('sha') == DIALOGS_FROM
+            and isinstance(ancestor, str) and SHA.fullmatch(ancestor)
+            and type(ahead) is int and ahead >= 0 and type(behind) is int and behind >= 0,
+            'invalid dialog source ancestry')
+    if sha == DIALOGS_FROM:
+        require(status == 'identical' and ancestor == sha and ahead == behind == 0,
+                'ambiguous dialog anchor comparison')
+        return True
+    if status == 'ahead' and ancestor == DIALOGS_FROM and ahead > 0 and behind == 0:
+        return True
+    if status == 'behind' and ancestor == sha and ahead == 0 and behind > 0:
+        return False
+    if status == 'diverged' and ancestor not in (sha, DIALOGS_FROM) and ahead > 0 and behind > 0:
+        return False
+    raise NativeError('ambiguous dialog source ancestry')
+
+
+def verified_dialog_steps(run, jobs, env):
+    # A combined job log cannot attribute a shell marker to a provider step.
+    # Read only exact per-step entries from the already pinned run attempt.
+    path = '/repos/' + REPOSITORY + '/actions/runs/%s/attempts/%s/logs' % (run['id'], run['run_attempt'])
+    raw = command(['/usr/bin/gh', 'api', '--hostname', 'github.com', '--allow-escape-sequences',
+                   path], env, log=True)
+    result = {}
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            for name in sorted(DIALOG_RECEIPTS):
+                matches = [s for s in jobs[name]['steps'] if s.get('name') == DIALOG_STEP]
+                require(len(matches) == 1, 'dialog step not unique in ' + name)
+                number = matches[0].get('number')
+                require(type(number) is int and number > 0, 'unbound dialog step in ' + name)
+                expected = '%s/%d_%s.txt' % (name, number, DIALOG_STEP)
+                matched = [item for item in archive.infolist() if item.filename == expected]
+                require(len(matched) == 1 and 0 < matched[0].file_size < LIMIT,
+                        'missing, ambiguous or oversized dialog step log in ' + name)
+                with archive.open(matched[0]) as step:
+                    data = step.read(LIMIT)
+                require(len(data) == matched[0].file_size, 'invalid dialog step log size in ' + name)
+                result[name] = dialog_counts(name, data)
+    except (zipfile.BadZipFile, NotImplementedError, RuntimeError) as error:
+        raise NativeError('invalid native dialog attempt log archive') from error
+    return result
 
 
 def job_log(name, job, env, token):
@@ -246,11 +332,14 @@ def collect_native_result(sha, tree, run, env, token):
                 except NativeError:
                     print('GitHub failed-job log unavailable', file=sys.stderr)
         raise NativeError('GitHub native workflow failed: ' + run['html_url'])
-    jobs = verify_jobs(run, all_jobs)
+    require_dialogs = dialog_contract(sha, env)
+    jobs = verify_jobs(run, all_jobs, require_dialogs=require_dialogs)
+    dialogs = verified_dialog_steps(run, jobs, env) if require_dialogs else {}
     records = []
     for name, job in sorted(jobs.items()):
         raw = job_log(name, job, env, token)
         counts = verify_log(name, raw)
+        counts.update(dialogs.get(name, {}))
         records.append({'name': name, 'job_id': job['id'], 'runner': job.get('runner_name'),
                         'labels': job.get('labels'), 'tests': counts,
                         'log_sha256': hashlib.sha256(raw).hexdigest(), 'url': job['html_url']})

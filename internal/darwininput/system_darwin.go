@@ -29,6 +29,7 @@ type nativeSystem struct {
 	coreFoundationHandle      uintptr
 	coreGraphicsHandle        uintptr
 	eventSource               uintptr
+	media                     *nativeMediaFactory // AppKit is loaded only for media keys.
 
 	isProcessTrusted       func() bool
 	eventCreate            func(uintptr) uintptr
@@ -253,6 +254,10 @@ func (system *nativeSystem) PostUnicode(
 
 func (system *nativeSystem) Close() error {
 	var closeErr error
+	if system.media != nil {
+		closeErr = errors.Join(closeErr, system.media.close())
+		system.media = nil
+	}
 	if system.eventSource != 0 && system.cfRelease != nil {
 		system.cfRelease(system.eventSource)
 		system.eventSource = 0

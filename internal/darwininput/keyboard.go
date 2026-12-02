@@ -123,12 +123,8 @@ var asciiKeyCodes = map[byte]uint16{
 var explicitlyUnsupportedKeys = map[string]struct{}{
 	"f21": {}, "f22": {}, "f23": {}, "f24": {},
 	"menu": {}, "scroll_lock": {}, "pause_break": {},
-	"audio_mute": {}, "audio_vol_down": {}, "audio_vol_up": {},
-	"audio_play": {}, "audio_stop": {}, "audio_pause": {},
-	"audio_prev": {}, "audio_next": {}, "audio_rewind": {},
+	"audio_stop": {}, "audio_rewind": {},
 	"audio_forward": {}, "audio_repeat": {}, "audio_random": {},
-	"lights_mon_up": {}, "lights_mon_down": {},
-	"lights_kbd_toggle": {}, "lights_kbd_up": {}, "lights_kbd_down": {},
 }
 
 // KeyboardReady checks the non-prompting Accessibility preflight and Quartz access.
@@ -487,11 +483,14 @@ func modifierSteps(modifiers []ownedKey, down bool) []keyStep {
 	return steps
 }
 
-// Key injects one physical Quartz key transaction.
+// Key injects one physical Quartz key or one supported system media key.
 func (backend *Backend) Key(event KeyEvent) error {
 	pid, err := validatePID(event.PID)
 	if err != nil {
 		return err
+	}
+	if code, ok := mediaKeyCodes[strings.ToLower(event.Key)]; ok {
+		return backend.mediaKey(event, code)
 	}
 	main, err := resolveKey(event.Key)
 	if err != nil {

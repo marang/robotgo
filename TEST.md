@@ -261,6 +261,23 @@ CGO_ENABLED=0 go test -run '^Test(ToUCUnicodeAndEscapes|UnicodeScalarBoundaries)
 These mocks do not establish real macOS/Windows application delivery or
 permission-granted runtime support; native CI still compiles against each SDK.
 
+`go test -run '^TestNativeDarwinKeyEvents$' -count=1 -v .` checks the CGO
+keyboard constructor with fake Quartz objects on every CGO host. It covers
+event type, remaining modifier masks, zero suppression, and failure before
+either half of a tap is sent. On macOS the same fixture also inspects real
+CoreGraphics event objects before posting; its sink only releases them. It
+does not monitor or inject input or require Accessibility consent. The native
+Apple Silicon suite runs this test by default. On the Intel runner the workflow
+enables CGO for this fixture separately from the Pure-Go suite.
+
+For Pure-Go media keys, both macOS architectures run
+`bash scripts/check-macos-media-construction.sh`. AppKit decodes down and up
+events for all 11 supported native codes after the constructor's autorelease
+pool has drained. The check requires the named round trip to pass. No event
+is posted, no player is started and no volume or brightness setting changes.
+This checks native event construction, not global delivery: registering a
+player's command handlers does not give the test exclusive routing.
+
 The macOS CGO PID-window helpers also run against hermetic AX/CoreFoundation
 C mocks on every CGO test host, without loading Apple frameworks or querying
 windows. They cover focused/main precedence, PID range/type/role/owner checks,
@@ -318,6 +335,15 @@ startup sleeps or OCR-operation retries are not used.
 Unix clipboard read/write cancellation tests likewise wait for a fake command's
 readiness before canceling, cover already-canceled contexts separately, and use
 only fixed fixture text without reading or changing the developer's clipboard.
+
+The macOS clipboard tests replace both pasteboard tools with temporary scripts
+and check the child locale and exact Unicode bytes. They also run on Linux
+against the same Darwin backend without a pasteboard or macOS SDK:
+
+```bash
+go test clipboard/clipboard.go clipboard/clipboard_darwin.go clipboard/clipboard_darwin_test.go
+```
+
 Native Wayland unit fixtures also cover pair detection without X11 fallback,
 regular/primary isolation, helper-version rejection before payload transfer,
 exact text/newline preservation, private-spool cleanup on every outcome, and
@@ -662,6 +688,21 @@ go test -tags windowsintegration -run "^TestPureGoWindowsInputRuntime$" -count=1
 ```
 
 The environment variable remains an explicit safety gate for local execution.
+
+Pure-Go native dialog qualification runs on the immutable CI ref via
+`bash scripts/check-native-dialogs.sh`. The macOS fixture calls the public
+`AlertE` from its own AppKit run loop and activates the matching button in
+its own modal; aborting that modal programmatically must close it and return
+an error, not a negative user response. A standalone Swift executable with
+no Go runtime exercises the same owned panel; it cannot satisfy a public API
+case. The parent directly executes each helper inside its own temporary agent
+app bundle, without LaunchServices, forced activation or accessibility access,
+and retains its owner pipe and exact process termination check.
+A separate test creates and cancels exactly one Core Foundation
+notification; that checks cleanup, not an alternate-button press. On Windows
+the fixture checks OK, Cancel, close and cancellation of its own dialog
+process. Missing or skipped cases cannot satisfy the gate. Default tests
+validate options, Unicode and errors without opening a dialog.
 
 Pure-Go Windows window control uses a self-owned Win32 top-level window, so the
 hosted runner can validate the full window contract and clipboard-assisted

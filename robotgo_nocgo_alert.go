@@ -2,11 +2,9 @@
 
 package robotgo
 
-// Alert reports failure when no native dialog backend is selected.
+// Alert returns true for a native default-button result. Use AlertE to
+// distinguish a native rejection from a backend failure.
 func Alert(title, msg string, args ...string) bool {
 	accepted, _ := AlertE(title, msg, args...)
 	return accepted
 }
-
-// AlertE reports that this non-CGO platform has no dialog backend.
-func AlertE(string, string, ...string) (bool, error) { return false, ErrNotSupported }

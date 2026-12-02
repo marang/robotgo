@@ -149,3 +149,19 @@ Use `TypeStrE` or `UnicodeTypeE` for portable text entry.
 	"lights_kbd_up"		 Turn up keyboard backlight brightness		No Windows support
 	"lights_kbd_down"	 Turn down keyboard backlight brightness	No Windows support
 ```
+
+### Pure-Go macOS media keys
+
+With `CGO_ENABLED=0`, media keys are system-wide requests. Use the existing
+key API without a target PID or modifiers. A process-targeted or modified
+request is rejected rather than sent globally. These names have native codes:
+
+- Transport: `audio_play` and `audio_pause` are the **same toggle**, not
+  idempotent play and pause commands; `audio_next` and `audio_prev` change track.
+- Volume: `audio_mute`, `audio_vol_up`, `audio_vol_down`.
+- Brightness: `lights_mon_up`, `lights_mon_down`, `lights_kbd_up`,
+  `lights_kbd_down`, `lights_kbd_toggle`.
+
+`audio_stop`, `audio_rewind`, `audio_forward`, `audio_repeat` and
+`audio_random` remain unsupported. A successful call reports submission,
+not that a particular player accepted the command or hardware changed state.

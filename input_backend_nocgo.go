@@ -96,7 +96,7 @@ func pureGoInputCapabilities() (keyboard, mouse FeatureCapability) {
 		mouse.Notes += "; pointer coordinates use the Windows virtual screen; CloseMainDisplayE releases RobotGo-owned persistent holds"
 	}
 	if backendName == featureBackendPureGoQuartzInput {
-		keyboard.Notes = "Accessibility is preflighted without opening a consent dialog; Quartz key events support modifiers, process targeting, and exact UTF-16 text; media keys without a stable Quartz keycode return ErrNotSupported; CloseMainDisplayE releases RobotGo-owned persistent holds"
+		keyboard.Notes = "Accessibility is preflighted without opening a consent dialog; ordinary Quartz keys support modifiers and process targeting; text uses exact UTF-16; supported media keys are global-only and reject modifiers and PID targeting; CloseMainDisplayE releases RobotGo-owned persistent holds"
 		mouse.Notes = "Accessibility is preflighted without opening a consent dialog; pointer coordinates use the CoreGraphics global display space; CloseMainDisplayE releases RobotGo-owned persistent holds"
 		if err := backend.KeyboardReady(); err != nil {
 			keyboard.Available = false

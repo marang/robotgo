@@ -30,8 +30,9 @@ Current implementation baseline:
   taps/combinations, owned holds, process targeting, exact UTF-16 text,
   plus absolute, relative and smooth movement, drag, click/double-click, owned
   button toggles, horizontal/vertical scroll, pointer location, deterministic
-  cleanup, and explicit Accessibility denial. Media/brightness keys without
-  stable Quartz keycodes remain explicitly unsupported.
+  cleanup, and explicit Accessibility denial. The supported
+  [media and brightness keys](keys.md#pure-go-macos-media-keys) are
+  system-wide only; unmapped keys are explicitly unsupported.
 - macOS non-CGO builds provide Accessibility-backed active/PID/CGWindowID
   window resolution, title, AX frame bounds, activation, minimize/restore,
   minimized-state query, and close. Permission is preflighted without prompting;
