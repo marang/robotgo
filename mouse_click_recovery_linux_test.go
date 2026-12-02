@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,6 +57,22 @@ func checkedClickRecoveryDevice(t *testing.T) func() *recoveryPortalDevice {
 }
 
 func TestCheckedPortalClickPendingReleaseUsesOriginalDevice(t *testing.T) {
+	const child = "ROBOTGO_TEST_PORTAL_RECOVERY_CHILD=1"
+	if os.Getenv("ROBOTGO_TEST_PORTAL_RECOVERY_CHILD") != "1" {
+		// A prior test can leave CGO's process-wide X11 connection open.
+		// Changing DISPLAY does not detach it. Test the public input path in
+		// a fresh process with no inherited session or display endpoints.
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
+		cmd.Env = []string{child, "LANG=C", "TMPDIR=" + t.TempDir()}
+		output, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(output), "--- PASS: "+t.Name()+" (") {
+			t.Fatalf("isolated portal recovery: %v\n%s", err, output)
+		}
+		return
+	}
+
 	open := checkedClickRecoveryDevice(t)
 	s := open()
 	if err := MouseDown("right"); err != nil {
