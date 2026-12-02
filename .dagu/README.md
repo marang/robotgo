@@ -12,7 +12,6 @@ webhook tokens, host display sockets and Podman sockets stay outside containers.
 | `pipeline.yaml` | `robotgo-ovh-ci` |
 | `security.yaml` | `robotgo-ovh-security` |
 | `dependencies.yaml` | `robotgo-ovh-dependencies` |
-| `watch.yaml` | `robotgo-ovh-watch` (held after plugin cutover) |
 
 `scripts/ci.sh` owns the test commands. The image recipe lives under
 `scripts/ci/`. The [private OVH operations runbook](https://entire.com/et/marang/automation/files/docs/ovh-operations.md?ref=main)
@@ -30,9 +29,9 @@ default `native_mode=combined` keeps synchronous GitHub verification for manual
 and legacy webhook runs. Each accepted run can execute independently and has no
 automatic retry.
 
-The legacy five-minute watcher is retained for rollback with its installed
-definition, cursor and run history. Suspend its schedule after plugin cutover.
-It has no release duties. The CI pipeline continues to validate the repository,
+The branch watcher is retired from repository source. Use the
+[current-ref reconciliation procedure](https://automation.izoone.com/agents/worker-accounts.md#native-execution)
+for missed events on configured refs. The CI pipeline validates the repository,
 ref and SHA in legacy webhook requests. Weekly dependency reports list module
 updates and run reachable-vulnerability checks without source writes.
 Scanner/network errors fail the job. Update inventory alone cannot establish
@@ -152,7 +151,7 @@ the repository's ordinary Go checks. Offline fixtures do not qualify native
 execution, secret isolation, installation or result retrieval; require actual
 source-bound GitHub and Dagu runs before marking this bridge complete.
 
-## Qualification and cutover
+## Qualification
 
 Before installation read https://automation.izoone.com/agents and its worker
 boundary; verify current host state and use the documented shared install lock.
@@ -160,21 +159,17 @@ A source push never installs definitions. All host writes require the operator's
 authorized cutover. Preserve unrelated jobs, holds, credentials and frozen
 journals. The original dirty cleanup worktree is not an installation source.
 
-1. Validate the four actual installed filenames with the target Dagu version.
-   Run `DAGU_BIN=/path/to/dagu python3 -B .dagu/test-watch.py` using Python and
-   PyYAML. Run the retention fixture from the private Automation checkout
-   using the operations runbook. The watcher fixtures use only temporary state
-   and credential-free loopback HTTP.
+1. Run `DAGU_BIN=/path/to/dagu python3 -B .dagu/test-pipeline.py` with the target
+   Dagu version and PyYAML. It validates the CI, security, dependency and
+   release definitions using their deployment filenames and runs isolated
+   source and artifact fixtures. Run the retention fixture from the private
+   Automation checkout using the operations runbook.
 2. Install the reviewed CI definition under `robotgo-ovh-ci` with the existing
-   images. Pause the polling schedule for the pilot so the same commit arrives
-   via one trigger. Keep its cursor, webhook registration and retention intact.
+   images.
 3. Qualify both plugin routes against actual OVH runs. Verify the source SHA,
    run and attempt evidence, retained native platform checks, required Entire
    merge check and browser log link. The existing GitHub bridge needs explicit
    authorization to publish a pilot source ref.
-4. Keep the legacy watcher suspended once the plugin paths are qualified.
-   Preserve its definition, cursor and history for a reviewed rollback. Native
-   webhook calls can still trigger the CI DAG while the watcher is suspended.
 
 The public migration summaries under `docs/evidence/2026-10-31-entire-ovh/`
 record the original rollout. Use the private OVH operations runbook for the host

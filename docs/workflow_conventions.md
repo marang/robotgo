@@ -128,7 +128,8 @@ release, module-distribution and existing-PR gates until reviewed equivalents
 are verified; new proposals and reviews use native Trails. Cross-provider
 publication requires explicit authorization, not automatic mirroring. The
 repository-owned [Dagu pipeline](../.dagu/README.md) defines exact-SHA
-Linux CI, security/dependency reports and five-minute native branch polling.
+Linux CI and security/dependency reports. Entire-Dagu dispatches branch and
+`main` CI from admitted native events.
 Its installation and exact-source qualification remain separate from a source
 push; retained platform checks and native review gates still apply. See the
 [migration record](operations/entire-ovh-migration.md)

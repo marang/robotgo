@@ -57,9 +57,9 @@ server-side-merge-only protection. Current native `main` has
 required-CI-check integration; that capability must be proved, not inferred.
 Native Trail merge help exposes approval/CI gates and `--dry-run`, but the
 actual Dagu-to-required-check mapping and enforcement remain to be qualified.
-The repository-owned [LAB-460 pipeline](../../.dagu/README.md) adds exact-SHA
-feature-head execution and five-minute branch polling. Source installation,
-actual capped runs and the external CI writer remain separate gates.
+The repository-owned [LAB-460 pipeline](../../.dagu/README.md) added exact-SHA
+feature-head execution with five-minute branch polling. Entire-Dagu later
+replaced polling with branch and `main` event delivery in LAB-536.
 
 [Primary-source feasibility research](github-exit-feasibility.md) covers Go
 identity/discovery, immutable module bundles, authentication and distribution
