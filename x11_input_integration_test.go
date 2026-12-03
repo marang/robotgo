@@ -244,6 +244,12 @@ func TestPureGoX11PointerInput(t *testing.T) {
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("vertical scroll events = %+v, want %+v", got, want)
 	}
+	if err := robotgo.ScrollImmediateE(0, 1); err != nil {
+		t.Fatal(err)
+	}
+	assertButtonEvents(t, harness.waitForButtonEvents(2), []x11ButtonEvent{
+		{pressed: true, button: x11ButtonWheelUp}, {button: x11ButtonWheelUp},
+	})
 	if err := robotgo.Toggle("wheelUp", "down"); err != nil {
 		t.Fatalf("hold wheel button before ScrollE: %v", err)
 	}

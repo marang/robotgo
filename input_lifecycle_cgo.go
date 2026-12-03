@@ -50,6 +50,8 @@ func CloseMainDisplayE() error {
 
 // CloseWaylandInput releases persistent virtual-pointer and virtual-keyboard
 // protocol objects. A later input call reconnects lazily.
+//
+// Deprecated: use [CloseWaylandInputE] to observe cleanup failures.
 func CloseWaylandInput() {
 	// Cancel portal I/O before waiting for a device transaction lock. Portal
 	// operations hold one of these locks while using their cancellable context.

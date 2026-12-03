@@ -22,6 +22,7 @@ type fakeX11Server struct {
 	modifiers    []xproto.Keycode
 	pressed      []byte
 	pointer      PointerState
+	ignoreMotion bool
 	buttons      map[byte]bool
 	connections  []*fakeX11Connection
 	setupErr     error
@@ -170,6 +171,8 @@ func (connection *fakeX11Connection) PressedKeys() ([]byte, error) {
 	return append([]byte(nil), connection.server.pressed...), nil
 }
 
+func (*fakeX11Connection) RootSize(xproto.Window) (uint16, uint16, error) { return 1280, 720, nil }
+
 func (connection *fakeX11Connection) QueryPointer(xproto.Window) (PointerState, error) {
 	connection.server.mu.Lock()
 	defer connection.server.mu.Unlock()
@@ -206,6 +209,9 @@ func (connection *fakeX11Connection) FakeInput(eventType, detail byte, _ xproto.
 	case byte(xproto.ButtonRelease):
 		delete(server.buttons, detail)
 	case byte(xproto.MotionNotify):
+		if server.ignoreMotion { // accepted by server, cursor confined
+			return nil
+		}
 		if detail == x11RelativeMotion {
 			server.pointer.RootX += x
 			server.pointer.RootY += y

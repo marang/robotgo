@@ -23,6 +23,8 @@ type fakeSystem struct {
 	mouseErr    error
 	cursorErr   error
 	setErr      error
+	targetErr   error
+	clipped     bool
 	layoutErr   error
 
 	x int32
@@ -57,9 +59,26 @@ func (system *fakeSystem) SetCursorPosition(x, y int32) error {
 	if system.setErr != nil {
 		return system.setErr
 	}
-	system.x, system.y = x, y
+	if !system.clipped {
+		system.x, system.y = x, y
+	}
 	system.positions = append(system.positions, [2]int32{x, y})
 	return nil
+}
+
+func (system *fakeSystem) CheckPointerTarget(int32, int32) error { return system.targetErr }
+
+func TestCheckedSmoothRefusesInvalidOrClippedWindowsTarget(t *testing.T) {
+	s := &fakeSystem{targetErr: errors.New("synthetic clip")}
+	var sleeps []time.Duration
+	b := newFakeBackend(s, &sleeps)
+	if err := b.MoveSmoothChecked(10, 12, false, 0, 0); !errors.Is(err, s.targetErr) || len(s.positions) != 0 {
+		t.Fatalf("known unreachable target moved pointer: %v %v", err, s.positions)
+	}
+	s.targetErr, s.clipped = nil, true
+	if err := b.MoveSmoothChecked(10, 12, true, 0, 0); err == nil || len(s.positions) == 0 {
+		t.Fatal("silently accepted clipped motion")
+	}
 }
 
 func (system *fakeSystem) KeyDown(key uint16) bool {

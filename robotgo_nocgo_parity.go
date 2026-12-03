@@ -62,6 +62,8 @@ func CloseMainDisplayE() error {
 }
 
 func InvalidateScreenBoundsCache() {}
+
+// Deprecated: use [DragE] to report input errors.
 func Drag(x, y int, args ...string) {
 	_ = dragWith(x, y, args, Toggle, MoveE)
 }
@@ -219,16 +221,22 @@ func Scale0() int { return int(float64(ScaleX()) / 0.96) }
 func Scale1() int {
 	return int(math.Round(float64(ScaleX()) * 100 / 96))
 }
-func Mul(x int) int                                   { return x * Scale1() / 100 }
-func MoveScale(x, y int, _ ...int) (int, int)         { return x, y }
-func MoveArgs(x, y int) (int, int)                    { mx, my := Location(); return mx + x, my + y }
-func MoveClick(x, y int, args ...interface{})         { Move(x, y); Click(args...) }
-func MovesClick(x, y int, args ...interface{})        { MoveSmooth(x, y); Click(args...) }
-func MoveMouse(x, y int)                              { Move(x, y) }
+func Mul(x int) int                           { return x * Scale1() / 100 }
+func MoveScale(x, y int, _ ...int) (int, int) { return x, y }
+func MoveArgs(x, y int) (int, int)            { mx, my := Location(); return mx + x, my + y }
+
+// Deprecated: use [MoveClickE] to report input errors.
+func MoveClick(x, y int, args ...interface{}) { Move(x, y); Click(args...) }
+
+func MovesClick(x, y int, args ...interface{}) { MoveSmooth(x, y); Click(args...) }
+func MoveMouse(x, y int)                       { Move(x, y) }
+
+// Deprecated: use [MoveSmoothE] to report input errors.
 func MoveMouseSmooth(x, y int, a ...interface{}) bool { return MoveSmooth(x, y, a...) }
-func DragMouse(x, y int, args ...interface{})         { DragSmooth(x, y, args...) }
-func MouseClick(args ...interface{})                  { Click(args...) }
-func MouseDown(args ...interface{}) error             { return Toggle(args...) }
+
+func DragMouse(x, y int, args ...interface{}) { DragSmooth(x, y, args...) }
+func MouseClick(args ...interface{})          { Click(args...) }
+func MouseDown(args ...interface{}) error     { return Toggle(args...) }
 func MouseUp(args ...interface{}) error {
 	if len(args) == 0 {
 		args = []interface{}{"left"}
@@ -236,7 +244,11 @@ func MouseUp(args ...interface{}) error {
 	toggleArgs := append([]interface{}(nil), args...)
 	return Toggle(append(toggleArgs, "up")...)
 }
+
+// Deprecated: use [ScrollRelativeE] to report input errors.
 func ScrollRelative(x, y int, args ...int) { Scroll(x, y, args...) }
+
+// Deprecated: use [ScrollSmoothE] to report input errors.
 func ScrollSmooth(to int, args ...int) {
 	num, delay, horizontal := 5, 100, 0
 	if len(args) > 0 {

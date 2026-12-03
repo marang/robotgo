@@ -10,6 +10,8 @@ package screen
 import "C"
 import "unsafe"
 
+const mockModePointerGap = uint32(C.MOCK_MODE_POINTER_GAP)
+
 func startMockServer(socket string, maj, min uint32, modifier uint64, done chan struct{}) {
 	startMockServerMode(socket, maj, min, modifier, 0, done)
 }
@@ -45,6 +47,16 @@ func mockBufferRequestCounts() (pools, copies uint32) {
 }
 
 func mockPointerFrameCount() uint32 { return uint32(C.mock_pointer_frame_count()) }
+
+func mockDragState() (uint32, uint32, uint32, uint32, uint32) {
+	var down, up, x, y C.uint32_t
+	sequence := C.mock_drag_state(&down, &up, &x, &y)
+	return uint32(sequence), uint32(down), uint32(up), uint32(x), uint32(y)
+}
+
+func mockPointerMotion() (int32, int32) {
+	return int32(C.mock_pointer_motion_delta(0)), int32(C.mock_pointer_motion_delta(1))
+}
 
 func mockPointerScroll(axis uint32) (sourceCount, source uint32, value, discreteValue, discrete int32) {
 	return uint32(C.mock_pointer_axis_source_count()), uint32(C.mock_pointer_axis_source()),

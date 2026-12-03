@@ -122,6 +122,88 @@ func TestX11BackendBehavioralParity(t *testing.T) {
 		}
 	})
 
+	t.Run("checked smooth motion", func(t *testing.T) {
+		const x, y = x11WindowX + 70, x11WindowY + 64
+		if err := robotgo.MoveSmoothE(x, y, 0.0, 0.0, 0); err != nil {
+			t.Fatal(err)
+		}
+		assertPointerLocation(t, harness, x, y)
+		if err := robotgo.MoveSmoothRelativeE(-5, 0, 0.0, 0.0, 0); err != nil {
+			t.Fatal(err)
+		}
+		assertPointerLocation(t, harness, x-5, y)
+		// X11 normally clamps these requests and still reports submission.
+		harness.drainEvents()
+		if err := robotgo.MoveSmoothE(-1, y, 0.0, 0.0, 0); err == nil {
+			t.Fatal("smooth motion accepted an off-screen absolute target")
+		}
+		if err := robotgo.MoveSmoothRelativeE(1280, 0, 0.0, 0.0, 0); err == nil {
+			t.Fatal("smooth motion accepted an off-screen relative target")
+		}
+		assertPointerLocation(t, harness, x-5, y)
+		harness.assertNoInputEvent("rejected smooth motion", 100*time.Millisecond)
+		if err := robotgo.MouseDown("right"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = robotgo.MouseUp("right") })
+		held := harness.inputState()
+		if held.pointerMask&xproto.ButtonMask3 == 0 {
+			t.Fatal("fixture did not acquire the button")
+		}
+		t.Run("deselection preserves an existing hold", func(t *testing.T) {
+			t.Setenv("WAYLAND_DISPLAY", "robotgo-missing-wayland")
+			if err := robotgo.MoveSmoothRelativeE(1, 1, 0.0, 0.0, 0); !errors.Is(err, robotgo.ErrNotSupported) {
+				t.Fatalf("unavailable Wayland target: %v", err)
+			}
+			assertX11InputStateEqual(t, held, harness.inputState())
+		})
+		if err := robotgo.MouseUp("right"); err != nil {
+			t.Fatal(err)
+		}
+		t.Run("server confinement is not success", func(t *testing.T) {
+			reply, err := xproto.GrabPointer(harness.conn, false, harness.window, 0, xproto.GrabModeAsync, xproto.GrabModeAsync, harness.window, 0, xproto.TimeCurrentTime).Reply()
+			if err != nil || reply == nil || reply.Status != xproto.GrabStatusSuccess {
+				t.Fatalf("acquire synthetic confinement: %v %v", reply, err)
+			}
+			t.Cleanup(func() {
+				if err := xproto.UngrabPointerChecked(harness.conn, xproto.TimeCurrentTime).Check(); err != nil {
+					t.Error(err)
+				}
+			})
+			if err := robotgo.MoveSmoothE(x11WindowX-1, y, 0.0, 0.0, 0); err == nil {
+				t.Fatal("reported success while the requested point is outside the pointer confinement")
+			}
+		})
+	})
+
+	t.Run("checked composites refuse shared X11 before dispatch", func(t *testing.T) {
+		const x, y = x11WindowX + 4, x11WindowY + 8
+		if err := robotgo.MoveE(x, y); err != nil {
+			t.Fatal(err)
+		}
+		harness.conn.Sync()
+		harness.drainEvents()
+		for _, tc := range []struct {
+			name string
+			call func() error
+		}{
+			{"MoveClickE", func() error { return robotgo.MoveClickE(x+2, y, "right") }},
+			{"MovesClickE", func() error { return robotgo.MovesClickE(x, y+2, "left", true) }},
+			{"DragE", func() error { return robotgo.DragE(x+3, y, "left") }},
+			{"DragSmoothE", func() error { return robotgo.DragSmoothE(x+3, y, 0.0, 0.0, 0) }},
+			{"ScrollSmoothE", func() error { return robotgo.ScrollSmoothE(1, 1, 0) }},
+			{"ScrollRelativeE", func() error { return robotgo.ScrollRelativeE(0, 1, 0) }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if err := tc.call(); !errors.Is(err, robotgo.ErrNotSupported) {
+					t.Fatalf("shared X11 checked operation = %v, want ErrNotSupported", err)
+				}
+				assertPointerLocation(t, harness, x, y)
+			})
+		}
+		harness.assertNoInputEvent("checked composite on shared X11", 100*time.Millisecond)
+	})
+
 	t.Run("pointer", func(t *testing.T) {
 		harness.drainEvents()
 		const targetX, targetY = 180, 170

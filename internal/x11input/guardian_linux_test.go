@@ -244,6 +244,8 @@ func (connection *guardianTestConnection) PressedKeys() ([]byte, error) {
 	return append([]byte(nil), connection.pressed...), nil
 }
 
+func (*guardianTestConnection) RootSize(xproto.Window) (uint16, uint16, error) { return 1280, 720, nil }
+
 func (connection *guardianTestConnection) QueryPointer(xproto.Window) (PointerState, error) {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()

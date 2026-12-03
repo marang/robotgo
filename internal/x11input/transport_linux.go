@@ -30,9 +30,10 @@ type KeyboardMapping struct {
 
 // PointerState is the root-relative position and core button mask.
 type PointerState struct {
-	RootX int16
-	RootY int16
-	Mask  uint16
+	RootX       int16
+	RootY       int16
+	Mask        uint16
+	OtherScreen bool
 }
 
 // fakeInputStep describes one already validated transient XTEST operation.
@@ -74,6 +75,7 @@ type Connection interface {
 	ChangeKeyboardMapping(first xproto.Keycode, perKeycode byte, keysyms []xproto.Keysym) error
 	PressedKeys() ([]byte, error)
 	QueryPointer(root xproto.Window) (PointerState, error)
+	RootSize(root xproto.Window) (width, height uint16, err error)
 	FakeInput(eventType, detail byte, root xproto.Window, x, y int16) error
 }
 

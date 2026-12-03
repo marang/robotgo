@@ -258,6 +258,7 @@ func CloseMainDisplayE() error
 func CloseRemoteDesktopInput() error
 func CloseScreenCastCapture() error
 func CloseWaylandInput()
+func CloseWaylandInputE() error
 func CloseWindow(...int)
 func CloseWindowE(...int) error
 func CloseWindowKill(...int) error
@@ -269,8 +270,10 @@ func DetectDisplayServer() go.izoone.com/robotgo.DisplayServer
 func DisplaysNum() int
 func DisplaysNumE() (int, error)
 func Drag(int, int, ...string)
+func DragE(int, int, ...string) error
 func DragMouse(int, int, ...interface{})
 func DragSmooth(int, int, ...interface{})
+func DragSmoothE(int, int, ...interface{}) error
 func FindBitmapStr(string, ...string) (int, int, error)
 func FindColorCS(int, int, int, int, go.izoone.com/robotgo.CHex, ...float64) (int, int, error)
 func FindIds(string) ([]int, error)
@@ -369,6 +372,7 @@ func MouseUp(...interface{}) error
 func Move(int, int, ...int)
 func MoveArgs(int, int) (int, int)
 func MoveClick(int, int, ...interface{})
+func MoveClickE(int, int, ...interface{}) error
 func MoveE(int, int, ...int) error
 func MoveImmediateE(int, int, ...int) error
 func MoveMouse(int, int)
@@ -377,8 +381,11 @@ func MoveRelative(int, int)
 func MoveRelativeE(int, int) error
 func MoveScale(int, int, ...int) (int, int)
 func MoveSmooth(int, int, ...interface{}) bool
+func MoveSmoothE(int, int, ...interface{}) error
 func MoveSmoothRelative(int, int, ...interface{})
+func MoveSmoothRelativeE(int, int, ...interface{}) error
 func MovesClick(int, int, ...interface{})
+func MovesClickE(int, int, ...interface{}) error
 func Mul(int) int
 func MultiClick(string, int, ...bool) error
 func NewBitmap([]byte, int, int, int, uint8, uint8) (go.izoone.com/robotgo.Bitmap, error)
@@ -425,7 +432,9 @@ func ScrollDir(int, ...interface{})
 func ScrollE(int, int, ...int) error
 func ScrollImmediateE(int, int) error
 func ScrollRelative(int, int, ...int)
+func ScrollRelativeE(int, int, ...int) error
 func ScrollSmooth(int, ...int)
+func ScrollSmoothE(int, ...int) error
 func SetActive(go.izoone.com/robotgo.Handle)
 func SetActiveC(go.izoone.com/robotgo._Ctype_struct__MData)
 func SetActiveE(go.izoone.com/robotgo.Handle) error

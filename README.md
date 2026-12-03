@@ -346,6 +346,41 @@ backend may support a single non-ASCII rune directly (the RemoteDesktop portal
 and Pure-Go X11 do), while another native keymap can return `ErrNotSupported`.
 Use `TypeStrE` or `UnicodeTypeE` when the intent is text input.
 
+On a supported backend, use `MoveClickE` when a click must not follow a failed
+move. The older `MoveClick` and `MovesClick` can still click after movement
+fails. `MoveSmoothE` and `MoveSmoothRelativeE` report invalid options,
+unavailable backends, and movement failures instead of returning only a bool.
+Native Wayland can smooth a relative delta without knowing the global cursor
+position. It does not treat the last injected position as an observation.
+A checked portal move-and-click needs a selected stream with known global
+position and size. It refuses ambiguous or out-of-bounds targets before moving.
+It sends the target again immediately before each press; the portal exposes
+motion and button delivery as separate requests, so other input can intervene.
+Native Wayland rejects gaps between outputs and sends the target and button
+press in one virtual-pointer frame.
+
+`DragE` acquires its own button hold on a native Wayland virtual pointer and
+attempts its release even if motion fails. A portal session does not report the
+seat's initial pointer position or button state, so checked drags do not start
+on that path. No current backend can complete `DragSmoothE` or `MovesClickE`.
+Wayland lacks the verified absolute starting position they require, and the
+shared desktop backends cannot prove button ownership. There is no working
+checked replacement for the two legacy smooth composites yet.
+Use `errors.Is` to inspect both motion and release failures; do not
+release a foreign button to recover. `ScrollSmoothE` validates the repetition
+count and stops on the first failed step. `ScrollRelativeE` preserves the
+existing distinction: Pure-Go and native Wayland forward wheel deltas; other
+CGO backends add the observed cursor position. For direct wheel deltas
+regardless of build, use `ScrollE`.
+
+On shared X11, Windows, and macOS desktops, the new checked drag and
+move-and-click methods return `ErrNotSupported` before moving or pressing a
+button. The shared input stream cannot prove that a later release belongs
+to RobotGo's press. X11 also refuses the two new checked scroll composites
+because XTEST implements wheel input as button pairs. Existing input APIs
+and standalone checked motion remain available. Native Windows and macOS
+scrolling uses dedicated wheel events and is not affected.
+
 CGO macOS and Windows text input preserves supplementary Unicode characters
 using UTF-16 surrogate pairs. macOS event creation and Windows event/message
 submission failures are returned by the checked APIs. Windows keeps failed
@@ -764,8 +799,10 @@ Useful capture controls:
 | `ROBOTGO_CAPTURE_DEBUG=1` | Log backend selection and fallback decisions |
 
 `LastBackend` reports the backend used by the latest capture. Long-running
-Wayland applications can call `CloseWaylandInput` to release persistent virtual
-pointer and keyboard objects; later input calls reconnect lazily.
+Wayland applications can call `CloseWaylandInputE` to cancel portal input and
+release their virtual input devices. It reports cleanup errors. If a button
+release is still pending, retry cleanup on the retained device. After successful
+cleanup, later input calls reconnect lazily.
 
 Successful non-CGO capture reports `BackendX11` on supported X11 systems,
 `BackendPortal` on Linux/Wayland, and `BackendPureGo` on other supported
@@ -1708,6 +1745,7 @@ catalog and policy remain the authorization source of truth.
 The checked-in examples use this fork's module path and track the current API:
 
 - [Mouse](examples/mouse/main.go)
+- [Checked pointer input and Wayland cleanup (no input by default)](examples/checked_pointer/main.go)
 - [Keyboard and clipboard](examples/key/main.go)
 - [Screen capture and pixels](examples/screen/main.go)
 - [Full-screen capture with backend reporting](examples/screen_full/main.go)

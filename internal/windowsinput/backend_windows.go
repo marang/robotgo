@@ -545,6 +545,39 @@ func (backend *Backend) MoveSmooth(x, y int, relative bool, lowDelay, highDelay 
 	return backend.moveSmoothLocked(x, y, relative, lowDelay, highDelay)
 }
 
+// MoveSmoothChecked rejects a known unreachable target before posting, then
+// checks the final coordinate: SetCursorPos can succeed despite confinement.
+func (backend *Backend) MoveSmoothChecked(x, y int, relative bool, lowDelay, highDelay float64) error {
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	if err := backend.system.MouseReady(); err != nil {
+		return err
+	}
+	p, err := backend.planSmoothMoveLocked(x, y, relative, lowDelay, highDelay)
+	if err != nil {
+		return err
+	}
+	wantX, wantY := int32(p.targetX), int32(p.targetY)
+	if err := backend.system.CheckPointerTarget(wantX, wantY); err != nil {
+		return err
+	}
+	if err := backend.executeSmoothMoveLocked(p); err != nil {
+		return err
+	}
+	return backend.verifyPointerTargetLocked(wantX, wantY)
+}
+
+func (backend *Backend) verifyPointerTargetLocked(wantX, wantY int32) error {
+	gotX, gotY, err := backend.system.CursorPosition()
+	if err != nil {
+		return err
+	}
+	if gotX != wantX || gotY != wantY {
+		return errors.New("Pure-Go Windows pointer did not reach the requested endpoint")
+	}
+	return nil
+}
+
 func mouseButton(name string) (flags uint32, virtualKey uint16, err error) {
 	switch name {
 	case "", "left":

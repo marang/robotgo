@@ -81,6 +81,12 @@ func (backend *windowsInputBackend) DragSmooth(x, y int, lowDelay, highDelay flo
 	return translatePureGoWindowsInputError(backend.core.DragSmooth(x, y, lowDelay, highDelay))
 }
 
+func (backend *windowsInputBackend) checkedSmooth(x, y int, relative bool, lowDelay, highDelay float64) error {
+	return translatePureGoWindowsInputError(backend.core.MoveSmoothChecked(x, y, relative, lowDelay, highDelay))
+}
+
+func (backend *windowsInputBackend) checkedWheel(x, y int) error { return backend.Scroll(x, y) }
+
 func (backend *windowsInputBackend) Location() (int, int, error) {
 	x, y, err := backend.core.Location()
 	return x, y, translatePureGoWindowsInputError(err)

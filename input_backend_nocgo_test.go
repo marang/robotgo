@@ -84,6 +84,8 @@ func (backend *fakePureGoInputBackend) Scroll(x, y int) error {
 	return backend.record("scroll:%d:%d", x, y)
 }
 
+func (backend *fakePureGoInputBackend) checkedWheel(x, y int) error { return backend.Scroll(x, y) }
+
 func (backend *fakePureGoInputBackend) Close() error {
 	backend.calls = append(backend.calls, "close")
 	return backend.operationErr

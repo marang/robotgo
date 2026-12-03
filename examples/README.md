@@ -30,6 +30,8 @@ Available examples:
 - [`remote_desktop_input`](remote_desktop_input/main.go): explicit,
   consent-aware RemoteDesktop portal input.
 - [`mouse`](mouse/main.go): pointer movement, clicks, and scrolling.
+- [`checked_pointer`](checked_pointer/main.go): checked relative movement and
+  Wayland cleanup; sends no input unless explicitly requested.
 - [`key`](key/main.go): keyboard and clipboard operations.
 - [`clipboard`](clipboard/main.go): context-bounded regular/primary text access;
   no access occurs without explicit `-read` or `-write` flags. Write text through

@@ -48,6 +48,9 @@ type pureGoInputBackend interface {
 	Close() error
 }
 
+// Shared Quartz, Win32 and XTEST button state has no per-acquisition identity.
+var errPureGoButtonOwnership = fmt.Errorf("%w: the shared pointer cannot prove button ownership", ErrNotSupported)
+
 var resolvePureGoInputBackend = platformPureGoInputBackend
 
 func withPureGoInputBackend(operation func(pureGoInputBackend) error) (bool, error) {

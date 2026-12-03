@@ -273,6 +273,10 @@ func (backend *Backend) planSmoothMoveLocked(x, y int, relative bool, lowDelay, 
 		}
 		plan.startX, plan.startY = startX, startY
 	}
+	return completeX11SmoothPlan(plan, lowDelay, highDelay), nil
+}
+
+func completeX11SmoothPlan(plan x11SmoothMovePlan, lowDelay, highDelay float64) x11SmoothMovePlan {
 	distance := math.Hypot(float64(plan.targetX-plan.startX), float64(plan.targetY-plan.startY))
 	steps := int(math.Ceil(distance / 8))
 	if steps < 1 {
@@ -283,7 +287,7 @@ func (backend *Backend) planSmoothMoveLocked(x, y int, relative bool, lowDelay, 
 	}
 	plan.steps = steps
 	plan.delay = time.Duration((lowDelay + highDelay) / 2 * float64(time.Millisecond))
-	return plan, nil
+	return plan
 }
 
 func (backend *Backend) executeSmoothMoveLocked(plan x11SmoothMovePlan) error {
@@ -333,6 +337,86 @@ func (backend *Backend) MoveSmooth(x, y int, relative bool, lowDelay, highDelay 
 	}
 	if err := backend.executeSmoothMoveLocked(plan); err != nil {
 		return backend.failLocked("move pointer smoothly", err)
+	}
+	return nil
+}
+
+// Use current geometry from this connection, not the setup-time screen size.
+// The X server otherwise accepts and clips off-screen coordinates.
+func (backend *Backend) checkPointerTargetLocked(x, y int) error {
+	if _, _, err := x11Coordinates(x, y); err != nil {
+		return err
+	}
+	width, height, err := backend.conn.RootSize(backend.root)
+	if err != nil {
+		return err
+	}
+	if x < 0 || y < 0 || x >= int(width) || y >= int(height) {
+		return fmt.Errorf("robotgo: X11 pointer target (%d,%d) outside selected root (%dx%d)", x, y, width, height)
+	}
+	return nil
+}
+
+func (backend *Backend) checkedPointerOriginLocked() (PointerState, error) {
+	origin, err := backend.pointerStateLocked()
+	if err != nil {
+		return PointerState{}, err
+	}
+	if origin.OtherScreen {
+		return PointerState{}, fmt.Errorf("%w: pointer is on a different X11 screen", ErrUnsupported)
+	}
+	return origin, nil
+}
+
+// MoveSmoothChecked validates before the first event and observes the final
+// point on the same connection. No geometry change or pointer grab may turn a
+// clipped move into apparent success. Legacy callers keep submission semantics.
+func (backend *Backend) MoveSmoothChecked(x, y int, relative bool, lowDelay, highDelay float64) error {
+	if err := validateX11SmoothMove(x, y, lowDelay, highDelay); err != nil {
+		return err
+	}
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	if backend.cleanupPending {
+		return errors.New("robotgo: previous X11 cleanup is incomplete; retry CloseMainDisplayE")
+	}
+	if len(backend.buttons) != 0 || len(backend.keyRefs) != 0 || len(backend.scratchByKeysym) != 0 {
+		// A connection error must not trigger recovery of unrelated legacy holds.
+		isolated := New(backend.config)
+		err := isolated.moveSmoothCheckedLocked(x, y, relative, lowDelay, highDelay)
+		return errors.Join(err, isolated.closeLocked())
+	}
+	return backend.moveSmoothCheckedLocked(x, y, relative, lowDelay, highDelay)
+}
+
+func (backend *Backend) moveSmoothCheckedLocked(x, y int, relative bool, lowDelay, highDelay float64) error {
+	if err := backend.openLocked(); err != nil {
+		return err
+	}
+	origin, err := backend.checkedPointerOriginLocked()
+	if err != nil {
+		return err
+	}
+	plan := x11SmoothMovePlan{relative: relative, targetX: x, targetY: y}
+	endX, endY := x, y
+	if relative {
+		endX += int(origin.RootX)
+		endY += int(origin.RootY)
+	} else {
+		plan.startX, plan.startY = int(origin.RootX), int(origin.RootY)
+	}
+	if err := backend.checkPointerTargetLocked(endX, endY); err != nil {
+		return err
+	}
+	if err := backend.executeSmoothMoveLocked(completeX11SmoothPlan(plan, lowDelay, highDelay)); err != nil {
+		return err
+	}
+	end, err := backend.pointerStateLocked()
+	if err != nil {
+		return err
+	}
+	if end.OtherScreen || int(end.RootX) != endX || int(end.RootY) != endY {
+		return errors.New("robotgo: X11 smooth pointer did not reach the requested endpoint")
 	}
 	return nil
 }

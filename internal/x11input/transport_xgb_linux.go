@@ -140,7 +140,18 @@ func (connection *xgbConnection) QueryPointer(root xproto.Window) (PointerState,
 	if reply == nil {
 		return PointerState{}, errors.New("server returned no pointer reply")
 	}
-	return PointerState{RootX: reply.RootX, RootY: reply.RootY, Mask: reply.Mask}, nil
+	return PointerState{RootX: reply.RootX, RootY: reply.RootY, Mask: reply.Mask, OtherScreen: !reply.SameScreen}, nil
+}
+
+func (connection *xgbConnection) RootSize(root xproto.Window) (uint16, uint16, error) {
+	reply, err := xproto.GetGeometry(connection.connection, xproto.Drawable(root)).Reply()
+	if err != nil {
+		return 0, 0, err
+	}
+	if reply == nil || reply.Root != root || reply.Width == 0 || reply.Height == 0 {
+		return 0, 0, errors.New("X11 returned no usable root geometry")
+	}
+	return reply.Width, reply.Height, nil
 }
 
 func (connection *xgbConnection) FakeInput(eventType, detail byte, root xproto.Window, x, y int16) error {

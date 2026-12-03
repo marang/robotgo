@@ -12,17 +12,18 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 
 	"go.izoone.com/robotgo"
 	// "marang/robotgo"
 )
 
-func move() {
+func move() error {
 	config := robotgo.GetRuntimeConfig()
 	config.MouseDelay = 100
 	if err := robotgo.SetRuntimeConfig(config); err != nil {
-		fmt.Println("SetRuntimeConfig error:", err)
+		return err
 	}
 	robotgo.Move(100, 200)
 	robotgo.MoveRelative(10, -200)
@@ -31,19 +32,34 @@ func move() {
 	robotgo.Move(100, 200)
 
 	// drag mouse with smooth
-	robotgo.DragSmooth(10, 10)
-	robotgo.DragSmooth(100, 200, 1.0, 100.0)
+	if err := robotgo.DragSmoothE(10, 10); err != nil {
+		if !errors.Is(err, robotgo.ErrNotSupported) {
+			return err
+		}
+		fmt.Println("Checked drag unavailable on this backend:", err)
+	} else {
+		if err := robotgo.DragSmoothE(100, 200, 1.0, 100.0); err != nil {
+			return err
+		}
+	}
 
 	// smooth move the mouse to 100, 200
-	robotgo.MoveSmooth(100, 200)
-	robotgo.MoveSmooth(100, 200, 1.0, 100.0)
-	robotgo.MoveSmoothRelative(10, -100, 1.0, 30.0)
+	if err := robotgo.MoveSmoothE(100, 200); err != nil {
+		return err
+	}
+	if err := robotgo.MoveSmoothE(100, 200, 1.0, 100.0); err != nil {
+		return err
+	}
+	if err := robotgo.MoveSmoothRelativeE(10, -100, 1.0, 30.0); err != nil {
+		return err
+	}
 
 	for i := 0; i < 1080; i += 1000 {
 		fmt.Println("i: ", i)
 		// MoveMouse(800, i)
 		robotgo.Move(800, i)
 	}
+	return nil
 }
 
 func click() {
@@ -98,7 +114,10 @@ func mouse() {
 	// Control the mouse
 	////////////////////////////////////////////////////////////////////////////////
 
-	move()
+	if err := move(); err != nil {
+		fmt.Println("Mouse movement:", err)
+		return
+	}
 
 	click()
 

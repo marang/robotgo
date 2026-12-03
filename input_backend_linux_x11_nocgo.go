@@ -247,6 +247,10 @@ func (backend *x11InputBackend) MoveSmooth(x, y int, relative bool, lowDelay, hi
 	return translatePureGoX11Error(backend.core.MoveSmooth(x, y, relative, lowDelay, highDelay))
 }
 
+func (backend *x11InputBackend) checkedSmooth(x, y int, relative bool, lowDelay, highDelay float64) error {
+	return translatePureGoX11Error(backend.core.MoveSmoothChecked(x, y, relative, lowDelay, highDelay))
+}
+
 func (backend *x11InputBackend) DragSmooth(x, y int, lowDelay, highDelay float64) error {
 	return translatePureGoX11Error(backend.core.DragSmooth(x, y, lowDelay, highDelay))
 }

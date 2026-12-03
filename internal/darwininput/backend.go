@@ -42,6 +42,7 @@ type inputSystem interface {
 	Ready() error
 	KeyboardReady() error
 	CursorPosition() (point, error)
+	CheckPointerTarget(point) error
 	ButtonDown(uint32) (bool, error)
 	KeyDown(uint16) (bool, error)
 	ModifierFlags() (uint64, error)
@@ -300,6 +301,14 @@ func (backend *Backend) executeSmoothMoveLocked(
 
 // MoveSmooth performs a bounded eased movement.
 func (backend *Backend) MoveSmooth(x, y int, relative bool, lowDelay, highDelay float64) error {
+	return backend.moveSmooth(x, y, relative, lowDelay, highDelay, false)
+}
+
+func (backend *Backend) MoveSmoothChecked(x, y int, relative bool, lowDelay, highDelay float64) error {
+	return backend.moveSmooth(x, y, relative, lowDelay, highDelay, true)
+}
+
+func (backend *Backend) moveSmooth(x, y int, relative bool, lowDelay, highDelay float64, checked bool) error {
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
 	system, err := backend.readyLocked()
@@ -310,7 +319,52 @@ func (backend *Backend) MoveSmooth(x, y int, relative bool, lowDelay, highDelay 
 	if err != nil {
 		return err
 	}
-	return backend.executeSmoothMoveLocked(system, plan, eventMouseMoved, buttonLeft)
+	if checked {
+		if err := system.CheckPointerTarget(plan.endpoint()); err != nil {
+			return err
+		}
+	}
+	if err := backend.executeSmoothMoveLocked(system, plan, eventMouseMoved, buttonLeft); err != nil || !checked {
+		return err
+	}
+	return backend.observeEndpoint(system, plan.endpoint())
+}
+
+func (p smoothMovePlan) endpoint() point {
+	return point{X: float64(p.targetX), Y: float64(p.targetY)}
+}
+
+// Quartz posts asynchronously. Allow a bounded observation delay without
+// submitting the movement a second time.
+func (backend *Backend) observeEndpoint(s inputSystem, target point) error {
+	const maxSamples, interval = 20, 10 * time.Millisecond
+	for i := 1; ; i++ {
+		actual, err := checkedQuartzPosition(s)
+		if err != nil {
+			return err
+		}
+		if actual == target {
+			return nil
+		}
+		if i == maxSamples {
+			return errors.New("pointer did not reach the requested Quartz endpoint")
+		}
+		backend.sleep(interval)
+	}
+}
+
+func checkedQuartzPosition(s inputSystem) (point, error) {
+	p, err := s.CursorPosition()
+	if err != nil {
+		return point{}, err
+	}
+	if _, err := integralCoordinate(p.X); err != nil {
+		return point{}, err
+	}
+	if _, err := integralCoordinate(p.Y); err != nil {
+		return point{}, err
+	}
+	return p, nil // Preserve fractional coordinates for comparison.
 }
 
 func resolveMouseButton(name string) (mouseButton, error) {

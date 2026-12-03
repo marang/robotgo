@@ -252,6 +252,10 @@ func Toggle(key ...interface{}) error {
 	unlockMouse := lockLinuxMouse()
 	defer unlockMouse()
 	name = canonicalMouseHoldName(name)
+	return withCheckedPortalToggle(name, down, func() error { return toggleMouseLocked(name, down, len(key) > 2) })
+}
+
+func toggleMouseLocked(name string, down, applyDelay bool) error {
 	if runtime.GOOS != "linux" {
 		if err := toggleTrackedNativeMouseHold(
 			mouseHolds,
@@ -261,10 +265,15 @@ func Toggle(key ...interface{}) error {
 		); err != nil {
 			return err
 		}
-		if len(key) > 2 {
+		if applyDelay {
 			MilliSleep(currentMouseDelay())
 		}
 		return nil
+	}
+	if hold, ok := mouseHolds[name]; ok && !down && hold.checkedDrag {
+		unlockDisplay := lockNativeMouseDisplay(hold.server)
+		defer unlockDisplay()
+		return releaseCheckedDragLocked(name, hold, nativeCheckedDragToggle)
 	}
 	server := selectedDisplayServer()
 
@@ -287,12 +296,8 @@ func Toggle(key ...interface{}) error {
 		return nativeErr
 	}
 
-	if existing, ok := mouseHolds[name]; ok {
-		if existing.backend != persistentInputBackendPortal ||
-			existing.portalGeneration == remoteDesktopInputGeneration() {
-			return ErrInputOwnership
-		}
-		clearPortalMouseGenerationLocked(existing.portalGeneration)
+	if activeMouseHoldLocked(name) {
+		return ErrInputOwnership
 	}
 	ready, nativeErr := runNativeMouseOperation(server, func() error {
 		return nativeToggleMouse(name, true, "press mouse button")
@@ -312,7 +317,7 @@ func Toggle(key ...interface{}) error {
 		backend: persistentInputBackendNative,
 		server:  server,
 	}
-	if len(key) > 2 {
+	if applyDelay {
 		MilliSleep(currentMouseDelay())
 	}
 

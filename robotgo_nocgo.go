@@ -733,6 +733,7 @@ func MoveRelativeE(x, y int) error {
 	return finishRemoteDesktopMouseEvent(err, 0)
 }
 
+// Deprecated: use [MoveSmoothE] to report input errors.
 func MoveSmooth(x, y int, args ...interface{}) bool {
 	lowDelay, highDelay, extraDelay, ok := parseSmoothMoveArguments(args)
 	if !ok {
@@ -748,6 +749,7 @@ func MoveSmooth(x, y int, args ...interface{}) bool {
 	return true
 }
 
+// Deprecated: use [MoveSmoothRelativeE] to report input errors.
 func MoveSmoothRelative(x, y int, args ...interface{}) {
 	lowDelay, highDelay, extraDelay, ok := parseSmoothMoveArguments(args)
 	if !ok {
@@ -814,9 +816,19 @@ func tryRemoteDesktopToggle(name string, down bool) (bool, error) {
 		if err != nil {
 			return err
 		}
-		return remoteDesktopEvent(func(ctx context.Context) error {
+		// A checked click may have failed while this ordinary toggle was
+		// waiting for the session lease. Recheck before a coordinate-free up.
+		generation, _, pending := checkedPortalRelease(button)
+		if !down && pending {
+			return retryLeasedPortalRelease(session, button, generation)
+		}
+		err = remoteDesktopEvent(func(ctx context.Context) error {
 			return session.PointerButton(ctx, button, down)
 		})
+		if down && pending && err == nil {
+			forgetCheckedPortalRelease(button, generation)
+		}
+		return err
 	})
 }
 
@@ -825,6 +837,10 @@ func Toggle(args ...interface{}) error {
 	if err != nil {
 		return err
 	}
+	return withCheckedPortalToggle(name, down, func() error { return togglePureGoMouse(name, down) })
+}
+
+func togglePureGoMouse(name string, down bool) error {
 	used, err := withPureGoInputBackend(func(backend pureGoInputBackend) error {
 		return backend.Toggle(name, down)
 	})
@@ -911,6 +927,8 @@ func MouseReady() error {
 	}
 	return RemoteDesktopInputReady(RemoteDesktopPointer)
 }
+
+// Deprecated: use [CloseWaylandInputE] to report cleanup errors.
 func CloseWaylandInput() { _ = CloseRemoteDesktopInput() }
 
 func finishNonCGOMouseEvent(err error, extraDelay int) error {

@@ -10,7 +10,8 @@ Coordination belongs to
 [RobotGo P013](https://linear.app/riotbox/project/robotgo-p013-strict-api-migration-and-cgo-decomposition-10af66a71612)
 (project ID `e0fdaaad-79b4-4bf0-a726-4c8db5a00665`).
 This document owns technical decisions; Linear owns sequencing and delivery
-status. Proposed names below are future work, not exports available in LAB-255.
+status. LAB-255 froze the inventory before adding exports; the pointer and
+Wayland lifecycle targets below are supplied by LAB-256.
 
 ## Scope and compatibility
 
@@ -116,22 +117,34 @@ decomposition, not padding or arbitrary chunks to satisfy a line count.
 
 ## Checked migration families
 
-The inventory records a canonical target for every legacy helper. These future
-families complete the missing paths without alias-specific proliferation.
+The inventory records a canonical target for every legacy helper. The table
+distinguishes existing migration paths from the remaining LAB-257 scope.
 Error results preserve `errors.Is` identity for backend, unsupported,
 permission, cancellation, and cleanup causes; joined failures retain all causes.
 
-| Future canonical interface | Legacy family | Checked behavior |
+| Canonical interface | Legacy family | Checked behavior |
 |---|---|---|
 | `MoveSmoothE` | `MoveSmooth`, `MoveMouseSmooth` | Validate options, distinguish readiness/injection failure from false, preserve successful timing |
 | `MoveSmoothRelativeE` | `MoveSmoothRelative` | Use native relative support or checked observation plus absolute movement |
 | `DragE` | `Drag` | Acquire only RobotGo's hold, move, attempt release after failure, join errors |
-| `DragSmoothE` | `DragSmooth`, `DragMouse` | Checked smooth movement with deterministic release after acquired holds |
+| `DragSmoothE` | `DragSmooth`, `DragMouse` | Reserved checked API; no current backend can complete this smooth drag |
 | `MoveClickE` | `MoveClick` | Stop before clicking after failed movement |
-| `MovesClickE` | `MovesClick` | Checked default smooth movement followed by checked click |
+| `MovesClickE` | `MovesClick` | Reserved checked API; no current backend can complete this smooth move and click |
 | `ScrollSmoothE` | `ScrollSmooth` | Validate repetitions/delay, stop on failure, preserve successful timing |
-| `ScrollRelativeE` | `ScrollRelative` | Retain documented variant distinction: CGO adds observed coordinates; Pure-Go forwards deltas |
+| `ScrollRelativeE` | `ScrollRelative` | Native Wayland and Pure-Go forward wheel deltas. Other CGO backends add the checked pointer observation |
 | `CloseWaylandInputE` | `CloseWaylandInput` | Cancel portal I/O before device locks; attempt all cleanup and join errors; retain retryable hold ownership |
+
+Shared X11, Windows, and macOS input cannot prove continuous ownership of a
+button hold. Checked drag and move-click return `ErrNotSupported` before
+moving or injecting anything there, as do the checked X11 scroll composites
+that would pulse wheel buttons. Native Windows and macOS scroll events and
+standalone checked motion do not rely on that ownership. Legacy APIs are
+unchanged.
+
+Remaining display/window/conversion targets (LAB-257):
+
+| Planned canonical interface | Legacy family | Checked behavior |
+|---|---|---|
 | `SelectWindowE(target int, isHandle bool) error` | `SetHandle`, `SetHandlePid` | Select internal target without foreground activation or inherited target-mode ambiguity |
 | `GetBHandleE() (int, error)` | `GetBHandle` | CGO selected identity; Pure-Go selected identity or checked active fallback; no silent backend failure |
 | `GetHandByPidE(target int, isHandle bool) (Handle, error)` | `GetHandById`, `GetHandByPid`, `GetHandPid` | Checked construction of the actual platform Handle, including native macOS references |

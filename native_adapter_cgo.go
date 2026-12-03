@@ -19,6 +19,26 @@ package robotgo
 //
 #include "screen/goScreen.h"
 #include "mouse/mouse_c.h"
+#include "mouse/checked_drag_c.h"
+#include "mouse/scroll_checked_c.h"
+// Observe a leased pointer without opening or replacing one.
+static uint64_t rg_scroll_generation(bool wayland) {
+#if defined(IS_LINUX)
+#ifdef ROBOTGO_USE_WAYLAND
+	if (wayland && rg_wl_inited) return rg_wl_pointer_generation;
+#endif
+	return 0;
+#else
+	return 1;
+#endif
+}
+static const char *rg_open_x11_pointer_name(void) {
+#if defined(IS_LINUX) && !defined(DISPLAY_SERVER_WAYLAND)
+	return mainDisplay ? DisplayString(mainDisplay) : NULL;
+#else
+	return NULL;
+#endif
+}
 #ifdef DISPLAY_SERVER_WAYLAND
 #include "window/goWindow_wayland_stub.h"
 #else
@@ -31,6 +51,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"time"
 	"unsafe"
 
 	"github.com/vcaesar/tt"
@@ -290,6 +311,8 @@ func nativeMouseStatusError(status C.int, operation string) error {
 		return fmt.Errorf("robotgo: %s: native mouse injection failed", operation)
 	case C.ROBOTGO_MOUSE_OWNERSHIP_CONFLICT:
 		return fmt.Errorf("%w: %s", ErrInputOwnership, operation)
+	case C.ROBOTGO_MOUSE_PERMISSION_DENIED:
+		return fmt.Errorf("%w: %s", ErrPermissionDenied, operation)
 	case C.ROBOTGO_MOUSE_INVALID:
 		return fmt.Errorf("robotgo: %s: invalid native mouse input", operation)
 	case C.ROBOTGO_MOUSE_DELIVERY_PENDING:
@@ -589,6 +612,10 @@ func nativeToggleMouse(name string, down bool, operation string) error {
 
 func nativeWaylandMouseCompiled() bool { return int(C.robotgo_wayland_mouse_backend_enabled()) != 0 }
 
+func nativeWaylandMouseEndpointMatches() bool {
+	return bool(C.robotgo_wayland_mouse_endpoint_matches())
+}
+
 func nativeWaylandMouseProbe() bool { return int(C.robotgo_wayland_mouse_ready()) != 0 }
 
 func nativeCloseWaylandMouse() { C.robotgo_wayland_mouse_close() }
@@ -603,6 +630,61 @@ func nativeDragMouse(x, y int, button string) {
 
 func nativeMoveMouseSmooth(x, y int, lowDelay, highDelay float64) bool {
 	return bool(C.smoothlyMoveMouse(C.MMPointInt32Make(C.int32_t(x), C.int32_t(y)), C.double(lowDelay), C.double(highDelay)))
+}
+
+func nativeCheckedSmoothLocation() (int, int, error) {
+	var point C.MMPointInt32
+	err := nativeMouseStatusError(C.rg_smooth_location(&point), "observe smooth pointer origin")
+	return int(point.x), int(point.y), err
+}
+
+func nativeCheckSmoothEndpoint(x, y int) error {
+	status := C.rg_check_smooth_endpoint(C.MMPointInt32Make(C.int32_t(x), C.int32_t(y)))
+	return nativeMouseStatusError(status, "validate smooth pointer endpoint")
+}
+
+func nativeObservePointerEndpoint(x, y int) error {
+	point := C.MMPointInt32Make(C.int32_t(x), C.int32_t(y))
+	sample := func() (bool, error) {
+		status := C.rg_observe_pointer_endpoint(point)
+		return status == C.ROBOTGO_MOUSE_INJECTION_FAILED, nativeMouseStatusError(status, "observe pointer endpoint")
+	}
+	if runtime.GOOS == "darwin" {
+		return observeQuartzEndpoint(sample, time.Sleep)
+	}
+	_, err := sample()
+	return err
+}
+
+// Quartz posts asynchronously. Recheck only observations, never post twice.
+// Permission and other permanent errors still fail on the first observation.
+func observeQuartzEndpoint(sample func() (retry bool, err error), wait func(time.Duration)) error {
+	const maxSamples, interval = 20, 10 * time.Millisecond
+	for i := 1; ; i++ {
+		retry, err := sample()
+		if !retry || err == nil || i == maxSamples {
+			return err
+		}
+		wait(interval)
+	}
+}
+
+func (p checkedNativeSmoothPlan) run() error {
+	backend := C.rg_smooth_backend{wayland: C.bool(p.waylandDelta), relative: C.bool(p.waylandDelta)}
+	status := C.rg_run_smooth(C.MMPointInt32Make(C.int32_t(p.startX), C.int32_t(p.startY)),
+		C.MMPointInt32Make(C.int32_t(p.endX), C.int32_t(p.endY)), C.double(p.options.low), C.double(p.options.high), backend)
+	if err := nativeMouseStatusError(status, "smooth pointer motion"); err != nil {
+		return err
+	}
+	if runtime.GOOS == "darwin" {
+		return nativeObservePointerEndpoint(p.endX, p.endY)
+	}
+	return nil
+}
+
+func nativeCheckedWaylandMove(x, y int) error {
+	point := C.MMPointInt32Make(C.int32_t(x), C.int32_t(y))
+	return nativeMouseStatusError(C.rg_checked_wayland_move(point), "move owned Wayland pointer")
 }
 
 func nativeMoveMouseRelative(x, y int) { C.moveMouseRelative(C.int32_t(x), C.int32_t(y)) }
@@ -622,6 +704,18 @@ func nativeClickMouse(name string, double bool) error {
 
 func nativeScrollMouse(x, y int) { C.scrollMouseXY(C.int(x), C.int(y)) }
 
+func nativeCheckedScroll(server DisplayServer, x, y int) (bool, error) {
+	var submitted C.bool
+	status := C.rg_checked_scroll(C.bool(server == DisplayServerWayland), C.int32_t(x), C.int32_t(y), &submitted)
+	return bool(submitted), nativeMouseStatusError(status, "scroll mouse")
+}
+
+func nativeScrollGenerationLocked(server DisplayServer) uint64 {
+	return uint64(C.rg_scroll_generation(C.bool(server == DisplayServerWayland)))
+}
+
+func nativeOpenX11PointerNameLocked() string { return C.GoString(C.rg_open_x11_pointer_name()) }
+
 func nativeSetXDisplayName(name string) error {
 	cname := C.CString(name)
 	defer C.free(unsafe.Pointer(cname))
@@ -629,3 +723,26 @@ func nativeSetXDisplayName(name string) error {
 }
 
 func nativeCloseMainDisplay() { C.close_main_display() }
+
+func nativeCheckedDragToggle(server DisplayServer, name string, down bool) error {
+	status := C.rg_checked_pointer_toggle_at(C.bool(server == DisplayServerWayland), CheckMouse(name), C.bool(down), nil)
+	err := nativeMouseStatusError(status, "toggle owned pointer button")
+	if down && status == C.ROBOTGO_MOUSE_DELIVERY_PENDING {
+		return errors.Join(errDragPressQueued, err)
+	}
+	return err
+}
+
+func nativeCheckedWaylandDragTarget(x, y int) error {
+	return nativeMouseStatusError(C.robotgo_checked_wayland_drag_target(C.int32_t(x), C.int32_t(y)), "validate Wayland drag target")
+}
+
+func nativeCheckedClickToggleAt(server DisplayServer, name string, down bool, x, y int) error {
+	point := C.MMPointInt32Make(C.int32_t(x), C.int32_t(y))
+	status := C.rg_checked_pointer_toggle_at(C.bool(server == DisplayServerWayland), CheckMouse(name), C.bool(down), &point)
+	err := nativeMouseStatusError(status, "toggle the owned pointer at the click target")
+	if down && status == C.ROBOTGO_MOUSE_DELIVERY_PENDING {
+		return errors.Join(errDragPressQueued, err)
+	}
+	return err
+}

@@ -96,6 +96,12 @@ func (backend *darwinInputBackend) DragSmooth(x, y int, lowDelay, highDelay floa
 	return translatePureGoDarwinInputError(backend.core.DragSmooth(x, y, lowDelay, highDelay))
 }
 
+func (backend *darwinInputBackend) checkedSmooth(x, y int, relative bool, lowDelay, highDelay float64) error {
+	return translatePureGoDarwinInputError(backend.core.MoveSmoothChecked(x, y, relative, lowDelay, highDelay))
+}
+
+func (backend *darwinInputBackend) checkedWheel(x, y int) error { return backend.Scroll(x, y) }
+
 func (backend *darwinInputBackend) Location() (int, int, error) {
 	x, y, err := backend.core.Location()
 	return x, y, translatePureGoDarwinInputError(err)

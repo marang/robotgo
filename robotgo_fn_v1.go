@@ -11,10 +11,7 @@ func MoveMouse(x, y int) {
 	Move(x, y)
 }
 
-// Deprecated: use the DragSmooth(),
-//
-// DragMouse drag the mouse to (x, y),
-// It's same with the DragSmooth() now
+// DragMouse is the legacy smooth left-button drag.
 func DragMouse(x, y int, args ...interface{}) {
 	if err := Toggle("left"); err != nil {
 		return
@@ -27,10 +24,9 @@ func DragMouse(x, y int, args ...interface{}) {
 	}
 }
 
-// Deprecated: use the MoveSmooth(),
+// MoveMouseSmooth moves the pointer smoothly to (x, y).
 //
-// MoveMouseSmooth move the mouse smooth,
-// moves mouse to x, y human like, with the mouse button up.
+// Deprecated: use [MoveSmoothE] to report why a movement failed.
 func MoveMouseSmooth(x, y int, args ...interface{}) bool {
 	return MoveSmooth(x, y, args...)
 }

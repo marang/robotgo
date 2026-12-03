@@ -47,6 +47,26 @@ It is safe to run from an interactive developer session: real desktop
 mutation is excluded unless the explicit integration tag and environment gate
 are both enabled.
 
+Checked pointer composites have detached validation, timing, ownership and
+cleanup tests in the root package. For the native Wayland protocol receipts
+(motion frames, button release and actual wheel axes), run:
+
+```bash
+go test -count=1 -race -tags 'wayland test' ./screen -run '^TestNativeWaylandChecked' -v
+```
+
+These tests start a private compositor socket; they do not send desktop input
+to the developer's session. The X11 parity suites run on an isolated Xvfb.
+They verify that the new checked button composites refuse shared X11 before
+motion or button dispatch and leave owned test-fixture holds intact. Legacy
+button and wheel paths and the separate strict movement paths are still tested
+on the private server. Shared macOS and Windows backends also refuse the
+new checked drag and move-click methods before dispatch. The existing
+hosted keyboard, pointer, window and clipboard suites still exercise the
+legacy paths. No live drag or click delivery is claimed for the new checked
+methods there. The macOS permission-granted runtime evidence gap for other
+APIs remains [LAB-69](https://linear.app/riotbox/issue/LAB-69).
+
 The CGO capture conversion tests use C-owned synthetic bitmaps. They check
 conversion errors, native bitmap release, and context cancellation without
 connecting to a desktop.

@@ -17,6 +17,8 @@ readonly -a SHARED_BEHAVIOR_TESTS=(
 	'TestX11XTestVersionAtLeast'
 )
 readonly -a NATIVE_ONLY_BEHAVIOR_TESTS=(
+	'TestNativeX11CheckedScroll'
+	'TestNativeX11CheckedButtons'
 	'TestNativeX11UnicodeFailsBeforeMutation'
 	'TestNativeX11UnmappedKeyFailsBeforeModifierInput'
 	'TestNativeX11TextKeymapFailureIsAtomic'
@@ -38,6 +40,9 @@ readonly -a NATIVE_ONLY_BEHAVIOR_TESTS=(
 	'TestNativeX11DestroyedWindowDoesNotAbort'
 )
 readonly -a PUREGO_ONLY_BEHAVIOR_TESTS=(
+	'TestPureGoX11CheckedButtonCompositesFailClosed'
+	'TestPureGoX11CheckedCompositesRejectBeforeOpeningDevice'
+	'TestPureGoX11CheckedScroll'
 	'TestPureGoX11RejectsImplicitDependencyPortalFallback'
 	'TestPureGoX11WindowCapabilitySelection'
 	'TestPureGoX11WindowCapabilityRejectsWaylandConflict'

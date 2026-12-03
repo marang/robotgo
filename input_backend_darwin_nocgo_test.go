@@ -10,6 +10,10 @@ import (
 	"go.izoone.com/robotgo/internal/darwininput"
 )
 
+func TestPureGoDarwinSharedButtonsRefusedBeforeNativeService(t *testing.T) {
+	assertPureGoDesktopButtonRefusal(t, &darwinInputBackend{})
+}
+
 func TestPureGoDarwinInputErrorTranslation(t *testing.T) {
 	for _, test := range []struct {
 		name string

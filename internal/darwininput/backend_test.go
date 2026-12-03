@@ -58,6 +58,8 @@ func (system *fakeInputSystem) Ready() error { return system.readyErr }
 
 func (system *fakeInputSystem) KeyboardReady() error { return system.readyErr }
 
+func (*fakeInputSystem) CheckPointerTarget(point) error { return nil }
+
 func (system *fakeInputSystem) CursorPosition() (point, error) {
 	return system.location, system.locationErr
 }

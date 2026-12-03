@@ -340,6 +340,13 @@ func (server *guardianServer) dispatch(envelope guardianEnvelope) (any, error) {
 		}
 		state, err := server.connection.QueryPointer(request.Root)
 		return guardianQueryPointerResponse{State: state}, err
+	case guardianOperationRootSize:
+		var request guardianQueryPointerRequest
+		if err := decodeGuardianPayload(envelope.Payload, &request); err != nil {
+			return nil, err
+		}
+		w, h, err := server.connection.RootSize(request.Root)
+		return guardianRootSizeResponse{Width: w, Height: h}, err
 	case guardianOperationFakeInput:
 		var request guardianFakeInputRequest
 		if err := decodeGuardianPayload(envelope.Payload, &request); err != nil {

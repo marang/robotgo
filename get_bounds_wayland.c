@@ -2,6 +2,7 @@
 // +build linux,wayland
 
 #include "window/get_bounds_wayland.h"
+#include "mouse/wayland_binding.h"
 #include "xdg-output-unstable-v1-client-protocol.h"
 #include <limits.h>
 #include <stdlib.h>
@@ -183,12 +184,27 @@ static int collect_output_rects(struct wl_list *outputs,
   return count;
 }
 
-static int resolve_output_rect(struct wl_list *outputs, int display_id,
+static int resolve_output_rect(struct wl_list *outputs, int display_id, const int point[2],
                                int *x, int *y, int *width, int *height) {
   struct output_rect_ref *rects = NULL;
   int count = collect_output_rects(outputs, &rects);
   if (count <= 0) {
     return -1;
+  }
+
+  if (point) {
+    int found = 0;
+    for (int i = 0; i < count; i++) {
+      if (point[0] >= rects[i].x && point[1] >= rects[i].y &&
+          point[0] < (long long)rects[i].x + rects[i].w &&
+          point[1] < (long long)rects[i].y + rects[i].h) {
+        found++;
+      }
+    }
+    if (found != 1) {
+      free(rects);
+      return -2; /* In a gap, outside the layout, or ambiguous. */
+    }
   }
 
   long long min_x;
@@ -291,7 +307,7 @@ int robotgo_wayland_resolve_bounds_for_test(const int *values, int count,
   }
 
   int result =
-      resolve_output_rect(&outputs, display_id, x, y, width, height);
+      resolve_output_rect(&outputs, display_id, NULL, x, y, width, height);
   struct output_info *oi, *tmp;
   wl_list_for_each_safe(oi, tmp, &outputs, link) {
     wl_list_remove(&oi->link);
@@ -471,8 +487,9 @@ static void cleanup_xdg_output_manager(
   }
 }
 
-int get_screen_rect_wayland(struct wl_display *display, int display_id,
-                            int *x, int *y, int *width, int *height) {
+static int query_screen_rect_wayland(struct wl_display *display, int display_id,
+                                     const int point[2], int *x, int *y,
+                                     int *width, int *height) {
   if (!display) {
     return -1;
   }
@@ -506,7 +523,7 @@ int get_screen_rect_wayland(struct wl_display *display, int display_id,
   int resolved_y = 0;
   int resolved_w = 0;
   int resolved_h = 0;
-  int resolved = resolve_output_rect(&outputs, display_id,
+  int resolved = resolve_output_rect(&outputs, display_id, point,
                                      &resolved_x, &resolved_y,
                                      &resolved_w, &resolved_h);
   cleanup_outputs(&outputs);
@@ -529,7 +546,18 @@ int get_screen_rect_wayland(struct wl_display *display, int display_id,
   }
 
   cleanup_xdg_output_manager(xdg_output_manager);
-  return -1;
+  return resolved;
+}
+
+int get_screen_rect_wayland(struct wl_display *display, int display_id,
+                            int *x, int *y, int *width, int *height) {
+  return query_screen_rect_wayland(display, display_id, NULL, x, y, width, height);
+}
+
+int rg_wl_checked_extent(struct wl_display *display, int px, int py,
+                         int *x, int *y, int *w, int *h) {
+  const int point[2] = {px, py};
+  return query_screen_rect_wayland(display, -1, point, x, y, w, h);
 }
 
 int get_bounds_wayland(struct wl_display *display, int *width, int *height) {
