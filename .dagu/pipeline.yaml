@@ -32,6 +32,7 @@ handler_on:
       overwrite: true
 params:
   type: object
+  additionalProperties: false
   properties:
     WEBHOOK_PAYLOAD:
       type: string
