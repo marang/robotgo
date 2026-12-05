@@ -29,6 +29,7 @@ for template, name in {
     assert checked.returncode == 0, (path.name, checked.stdout + checked.stderr)
 pipeline=yaml.safe_load((repo/'.dagu/pipeline.yaml').read_text())
 ci=pipeline['steps'][0]
+assert pipeline['params'].get('additionalProperties') is False
 assert pipeline['overlap_policy']=='all' and pipeline['retry_policy']['limit']==0
 assert [step['id'] for step in pipeline['steps'][:5]]==[
     'normalize','checkout','verify_source','capture_source_evidence','github_mirror']
