@@ -205,13 +205,9 @@ steps:
         END { print (toolchain ? toolchain : baseline) }
       ')
       case "$toolchain" in
-        go1.26.10)
-          linux=sha256:c2fdcc9acbd7eb568a6cd2afe83169cf4fc8c5ea17d02e53f841a2e430b3b4b8
-          sway=sha256:cca66797cd441eff9c1569c1f7fddf27125e6eabd6aa2be3cfd2d65a6ba1c285
-          ;;
         go1.27.4)
-          linux=sha256:8291380f2a45585e5c1390994041ad39684d0dc68c15cfa05fdc0ee741dde8fc
-          sway=sha256:c2e88df60ab77cedb81d556316c708ba659c578b258d1d64a1cae405213ae9ef
+          linux=sha256:60aa3f549f7c14860e6b94c5d8b674399a31c813808c7ef443d076ef287075a3
+          sway=sha256:8cfdbff5457f7432c3f033739d8255eedcc44ea2372341cacdcc0ad878c8d8cf
           ;;
         *)
           printf 'No qualified RobotGo CI image for toolchain %s\n' "$toolchain" >&2
