@@ -4,6 +4,8 @@
 FROM docker.io/library/golang@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee
 
 ENV GOTOOLCHAIN=local GOTELEMETRY=off GOMAXPROCS=2 GOFLAGS=-p=2
+# The OCR gate links libtesseract dynamically. Drop its static archive in
+# the installing layer; a changed package path should fail qualification.
 RUN test "$(go env GOVERSION)" = go1.27.4 \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -12,6 +14,10 @@ RUN test "$(go env GOVERSION)" = go1.27.4 \
         libwayland-dev wayland-protocols libgbm-dev libdrm-dev \
         libpipewire-0.3-dev libleptonica-dev libtesseract-dev \
         weston xvfb xauth x11-utils x11-xkb-utils xkb-data xclip xsel \
+    && archive=/usr/lib/x86_64-linux-gnu/libtesseract.a \
+    && test "$(dpkg-query -L libtesseract-dev | grep '/libtesseract\.a$')" = "$archive" \
+    && test -f "$archive" && test ! -L "$archive" \
+    && rm -- "$archive" \
     && rm -rf /var/lib/apt/lists/*
 
 # Tool builds do not consume project source or credentials. Package versions

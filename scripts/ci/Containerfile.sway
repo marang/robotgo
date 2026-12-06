@@ -1,6 +1,6 @@
 # Extend the qualified ordinary RobotGo CI image for isolated headless Sway.
 # Build with an empty context; ordinary CI retains its existing image.
-FROM sha256:8291380f2a45585e5c1390994041ad39684d0dc68c15cfa05fdc0ee741dde8fc
+FROM sha256:60aa3f549f7c14860e6b94c5d8b674399a31c813808c7ef443d076ef287075a3
 
 USER root
 RUN test "$(go env GOVERSION)" = go1.27.4 \
