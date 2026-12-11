@@ -35,7 +35,7 @@ def evidence(approval, update=lambda files: None):
             'ci': {'provider': 'github-actions', 'run_id': github['run_id'],
                    'run_attempt': github['attempt'], 'matrix': label},
             'runtime_diagnostics': {'runtime': {'goos': platform, 'cgo_enabled': cgo}},
-            'toolchain': {'go_version': 'go1.27.4'},
+            'toolchain': {'go_version': 'go1.27.5'},
             'test': {'command': 'go test -count=1 ./...', 'result': 'pass',
                      'log_file': 'test.log', 'log_sha256': release.sha256(log)},
         })
@@ -56,7 +56,7 @@ def evidence(approval, update=lambda files: None):
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
         self.source = {'tag': TAG, 'commit': COMMIT, 'tree': TREE,
-                       'tag_object': 'c' * 40, 'go_version': 'go1.27.4',
+                       'tag_object': 'c' * 40, 'go_version': 'go1.27.5',
                        'commit_time': '2026-11-29T00:30:00Z'}
         self.files = {'go-module.info': encode({'Version': TAG, 'Time': self.source['commit_time']}),
                       'go-module.mod': b'module go.izoone.com/robotgo\n',

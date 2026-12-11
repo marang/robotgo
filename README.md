@@ -181,7 +181,7 @@ See [`examples/purego_macos_input`](examples/purego_macos_input) and
 
 ## Requirements
 
-- Go 1.26.11 or newer. Development and CI use Go 1.27.4, as declared in [`go.mod`](go.mod).
+- Go 1.26.11 or newer. Development and CI use Go 1.27.5, as declared in [`go.mod`](go.mod).
 - A CGO-compatible C toolchain for the full native desktop-automation feature
   set. The supported Pure-Go subsets in the table above work without a C
   compiler; unavailable operations fail explicitly.
