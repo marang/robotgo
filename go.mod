@@ -2,7 +2,7 @@ module go.izoone.com/robotgo
 
 go 1.26.11
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/ebitengine/purego v0.11.3

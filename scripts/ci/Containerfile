@@ -1,12 +1,12 @@
-# Official Go 1.27.4 Debian 13 (Trixie) base.
+# Official Go 1.27.5 Debian 13 (Trixie) base.
 # Modern Weston supports the unchanged tests' headless/x11 backend names.
 # Build with an empty context; no source, Git metadata or credentials are used.
-FROM docker.io/library/golang@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee
+FROM docker.io/library/golang@sha256:6fe2543c0b54c17b8b2f76b53fa15c6b4136bcf5bbb2f3f142546d688ca39ae8
 
 ENV GOTOOLCHAIN=local GOTELEMETRY=off GOMAXPROCS=2 GOFLAGS=-p=2
 # The OCR gate links libtesseract dynamically. Drop its static archive in
 # the installing layer; a changed package path should fail qualification.
-RUN test "$(go env GOVERSION)" = go1.27.4 \
+RUN test "$(go env GOVERSION)" = go1.27.5 \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
         build-essential ca-certificates git pkg-config \
