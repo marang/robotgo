@@ -63,6 +63,13 @@ func MoveRelative(x, y int) {
 	_ = MoveRelativeE(x, y)
 }
 
+// MoveRelativeImmediateE moves the mouse by a relative delta without applying
+// the configured post-move delay. It requires a native relative pointer
+// backend and returns ErrNotSupported on emulated-absolute platforms.
+func MoveRelativeImmediateE(x, y int) error {
+	return moveRelativeImmediateE(x, y)
+}
+
 // Location get the mouse location position return x, y
 func Location() (int, int) {
 	x, y, _ := LocationE()

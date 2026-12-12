@@ -631,3 +631,50 @@ func TestResolveUITargetRejectsNonExactNumericWindowPolicy(t *testing.T) {
 		t.Fatalf("ResolveUITarget on prefix window error = %v, want ErrorPolicyDenied", err)
 	}
 }
+
+func TestDiscoverySessionReportsLinuxFocusGatedOperationsAsAvailable(t *testing.T) {
+	discoveryPolicy, err := preparePolicy(Policy{
+		AllowedOperations: []Operation{OperationObserve},
+		MaxObservations:   1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name          string
+		displayServer robotgo.DisplayServer
+		mouseBackend  string
+		windowBackend string
+	}{
+		{name: "sway", displayServer: robotgo.DisplayServerWayland, mouseBackend: agentMouseBackendWaylandVirtualPointer, windowBackend: agentWindowBackendSway},
+		{name: "hyprland", displayServer: robotgo.DisplayServerWayland, mouseBackend: agentMouseBackendWaylandVirtualPointer, windowBackend: agentWindowBackendHyprland},
+		{name: "x11", displayServer: robotgo.DisplayServerX11, mouseBackend: agentMouseBackendX11, windowBackend: "x11"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caps := availableCapabilities()
+			caps.Runtime.GOOS = goOSLinux
+			caps.Runtime.DisplayServer = tc.displayServer
+			caps.Mouse.Backend = tc.mouseBackend
+			caps.Window.Backend = tc.windowBackend
+			caps.Window.Available = true
+
+			session, err := newSession(discoveryPolicy, &fakeDriver{}, caps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = session.Close() })
+
+			for _, op := range []Operation{OperationKeyChord, OperationMoveRelative} {
+				capEntry, ok := session.capability(op)
+				if !ok {
+					t.Fatalf("catalog missing %s", op)
+				}
+				if !capEntry.Available || capEntry.PolicyAllowed ||
+					!slices.Equal(capEntry.FocusScopeModes, []FocusScopeMode{FocusScopeAppID}) {
+					t.Fatalf("%s discovery capability on %s = %+v, want Available=true PolicyAllowed=false FocusScopeModes=[app-id]", op, tc.name, capEntry)
+				}
+			}
+		})
+	}
+}

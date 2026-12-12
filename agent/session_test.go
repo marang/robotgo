@@ -132,6 +132,13 @@ func (d *fakeDriver) MoveImmediate(x, y, displayID int) error {
 	})
 }
 
+func (d *fakeDriver) MoveRelativeImmediate(dx, dy int) error {
+	return d.record(driverCall{
+		operation: OperationMoveRelative, text: "immediate", immediate: true,
+		deltaX: dx, deltaY: dy,
+	})
+}
+
 func (d *fakeDriver) ClickImmediate(button MouseButton, _ bool) error {
 	return d.record(driverCall{
 		operation: OperationClick, button: button, immediate: true,
@@ -372,7 +379,7 @@ func TestCatalogIsStableAndDefensive(t *testing.T) {
 	want := []Operation{
 		OperationObserve, OperationView, OperationOCR, OperationDetectElements,
 		OperationInspectUI, OperationResolveUI, OperationElementAct, OperationFindColor, OperationWaitColor,
-		OperationMove, OperationClick, OperationScroll, OperationDrag,
+		OperationMove, OperationMoveRelative, OperationClick, OperationScroll, OperationDrag,
 		OperationTypeText, OperationKeyChord, OperationActivate,
 	}
 	for index, operation := range want {
@@ -385,7 +392,7 @@ func TestCatalogIsStableAndDefensive(t *testing.T) {
 		if operation == OperationView || operation == OperationOCR || operation == OperationDetectElements ||
 			operation == OperationFindColor || operation == OperationWaitColor ||
 			operation == OperationInspectUI || operation == OperationResolveUI || operation == OperationElementAct ||
-			operation == OperationScroll || operation == OperationDrag ||
+			operation == OperationMoveRelative || operation == OperationScroll || operation == OperationDrag ||
 			operation == OperationKeyChord {
 			wantCancellation = CancellationCooperative
 		}

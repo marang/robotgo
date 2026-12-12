@@ -470,3 +470,25 @@ func TestStatefulPortalInputKeepsBackendAndOwnership(t *testing.T) {
 		t.Fatalf("KeyUp after portal session loss emitted on old/new backend: before=%v after=%v", beforeLostSession, afterLostSession)
 	}
 }
+
+func TestMoveRelativeImmediateSkipsMouseDelayOnRemoteDesktopPortal(t *testing.T) {
+	t.Setenv(envWaylandDisplay, "robotgo-missing-wayland")
+	t.Setenv(envDisplay, "")
+	stubCaptureCapabilityProbes(t, false, false)
+	oldMouseSleep := MouseSleep
+	MouseSleep = 250
+	t.Cleanup(func() { MouseSleep = oldMouseSleep })
+	delays := installRemoteDesktopMouseDelayRecorder(t)
+
+	session := installFakeHighLevelPortalSession(t, inputportal.DevicePointer)
+	if err := MoveRelativeImmediateE(9, -4); err != nil {
+		t.Fatalf("MoveRelativeImmediateE error: %v", err)
+	}
+	if len(*delays) != 0 {
+		t.Fatalf("MoveRelativeImmediateE recorded mouse delays %v, want none", *delays)
+	}
+	events, _ := session.snapshot()
+	if len(events) != 1 || events[0] != "motion:9:-4" {
+		t.Fatalf("portal events = %v, want [motion:9:-4]", events)
+	}
+}

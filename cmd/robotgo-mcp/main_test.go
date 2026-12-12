@@ -331,3 +331,32 @@ func TestBundledSandboxPolicyTemplateIsValid(t *testing.T) {
 		t.Fatal("bundled sandbox policy must declare allowed operations")
 	}
 }
+
+func TestPolicyFileSupportsMoveRelativeLimits(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "move-relative-policy.json")
+	raw := `{
+		"allowed_operations": ["pointer.move-relative"],
+		"allow_unscoped_focus": true,
+		"max_actions": 20,
+		"max_relative_distance": 2000,
+		"max_relative_steps": 60,
+		"max_relative_duration_ms": 3000,
+		"min_action_interval_ms": 10,
+		"session_timeout_ms": 60000
+	}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write policy: %v", err)
+	}
+	policy, err := policyFromFile(path)
+	if err != nil {
+		t.Fatalf("policyFromFile: %v", err)
+	}
+	if err := agent.ValidatePolicy(policy); err != nil {
+		t.Fatalf("ValidatePolicy: %v", err)
+	}
+	if policy.MaxRelativeDistance != 2000 || policy.MaxRelativeSteps != 60 ||
+		policy.MaxRelativeDurationMillis != 3000 || !policy.AllowUnscopedFocus {
+		t.Fatalf("decoded policy = %+v", policy)
+	}
+}

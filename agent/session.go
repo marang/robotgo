@@ -17,6 +17,7 @@ import (
 type inputDriver interface {
 	DisplayBounds(displayID int) (displayBounds, error)
 	MoveImmediate(x, y, displayID int) error
+	MoveRelativeImmediate(dx, dy int) error
 	ClickImmediate(button MouseButton, double bool) error
 	ScrollImmediate(deltaX, deltaY int) error
 	ToggleMouse(button MouseButton, down bool) error
@@ -38,6 +39,9 @@ func (robotGoDriver) DisplayBounds(displayID int) (displayBounds, error) {
 }
 func (robotGoDriver) MoveImmediate(x, y, displayID int) error {
 	return robotgo.MoveImmediateE(x, y, displayID)
+}
+func (robotGoDriver) MoveRelativeImmediate(dx, dy int) error {
+	return robotgo.MoveRelativeImmediateE(dx, dy)
 }
 func (robotGoDriver) ClickImmediate(button MouseButton, double bool) error {
 	return robotgo.ClickImmediateE(string(button), double)
@@ -585,6 +589,8 @@ func (s *Session) validateActionTargets(request ActionRequest) error {
 	switch request.Operation {
 	case OperationMove:
 		return s.validateMoveTarget(*request.Move)
+	case OperationMoveRelative:
+		return s.verifyActiveFocusGate(request.MoveRelative.TargetAppID)
 	case OperationScroll:
 		return s.validateMoveTarget(MoveAction{
 			X: request.Scroll.TargetX, Y: request.Scroll.TargetY,
@@ -635,6 +641,29 @@ func validateBackendRequest(request ActionRequest, capability OperationCapabilit
 			robotgo.ErrNotSupported,
 			capability.Backend,
 		)
+	case OperationMoveRelative:
+		if request.MoveRelative == nil {
+			return nil
+		}
+		if request.MoveRelative.TargetAppID != "" {
+			if !hasFocusScopeMode(capability.FocusScopeModes, FocusScopeAppID) {
+				return fmt.Errorf(
+					"%w: backend %q does not support active-window app-identity relative pointer movement",
+					robotgo.ErrNotSupported,
+					capability.Backend,
+				)
+			}
+			return nil
+		}
+		if !hasFocusScopeMode(capability.FocusScopeModes, FocusScopeAppID) &&
+			!hasFocusScopeMode(capability.FocusScopeModes, FocusScopeUnscoped) {
+			return fmt.Errorf(
+				"%w: backend %q does not support active-window app-identity or unscoped relative pointer movement",
+				robotgo.ErrNotSupported,
+				capability.Backend,
+			)
+		}
+		return nil
 	case OperationKeyChord:
 		if request.KeyChord == nil {
 			return nil
@@ -674,6 +703,16 @@ func (s *Session) authorize(request ActionRequest) error {
 	if request.Move != nil {
 		if _, allowed := s.policy.allowDisplay[request.Move.DisplayID]; !allowed {
 			return ErrPolicyDenied
+		}
+	}
+	if request.MoveRelative != nil {
+		if relativeMoveDistance(*request.MoveRelative) > s.policy.MaxRelativeDistance ||
+			request.MoveRelative.Steps > s.policy.MaxRelativeSteps ||
+			request.MoveRelative.DurationMillis > s.policy.MaxRelativeDurationMillis {
+			return ErrPolicyDenied
+		}
+		if err := s.authorizeActiveFocusTarget(request.MoveRelative.TargetAppID); err != nil {
+			return err
 		}
 	}
 	if request.Click != nil && request.Click.Double && !s.policy.AllowDoubleClick {
@@ -753,6 +792,9 @@ func validateRequest(request ActionRequest) error {
 	if request.Move != nil {
 		payloads++
 	}
+	if request.MoveRelative != nil {
+		payloads++
+	}
 	if request.Click != nil {
 		payloads++
 	}
@@ -778,6 +820,18 @@ func validateRequest(request ActionRequest) error {
 	case OperationMove:
 		if request.Move == nil || request.Move.DisplayID < 0 {
 			return errors.New("move requires a non-negative display ID")
+		}
+	case OperationMoveRelative:
+		if request.MoveRelative == nil ||
+			(request.MoveRelative.DX == 0 && request.MoveRelative.DY == 0) ||
+			request.MoveRelative.DurationMillis < 0 {
+			return errors.New("relative move requires a non-zero delta and non-negative duration")
+		}
+		if request.MoveRelative.Steps == 1 && request.MoveRelative.DurationMillis > 0 {
+			return errors.New("single-step relative move cannot combine steps=1 with positive duration_ms")
+		}
+		if request.MoveRelative.TargetAppID != "" && !validWindowAppID(request.MoveRelative.TargetAppID) {
+			return errors.New("relative move target_app_id must be a bounded valid UTF-8 identifier without control characters or surrounding whitespace")
 		}
 	case OperationClick:
 		if request.Click == nil {
@@ -835,6 +889,8 @@ func (s *Session) execute(ctx context.Context, request ActionRequest) error {
 		return ambiguousMutationError(
 			s.driver.MoveImmediate(request.Move.X, request.Move.Y, request.Move.DisplayID),
 		)
+	case OperationMoveRelative:
+		return s.executeMoveRelative(ctx, *request.MoveRelative)
 	case OperationClick:
 		return s.clickMutationError(
 			request.Click.Button,

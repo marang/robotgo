@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fakePureGoInputBackend struct {
@@ -170,6 +171,9 @@ func TestNonCGOInputDispatchUsesSelectedPlatformBackend(t *testing.T) {
 	if err := MoveRelativeE(-3, 4); err != nil {
 		t.Fatalf("MoveRelativeE: %v", err)
 	}
+	if err := MoveRelativeImmediateE(-2, 5); err != nil {
+		t.Fatalf("MoveRelativeImmediateE: %v", err)
+	}
 	if !MoveSmooth(30, 40, 1.0, 2.0, 0) {
 		t.Fatal("MoveSmooth returned false")
 	}
@@ -211,6 +215,7 @@ func TestNonCGOInputDispatchUsesSelectedPlatformBackend(t *testing.T) {
 		"text:€:0:0",
 		"move:10:20:[2]",
 		"relative:-3:4",
+		"relative:-2:5",
 		"smooth:30:40:false:1:2",
 		"smooth:3:-2:true:1:2",
 		"drag:50:60:1:2",
@@ -223,6 +228,26 @@ func TestNonCGOInputDispatchUsesSelectedPlatformBackend(t *testing.T) {
 	}
 	if !reflect.DeepEqual(backend.calls, want) {
 		t.Fatalf("backend calls = %#v, want %#v", backend.calls, want)
+	}
+}
+
+func TestNonCGOMoveRelativeImmediateSkipsMouseDelay(t *testing.T) {
+	backend := &fakePureGoInputBackend{}
+	installFakePureGoInputBackend(t, backend)
+
+	previousSleep := MouseSleep
+	MouseSleep = 5_000
+	t.Cleanup(func() { MouseSleep = previousSleep })
+
+	start := time.Now()
+	if err := MoveRelativeImmediateE(7, -9); err != nil {
+		t.Fatalf("MoveRelativeImmediateE: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed >= time.Second {
+		t.Fatalf("MoveRelativeImmediateE slept %v despite immediate contract", elapsed)
+	}
+	if !reflect.DeepEqual(backend.calls, []string{"relative:7:-9"}) {
+		t.Fatalf("backend calls = %#v, want [relative:7:-9]", backend.calls)
 	}
 }
 

@@ -647,6 +647,40 @@ MMPointInt32 location() {
 	#endif
 }
 
+/* Move the mouse by a relative delta and return a ROBOTGO_MOUSE_* status. */
+int moveMouseRelativeChecked(int32_t dx, int32_t dy) {
+#if defined(IS_LINUX)
+#ifdef ROBOTGO_USE_WAYLAND
+	if (robotgo_wayland_mouse_backend_selected()) {
+		if (!rg_init_wayland()) { return ROBOTGO_MOUSE_NO_DISPLAY; }
+		if (!rg_wl_vptr || !rg_wl_display || !rg_wl_endpoint_matches(true)) {
+			return ROBOTGO_MOUSE_NO_DISPLAY;
+		}
+		zwlr_virtual_pointer_v1_motion(rg_wl_vptr, 0, wl_fixed_from_int(dx), wl_fixed_from_int(dy));
+		zwlr_virtual_pointer_v1_frame(rg_wl_vptr);
+		int status = rg_flush_wayland_mouse();
+		if (status == ROBOTGO_MOUSE_OK) {
+			int64_t x = (int64_t)rg_wl_last_x + dx;
+			int64_t y = (int64_t)rg_wl_last_y + dy;
+			rg_wl_last_x = x < INT32_MIN ? INT32_MIN : x > INT32_MAX ? INT32_MAX : (int)x;
+			rg_wl_last_y = y < INT32_MIN ? INT32_MIN : y > INT32_MAX ? INT32_MAX : (int)y;
+		}
+		return status;
+	}
+#endif
+#if !defined(DISPLAY_SERVER_WAYLAND)
+	Display *d = XGetMainDisplay();
+	if (!d) { return ROBOTGO_MOUSE_NO_DISPLAY; }
+	if (!XTestFakeRelativeMotionEvent(d, dx, dy, CurrentTime)) {
+		return ROBOTGO_MOUSE_INJECTION_FAILED;
+	}
+	XSync(d, False);
+	return ROBOTGO_MOUSE_OK;
+#endif
+#endif
+	return ROBOTGO_MOUSE_UNSUPPORTED;
+}
+
 /* Move the mouse by a relative delta. */
 void moveMouseRelative(int dx, int dy) {
 #if defined(IS_MACOSX)

@@ -12,7 +12,7 @@ Run autonomous GUI sessions inside a private `WLR_BACKENDS=headless` Sway compos
 - [`scripts/robotgo-sandbox`](scripts/robotgo-sandbox): lifecycle (`start`, `stop`, `status`, `resize`), isolated app launcher (`run` via `bwrap` or Flatpak), and viewer (`view`).
 - [`scripts/robotgo-mcp-sandbox`](scripts/robotgo-mcp-sandbox): fail-closed MCP wrapper that strips host `WAYLAND_DISPLAY`/`DISPLAY`, auto-starts empty headless Sway before `agent.NewSession`, and validates policy JSON.
 - [`references/sandbox-policy.json`](references/sandbox-policy.json): strict baseline policy valid with current `robotgo-mcp`.
-- [`references/setup-and-mcp.md`](references/setup-and-mcp.md): read this when installing onto a workstation, wiring MCP host configs, building `robotgo-mcp` with `-tags wayland`, opting into app-identity matchers / `allow_unscoped_focus`, or enabling upcoming policy features (`pointer.move-relative`, hold leases).
+- [`references/setup-and-mcp.md`](references/setup-and-mcp.md): read this when installing onto a workstation, wiring MCP host configs, building `robotgo-mcp` with `-tags wayland`, opting into app-identity matchers / `allow_unscoped_focus` / `pointer.move-relative`, or enabling upcoming policy features (hold leases).
 
 ## 1. Inspect the workstation first
 

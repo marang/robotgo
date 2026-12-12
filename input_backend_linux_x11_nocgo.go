@@ -5,6 +5,7 @@ package robotgo
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -240,6 +241,9 @@ func (backend *x11InputBackend) MoveAbsolute(x, y int, displayID []int) error {
 }
 
 func (backend *x11InputBackend) MoveRelative(x, y int) error {
+	if x < math.MinInt16 || x > math.MaxInt16 || y < math.MinInt16 || y > math.MaxInt16 {
+		return fmt.Errorf("%w: X11 relative delta (%d, %d) exceeds int16 bounds", ErrInputNotApplied, x, y)
+	}
 	return translatePureGoX11Error(backend.core.MoveRelative(x, y))
 }
 

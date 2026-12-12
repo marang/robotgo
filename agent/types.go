@@ -10,7 +10,7 @@ import (
 )
 
 // CatalogSchemaVersion identifies the operation catalog JSON contract.
-const CatalogSchemaVersion = "17"
+const CatalogSchemaVersion = "18"
 
 // ActionProofSchemaVersion identifies the privacy-reduced semantic-action
 // proof contract. Proofs deliberately contain no request or desktop payload.
@@ -21,6 +21,7 @@ type Operation string
 
 const (
 	OperationMove           Operation = "pointer.move"
+	OperationMoveRelative   Operation = "pointer.move-relative"
 	OperationClick          Operation = "pointer.click"
 	OperationScroll         Operation = "pointer.scroll"
 	OperationDrag           Operation = "pointer.drag"
@@ -145,6 +146,20 @@ type MoveAction struct {
 	DisplayID int `json:"display_id"`
 }
 
+// MoveRelativeAction moves the pointer by a relative delta (DX, DY). Because
+// relative motion cannot be constrained to a display rectangle on Wayland, it
+// is an elevated mutation subject to explicit distance, step, duration, and
+// focus-scoping policy bounds. Optional Steps and DurationMillis interpolate
+// the delta across multiple cooperative steps without rounding drift. Optional
+// TargetAppID narrows focus verification to one policy-approved app_id matcher.
+type MoveRelativeAction struct {
+	DX             int    `json:"dx"`
+	DY             int    `json:"dy"`
+	Steps          uint32 `json:"steps,omitempty"`
+	DurationMillis int    `json:"duration_ms,omitempty"`
+	TargetAppID    string `json:"target_app_id,omitempty"`
+}
+
 // ClickAction clicks one validated pointer button.
 type ClickAction struct {
 	Button MouseButton `json:"button"`
@@ -252,6 +267,7 @@ type ActionRequest struct {
 	Operation    Operation                `json:"operation"`
 	Confirmed    bool                     `json:"confirmed,omitempty"`
 	Move         *MoveAction              `json:"move,omitempty"`
+	MoveRelative *MoveRelativeAction      `json:"move_relative,omitempty"`
 	Click        *ClickAction             `json:"click,omitempty"`
 	Scroll       *ScrollAction            `json:"scroll,omitempty"`
 	Drag         *DragAction              `json:"drag,omitempty"`

@@ -46,6 +46,11 @@ var ErrWindowManagerUnavailable = fmt.Errorf(
 	windowbackend.ErrUnsupported,
 )
 
+var (
+	errPropertyMissing = errors.New("X11 property is not set on window")
+	errTitleAbsent     = errors.New("X11 window has no title property")
+)
+
 // Config controls X11 connection selection.
 type Config struct {
 	ResolveDisplay func() (string, error)
@@ -181,6 +186,7 @@ func (system *nativeSystem) WindowText(handle windowbackend.Handle) (string, err
 func windowTextOnConn(conn *xgb.Conn, window xproto.Window) (string, error) {
 	utf8Atom, utf8Err := internAtom(conn, atomUTF8String, true)
 	modernErr := utf8Err
+	modernAbsent := false
 	if utf8Err == nil && utf8Atom != xproto.AtomNone {
 		value, propertyErr := stringProperty(
 			conn,
@@ -192,8 +198,10 @@ func windowTextOnConn(conn *xgb.Conn, window xproto.Window) (string, error) {
 		switch {
 		case propertyErr != nil:
 			modernErr = propertyErr
+			modernAbsent = errors.Is(propertyErr, errPropertyMissing)
 		case value == "":
 			modernErr = fmt.Errorf("X11 property %s is empty", atomWMName)
+			modernAbsent = true
 		case !utf8.ValidString(value):
 			modernErr = fmt.Errorf("X11 property %s is not valid UTF-8", atomWMName)
 		default:
@@ -201,6 +209,7 @@ func windowTextOnConn(conn *xgb.Conn, window xproto.Window) (string, error) {
 		}
 	} else if utf8Err == nil {
 		modernErr = fmt.Errorf("X11 atom %s is unavailable", atomUTF8String)
+		modernAbsent = true
 	}
 	value, legacyErr := stringProperty(
 		conn,
@@ -210,9 +219,19 @@ func windowTextOnConn(conn *xgb.Conn, window xproto.Window) (string, error) {
 		true,
 	)
 	if legacyErr != nil {
+		if modernAbsent && errors.Is(legacyErr, errPropertyMissing) {
+			return "", errors.Join(errTitleAbsent, modernErr, legacyErr)
+		}
 		return "", errors.Join(modernErr, legacyErr)
 	}
 	if value == "" {
+		if modernAbsent {
+			return "", errors.Join(
+				errTitleAbsent,
+				fmt.Errorf("%w: XID %#x has no title", ErrWindowNotFound, window),
+				modernErr,
+			)
+		}
 		return "", errors.Join(
 			fmt.Errorf("%w: XID %#x has no title", ErrWindowNotFound, window),
 			modernErr,
@@ -271,7 +290,8 @@ func (system *nativeSystem) ActiveWindowIdentity() (windowbackend.Handle, string
 		if focusErr != nil {
 			return 0, "", "", errors.Join(activeErr, fmt.Errorf("query X11 input focus: %w", focusErr))
 		}
-		if focus == nil || focus.Focus == xproto.WindowNone || focus.Focus == xu.RootWin() {
+		if focus == nil || focus.Focus == xproto.WindowNone ||
+			focus.Focus == xproto.InputFocusPointerRoot || focus.Focus == xu.RootWin() {
 			return 0, "", "", fmt.Errorf("%w: X11 has no active client window", ErrWindowNotFound)
 		}
 		window = focus.Focus
@@ -284,7 +304,10 @@ func (system *nativeSystem) ActiveWindowIdentity() (windowbackend.Handle, string
 	if err != nil {
 		return 0, "", "", err
 	}
-	title, _ := windowTextOnConn(xu.Conn(), window)
+	title, titleErr := windowTextOnConn(xu.Conn(), window)
+	if titleErr != nil && !errors.Is(titleErr, errTitleAbsent) {
+		return 0, "", "", titleErr
+	}
 	return windowbackend.Handle(window), appID, title, nil
 }
 
@@ -820,7 +843,7 @@ func stringProperty(
 		return "", fmt.Errorf("resolve X11 property %s: %w", name, err)
 	}
 	if property == xproto.AtomNone {
-		return "", fmt.Errorf("X11 property %s is unavailable", name)
+		return "", fmt.Errorf("%w: X11 property %s is unavailable", errPropertyMissing, name)
 	}
 	reply, err := xproto.GetProperty(
 		conn,
@@ -833,6 +856,10 @@ func stringProperty(
 	).Reply()
 	if err != nil {
 		return "", err
+	}
+	if reply != nil && reply.Type == xproto.AtomNone && reply.Format == 0 &&
+		reply.ValueLen == 0 && len(reply.Value) == 0 && reply.BytesAfter == 0 {
+		return "", fmt.Errorf("%w: %s", errPropertyMissing, name)
 	}
 	if reply == nil || reply.Type != propertyType || reply.Format != 8 ||
 		reply.ValueLen != uint32(len(reply.Value)) || reply.BytesAfter != 0 {

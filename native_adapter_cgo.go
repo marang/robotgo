@@ -689,6 +689,10 @@ func nativeCheckedWaylandMove(x, y int) error {
 
 func nativeMoveMouseRelative(x, y int) { C.moveMouseRelative(C.int32_t(x), C.int32_t(y)) }
 
+func nativeMoveMouseRelativeChecked(x, y int) error {
+	return nativeMouseStatusError(C.moveMouseRelativeChecked(C.int32_t(x), C.int32_t(y)), "move pointer relatively")
+}
+
 func nativeMouseLocation() (int, int) {
 	position := C.location()
 	return int(position.x), int(position.y)

@@ -46,6 +46,43 @@ func dragDistance(action DragAction) uint64 {
 	return uint64(math.Ceil(math.Hypot(float64(deltaX), float64(deltaY))))
 }
 
+func relativeMoveDistance(action MoveRelativeAction) uint64 {
+	deltaX := absIntMagnitude(action.DX)
+	deltaY := absIntMagnitude(action.DY)
+	if deltaX > maxAgentRelativeDistance || deltaY > maxAgentRelativeDistance {
+		return maxAgentRelativeDistance + 1
+	}
+	return uint64(math.Ceil(math.Hypot(float64(deltaX), float64(deltaY))))
+}
+
+func relativeMoveSteps(action MoveRelativeAction, maxPolicySteps uint32) int {
+	if action.Steps > 0 {
+		return int(action.Steps)
+	}
+	if action.DurationMillis == 0 {
+		return 1
+	}
+	distance := relativeMoveDistance(action)
+	if distance <= 1 {
+		return 1
+	}
+	limit := uint64(maxAgentRelativeSteps)
+	if maxPolicySteps > 0 && uint64(maxPolicySteps) < limit {
+		limit = uint64(maxPolicySteps)
+	}
+	if distance > limit {
+		return int(limit)
+	}
+	return int(distance)
+}
+
+func interpolateRelativeOffset(total, step, steps int) int {
+	if step >= steps {
+		return total
+	}
+	return int((int64(total) * int64(step)) / int64(steps))
+}
+
 func axisDistance(left, right int) uint64 {
 	if left >= right {
 		return uint64(left) - uint64(right)
@@ -113,6 +150,55 @@ func (s *Session) waitForExecution(ctx context.Context, duration time.Duration) 
 	case <-timer.C:
 		return nil
 	}
+}
+
+func (s *Session) executeMoveRelative(ctx context.Context, action MoveRelativeAction) error {
+	if err := s.executionError(ctx); err != nil {
+		return err
+	}
+	if err := s.verifyActiveFocusGate(action.TargetAppID); err != nil {
+		return err
+	}
+	if err := s.executionError(ctx); err != nil {
+		return err
+	}
+	steps := relativeMoveSteps(action, s.policy.MaxRelativeSteps)
+	interval := time.Duration(0)
+	if steps > 1 && action.DurationMillis > 0 {
+		interval = time.Duration(action.DurationMillis) * time.Millisecond / time.Duration(steps-1)
+	}
+	prevX, prevY := 0, 0
+	dispatched := false
+	for step := 1; step <= steps; step++ {
+		var err error
+		if step == 1 {
+			err = s.executionError(ctx)
+		} else {
+			err = s.waitForExecution(ctx, interval)
+		}
+		if err != nil {
+			if !dispatched {
+				return err
+			}
+			return errors.Join(errPartialAction, err)
+		}
+		targetX := interpolateRelativeOffset(action.DX, step, steps)
+		targetY := interpolateRelativeOffset(action.DY, step, steps)
+		stepDX := targetX - prevX
+		stepDY := targetY - prevY
+		prevX, prevY = targetX, targetY
+		if stepDX == 0 && stepDY == 0 {
+			continue
+		}
+		if err := s.driver.MoveRelativeImmediate(stepDX, stepDY); err != nil {
+			if !dispatched && (errors.Is(err, robotgo.ErrNotSupported) || errors.Is(err, robotgo.ErrInputNotApplied)) {
+				return err
+			}
+			return errors.Join(errPartialAction, err)
+		}
+		dispatched = true
+	}
+	return nil
 }
 
 func (s *Session) executeScroll(ctx context.Context, action ScrollAction) error {

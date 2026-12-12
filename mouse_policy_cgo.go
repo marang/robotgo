@@ -138,27 +138,45 @@ func moveE(x, y int, applyDelay bool, displayId ...int) error {
 // MoveRelativeE moves the mouse by a relative delta and reports backend
 // availability errors.
 func MoveRelativeE(x, y int) error {
+	return moveRelativeE(x, y, true)
+}
+
+func moveRelativeImmediateE(x, y int) error {
+	return moveRelativeE(x, y, false)
+}
+
+func moveRelativeE(x, y int, applyDelay bool) error {
 	if runtime.GOOS != "linux" {
-		return MoveE(MoveArgs(x, y))
+		if applyDelay {
+			return MoveE(MoveArgs(x, y))
+		}
+		return fmt.Errorf("%w: native relative pointer movement is unavailable on %s", ErrNotSupported, runtime.GOOS)
 	}
 	unlockMouse := lockLinuxMouse()
 	defer unlockMouse()
 	server := selectedDisplayServer()
 	ready, nativeErr := runNativeMouseOperation(server, func() error {
-		dx, dy := moveScaleLocked(x, y)
-		nativeMoveMouseRelative(dx, dy)
-		return nil
+		dx, dy := x, y
+		if applyDelay {
+			dx, dy = moveScaleLocked(x, y)
+		}
+		return nativeMoveMouseRelativeChecked(dx, dy)
 	})
 	if nativeErr != nil {
 		if shouldTryRemoteDesktopAfterNative(server, ready, nativeErr) {
 			used, err := tryRemoteDesktopMoveRelative(x, y)
 			if used {
-				return finishRemoteDesktopMouseEvent(err, 0)
+				if applyDelay {
+					return finishRemoteDesktopMouseEvent(err, 0)
+				}
+				return err
 			}
 		}
 		return nativeErr
 	}
-	MilliSleep(currentMouseDelay())
+	if applyDelay {
+		MilliSleep(currentMouseDelay())
+	}
 	return nil
 }
 

@@ -99,6 +99,10 @@ func policySupportsFocusGate(policy Policy) bool {
 		hasAllowedProcessWindow(policy)
 }
 
+func policySupportsActiveFocusGate(policy Policy) bool {
+	return policy.AllowUnscopedFocus || len(policy.allowAppWindow) > 0
+}
+
 func supportsProcessTargetedKeyChord(capabilities robotgo.RuntimeCapabilities) bool {
 	if !capabilities.Keyboard.Available {
 		return false
@@ -133,15 +137,40 @@ func supportsActiveAppID(capabilities robotgo.RuntimeCapabilities) bool {
 	}
 }
 
+func supportsNativeRelativePointer(capabilities robotgo.RuntimeCapabilities) bool {
+	if !capabilities.Mouse.Available {
+		return false
+	}
+	switch capabilities.Runtime.GOOS {
+	case goOSLinux:
+		switch capabilities.Mouse.Backend {
+		case agentMouseBackendWaylandVirtualPointer,
+			agentMouseBackendPortalRemoteDesktop,
+			agentMouseBackendX11,
+			agentInputPureGoX11:
+			return true
+		default:
+			return false
+		}
+	case "":
+		return true
+	default:
+		return false
+	}
+}
+
 func focusScopeModesForPolicy(
 	policy Policy,
 	capabilities robotgo.RuntimeCapabilities,
+	inputAvailable bool,
+	allowProcessTarget bool,
+	policyAllowed bool,
 ) []FocusScopeMode {
-	if !capabilities.Keyboard.Available {
+	if !inputAvailable {
 		return nil
 	}
 	modes := make([]FocusScopeMode, 0, 3)
-	if hasAllowedProcessWindow(policy) && supportsProcessTargetedKeyChord(capabilities) {
+	if allowProcessTarget && hasAllowedProcessWindow(policy) {
 		modes = append(modes, FocusScopeProcess)
 	}
 	if len(policy.allowAppWindow) > 0 && supportsActiveAppID(capabilities) {
@@ -150,15 +179,61 @@ func focusScopeModesForPolicy(
 	if policy.AllowUnscopedFocus {
 		modes = append(modes, FocusScopeUnscoped)
 	}
-	if len(modes) == 0 && !policy.AllowUnscopedFocus && len(policy.allowAppWindow) == 0 &&
-		supportsProcessTargetedKeyChord(capabilities) {
-		modes = append(modes, FocusScopeProcess)
+	hasExplicitScope := policy.AllowUnscopedFocus ||
+		len(policy.allowAppWindow) > 0 ||
+		(hasAllowedProcessWindow(policy) && (allowProcessTarget || policyAllowed))
+	if len(modes) == 0 && !hasExplicitScope {
+		if allowProcessTarget {
+			modes = append(modes, FocusScopeProcess)
+		}
+		if supportsActiveAppID(capabilities) {
+			modes = append(modes, FocusScopeAppID)
+		}
 	}
 	return modes
 }
 
 func hasFocusScopeMode(modes []FocusScopeMode, want FocusScopeMode) bool {
 	return slices.Contains(modes, want)
+}
+
+// authorizeActiveFocusTarget checks whether the session policy authorizes an
+// active-focus-gated operation (such as pointer.move-relative or hold leases)
+// with an optional targetAppID selector narrowing policy.AllowedWindows.
+func (s *Session) authorizeActiveFocusTarget(targetAppID string) error {
+	if targetAppID != "" {
+		if !validWindowAppID(targetAppID) || len(s.policy.allowAppWindow) == 0 {
+			return ErrPolicyDenied
+		}
+		for _, candidate := range s.policy.allowAppWindow {
+			if candidate.AppID == targetAppID {
+				return nil
+			}
+		}
+		return ErrPolicyDenied
+	}
+	if len(s.policy.allowAppWindow) > 0 || s.policy.AllowUnscopedFocus {
+		return nil
+	}
+	return ErrPolicyDenied
+}
+
+// verifyActiveFocusGate validates the live active window against policy app
+// matchers (optionally narrowed to targetAppID) or explicit AllowUnscopedFocus.
+func (s *Session) verifyActiveFocusGate(targetAppID string) error {
+	if targetAppID != "" {
+		if err := s.authorizeActiveFocusTarget(targetAppID); err != nil {
+			return err
+		}
+		return s.verifyActiveAppWindow(targetAppID)
+	}
+	if len(s.policy.allowAppWindow) > 0 {
+		return s.verifyActiveAppWindow("")
+	}
+	if s.policy.AllowUnscopedFocus {
+		return nil
+	}
+	return ErrPolicyDenied
 }
 
 // authorizeFocusTarget checks whether the session policy authorizes a
@@ -204,7 +279,7 @@ func (s *Session) verifyFocusGate(targetPID int) error {
 		return nil
 	}
 	if len(s.policy.allowAppWindow) > 0 {
-		return s.verifyActiveAppWindow()
+		return s.verifyActiveAppWindow("")
 	}
 	if s.policy.AllowUnscopedFocus {
 		return nil
@@ -212,12 +287,15 @@ func (s *Session) verifyFocusGate(targetPID int) error {
 	return ErrPolicyDenied
 }
 
-func (s *Session) verifyActiveAppWindow() error {
+func (s *Session) verifyActiveAppWindow(onlyAppID string) error {
 	identity, err := s.driver.ActiveWindowIdentity()
 	if err != nil {
 		return err
 	}
 	for _, candidate := range s.policy.allowAppWindow {
+		if onlyAppID != "" && candidate.AppID != onlyAppID {
+			continue
+		}
 		if candidate.AppID != identity.AppID {
 			continue
 		}

@@ -1403,7 +1403,13 @@ Policies can also configure `title_match` (`"exact"`, `"prefix"`, or
 sessions (such as a headless Sway sandbox) or compositors without active-window
 queries, policies can explicitly set `"allow_unscoped_focus": true` (default
 `false`, mutually exclusive with app-identity matchers) to allow focus-gated
-chords without a numeric `target_pid`.
+chords without a numeric `target_pid` and unscoped relative pointer movement
+(`pointer.move-relative`). Relative pointer movement is classified as
+`elevated-mutation` (requiring confirmation, finite `max_relative_distance`,
+`max_relative_steps`, and `max_relative_duration_ms` bounds, plus either
+app-identity `allowed_windows` or `allow_unscoped_focus`) and supports direct
+single-step deltas as well as interpolated multi-step motion without rounding
+drift via `MoveRelativeImmediateE`.
 
 Semantic inspection is separately deny-by-default. A policy must identify the
 exact allowed window title, roles, and properties and set every hard bound:

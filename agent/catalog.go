@@ -7,9 +7,12 @@ import (
 )
 
 const (
-	agentWindowBackendSway     = "sway"
-	agentWindowBackendHyprland = "hyprland"
-	agentInputPureGoX11        = "pure-go-x11"
+	agentWindowBackendSway                 = "sway"
+	agentWindowBackendHyprland             = "hyprland"
+	agentInputPureGoX11                    = "pure-go-x11"
+	agentMouseBackendWaylandVirtualPointer = "wayland-virtual-pointer"
+	agentMouseBackendPortalRemoteDesktop   = "portal-remote-desktop"
+	agentMouseBackendX11                   = "x11"
 )
 
 func buildCatalog(policy Policy, capabilities robotgo.RuntimeCapabilities) OperationCatalog {
@@ -34,6 +37,7 @@ func buildCatalogWithTraceExport(
 			findColorCapability(policy, capabilities),
 			waitColorCapability(policy, capabilities),
 			operationCapability(OperationMove, policy, capabilities.Mouse),
+			moveRelativeCapability(policy, capabilities),
 			operationCapability(OperationClick, policy, capabilities.Mouse),
 			scrollCapability(policy, capabilities),
 			elevatedCooperativeOperationCapability(OperationDrag, policy, capabilities.Mouse),
@@ -224,6 +228,43 @@ func inspectUICapability(policy Policy, capabilities robotgo.RuntimeCapabilities
 	}
 }
 
+func moveRelativeCapability(policy Policy, capabilities robotgo.RuntimeCapabilities) OperationCapability {
+	feature, modes := moveRelativeFeatureForPolicy(policy, capabilities)
+	capability := elevatedCooperativeOperationCapability(OperationMoveRelative, policy, feature)
+	capability.FocusScopeModes = modes
+	capability.WindowTitleMatchModes = append([]WindowTitleMatchMode(nil), allWindowTitleMatchModes...)
+	capability.UnscopedFocusAllowed = policy.AllowUnscopedFocus
+	return capability
+}
+
+func moveRelativeFeatureForPolicy(
+	policy Policy,
+	capabilities robotgo.RuntimeCapabilities,
+) (robotgo.FeatureCapability, []FocusScopeMode) {
+	if !capabilities.Mouse.Available {
+		return capabilities.Mouse, nil
+	}
+	if !supportsNativeRelativePointer(capabilities) {
+		feature := capabilities.Mouse
+		feature.Available = false
+		feature.Reason = robotgo.ErrNotSupported.Error() +
+			": native relative pointer movement is unavailable on the selected mouse backend"
+		feature.Notes = "pointer.move-relative requires a native relative pointer backend (Linux Wayland virtual pointer, RemoteDesktop portal, or X11 XTEST)"
+		return feature, nil
+	}
+	_, policyAllowed := policy.allowOperation[OperationMoveRelative]
+	modes := focusScopeModesForPolicy(policy, capabilities, capabilities.Mouse.Available, false, policyAllowed)
+	if len(modes) > 0 {
+		return capabilities.Mouse, modes
+	}
+	feature := capabilities.Mouse
+	feature.Available = false
+	feature.Reason = robotgo.ErrNotSupported.Error() +
+		": active-window app-identity verification is unavailable on the selected backend"
+	feature.Notes = "use Sway, Hyprland, or X11 for active-window app_id/WM_CLASS matching, or opt in to allow_unscoped_focus in an isolated session"
+	return feature, nil
+}
+
 func keyChordCapability(policy Policy, capabilities robotgo.RuntimeCapabilities) OperationCapability {
 	feature, modes := keyChordFeatureForPolicy(policy, capabilities)
 	capability := elevatedCooperativeOperationCapability(OperationKeyChord, policy, feature)
@@ -240,7 +281,14 @@ func keyChordFeatureForPolicy(
 	if !capabilities.Keyboard.Available {
 		return capabilities.Keyboard, nil
 	}
-	modes := focusScopeModesForPolicy(policy, capabilities)
+	_, policyAllowed := policy.allowOperation[OperationKeyChord]
+	modes := focusScopeModesForPolicy(
+		policy,
+		capabilities,
+		capabilities.Keyboard.Available,
+		supportsProcessTargetedKeyChord(capabilities),
+		policyAllowed,
+	)
 	if len(modes) > 0 {
 		return capabilities.Keyboard, modes
 	}
@@ -264,7 +312,7 @@ func keyChordFeature(capabilities robotgo.RuntimeCapabilities) robotgo.FeatureCa
 		feature.Available = false
 		feature.Reason = robotgo.ErrNotSupported.Error() +
 			": Linux keyboard input cannot bind a chord to an allowed process"
-		feature.Notes = "X11 and Wayland inject into global focus; use a backend with process-targeted keyboard injection"
+		feature.Notes = "X11 and Wayland inject into global focus; configure app_id/WM_CLASS window matchers (Sway, Hyprland, X11) or opt in to allow_unscoped_focus in an isolated session"
 		return feature
 	}
 	if capabilities.Runtime.GOOS == "windows" {

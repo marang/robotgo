@@ -24,24 +24,24 @@ func main() {
 func run() (returnErr error) {
 	act := flag.Bool("act", false, "execute the action; default is dry-run")
 	confirm := flag.Bool("confirm", false, "confirm the selected action")
-	operationName := flag.String("operation", "scroll", "scroll, drag, chord, or activate")
+	operationName := flag.String("operation", "scroll", "scroll, drag, move-relative, chord, or activate")
 	displayID := flag.Int("display", 0, "explicit display ID")
 	x := flag.Int("x", 0, "scroll target or drag start x")
 	y := flag.Int("y", 0, "scroll target or drag start y")
 	endX := flag.Int("end-x", 10, "drag end x")
 	endY := flag.Int("end-y", 10, "drag end y")
-	deltaX := flag.Int("delta-x", 0, "horizontal scroll delta per event")
-	deltaY := flag.Int("delta-y", 1, "vertical scroll delta per event")
-	events := flag.Uint("events", 1, "scroll event count")
-	duration := flag.Int("duration-ms", 100, "drag duration in milliseconds")
+	deltaX := flag.Int("delta-x", 0, "scroll or move-relative horizontal delta")
+	deltaY := flag.Int("delta-y", 1, "scroll or move-relative vertical delta")
+	events := flag.Uint("events", 1, "scroll event count or move-relative step count")
+	duration := flag.Int("duration-ms", 100, "drag or interpolated move-relative duration in milliseconds")
 	key := flag.String("key", "c", "canonical chord key")
 	modifiers := flag.String("modifiers", "control", "comma-separated alt,control,meta,shift modifiers")
 	windowTarget := flag.Int("window-target", 0, "positive process ID or native handle")
 	windowKind := flag.String("window-kind", "process", "process or handle")
-	windowAppID := flag.String("window-app-id", "", "Wayland app_id / XWayland class / X11 WM_CLASS for active-window chord scoping")
-	windowTitle := flag.String("window-title", "", "expected live window title (optional for app-id chord scoping)")
+	windowAppID := flag.String("window-app-id", "", "Wayland app_id / XWayland class / X11 WM_CLASS for active-window focus scoping")
+	windowTitle := flag.String("window-title", "", "expected live window title (optional for app-id focus scoping)")
 	titleMatch := flag.String("title-match", "", "title match mode: exact (default), prefix, or contains")
-	allowUnscopedFocus := flag.Bool("allow-unscoped-focus", false, "explicitly allow focus-gated chords without a window matcher")
+	allowUnscopedFocus := flag.Bool("allow-unscoped-focus", false, "explicitly allow focus-gated operations without a window matcher")
 	flag.Parse()
 
 	operation, request, policy, err := actionConfiguration(actionFlags{
@@ -155,6 +155,55 @@ func actionConfiguration(flags actionFlags) (
 				EndX: flags.endX, EndY: flags.endY,
 				DisplayID: flags.displayID, Button: agent.MouseButtonLeft,
 				DurationMillis: flags.duration,
+			},
+		}, policy, nil
+	case "move-relative":
+		matchMode, err := parseTitleMatch(flags.titleMatch)
+		if err != nil {
+			return "", agent.ActionRequest{}, agent.Policy{}, err
+		}
+		if flags.allowUnscopedFocus && flags.windowAppID != "" {
+			return "", agent.ActionRequest{}, agent.Policy{},
+				fmt.Errorf("allow-unscoped-focus and window-app-id are mutually exclusive")
+		}
+		if flags.allowUnscopedFocus && (flags.windowTitle != "" || flags.titleMatch != "") {
+			return "", agent.ActionRequest{}, agent.Policy{},
+				fmt.Errorf("window-title and title-match cannot be combined with allow-unscoped-focus")
+		}
+		steps := uint32(flags.events)
+		if steps == 0 {
+			steps = 1
+		}
+		duration := flags.duration
+		if duration < 0 {
+			return "", agent.ActionRequest{}, agent.Policy{}, fmt.Errorf("duration-ms must be non-negative")
+		}
+		if steps == 1 {
+			duration = 0
+		}
+		maxDuration := duration
+		if maxDuration == 0 {
+			maxDuration = 1_000
+		}
+		policy.AllowedOperations = []agent.Operation{agent.OperationMoveRelative}
+		policy.MaxRelativeDistance = 10_000
+		policy.MaxRelativeSteps = steps
+		policy.MaxRelativeDurationMillis = maxDuration
+		if flags.allowUnscopedFocus {
+			policy.AllowUnscopedFocus = true
+		} else if flags.windowAppID != "" {
+			policy.AllowedWindows = []agent.WindowTarget{{
+				Kind:          agent.WindowTargetApp,
+				AppID:         flags.windowAppID,
+				ExpectedTitle: flags.windowTitle,
+				TitleMatch:    matchMode,
+			}}
+		}
+		return agent.OperationMoveRelative, agent.ActionRequest{
+			MoveRelative: &agent.MoveRelativeAction{
+				DX: flags.deltaX, DY: flags.deltaY,
+				Steps: steps, DurationMillis: duration,
+				TargetAppID: flags.windowAppID,
 			},
 		}, policy, nil
 	case "chord":

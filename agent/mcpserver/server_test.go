@@ -1608,3 +1608,63 @@ func TestActAcceptsKeyChordWithoutTargetPIDOverMCP(t *testing.T) {
 		t.Fatalf("received key_chord request = %+v", received)
 	}
 }
+
+func TestActAcceptsMoveRelativeOverMCP(t *testing.T) {
+	var received agent.ActionRequest
+	fake := &fakeSession{
+		catalog: agent.OperationCatalog{
+			SchemaVersion: agent.CatalogSchemaVersion,
+			Operations: []agent.OperationCapability{{
+				Operation:            agent.OperationMoveRelative,
+				Available:            true,
+				PolicyAllowed:        true,
+				Risk:                 agent.RiskElevatedMutation,
+				ConfirmationRequired: true,
+				Cancellation:         agent.CancellationCooperative,
+				FocusScopeModes:      []agent.FocusScopeMode{agent.FocusScopeAppID},
+				UnscopedFocusAllowed: false,
+			}},
+		},
+		executeFunc: func(_ context.Context, request agent.ActionRequest) (agent.ActionResult, error) {
+			received = request
+			return agent.ActionResult{
+				ActionID: "action-rel-1", Operation: request.Operation, Status: agent.ActionSucceeded,
+			}, nil
+		},
+	}
+	client := connectProtocol(t, newProtocolServer(t, fake))
+
+	capResult := callTool(t, client, ToolCapabilities, map[string]any{})
+	capOutput := decodeOutput[CapabilitiesOutput](t, capResult)
+	if capResult.IsError || capOutput.Catalog.SchemaVersion != agent.CatalogSchemaVersion ||
+		len(capOutput.Catalog.Operations) != 1 ||
+		capOutput.Catalog.Operations[0].Operation != agent.OperationMoveRelative ||
+		capOutput.Catalog.Operations[0].Risk != agent.RiskElevatedMutation {
+		t.Fatalf("capabilities output = %+v", capOutput)
+	}
+
+	actResult := callTool(t, client, ToolAct, map[string]any{
+		"mode": "execute",
+		"request": map[string]any{
+			"operation": "pointer.move-relative",
+			"confirmed": true,
+			"move_relative": map[string]any{
+				"dx":            48,
+				"dy":            -24,
+				"steps":         6,
+				"duration_ms":   120,
+				"target_app_id": "blender",
+			},
+		},
+	})
+	actOutput := decodeOutput[ActOutput](t, actResult)
+	if actResult.IsError || actOutput.Result == nil || actOutput.Result.Status != agent.ActionSucceeded {
+		t.Fatalf("move-relative MCP result = %+v (raw=%s)", actOutput, serializedResult(t, actResult))
+	}
+	if received.MoveRelative == nil || received.MoveRelative.DX != 48 ||
+		received.MoveRelative.DY != -24 || received.MoveRelative.Steps != 6 ||
+		received.MoveRelative.DurationMillis != 120 ||
+		received.MoveRelative.TargetAppID != "blender" {
+		t.Fatalf("received move_relative request = %+v", received)
+	}
+}

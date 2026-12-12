@@ -721,17 +721,37 @@ func moveE(x, y int, applyDelay bool, displayID ...int) error {
 }
 func MoveRelative(x, y int) { _ = MoveRelativeE(x, y) }
 func MoveRelativeE(x, y int) error {
+	return moveRelativeE(x, y, true)
+}
+
+// MoveRelativeImmediateE moves the mouse by a relative delta without applying
+// the configured post-move delay. It requires a native relative pointer
+// backend and returns ErrNotSupported on emulated-absolute platforms.
+func MoveRelativeImmediateE(x, y int) error {
+	if runtime.GOOS != "linux" {
+		return fmt.Errorf("%w: native relative pointer movement is unavailable on %s", ErrNotSupported, runtime.GOOS)
+	}
+	return moveRelativeE(x, y, false)
+}
+
+func moveRelativeE(x, y int, applyDelay bool) error {
 	used, err := withPureGoInputBackend(func(backend pureGoInputBackend) error {
 		return backend.MoveRelative(x, y)
 	})
 	if used {
-		return finishNonCGOMouseEvent(err, 0)
+		if applyDelay {
+			return finishNonCGOMouseEvent(err, 0)
+		}
+		return err
 	}
 	used, err = tryRemoteDesktopMoveRelative(x, y)
 	if !used {
 		return ErrNotSupported
 	}
-	return finishRemoteDesktopMouseEvent(err, 0)
+	if applyDelay {
+		return finishRemoteDesktopMouseEvent(err, 0)
+	}
+	return err
 }
 
 // Deprecated: use [MoveSmoothE] to report input errors.

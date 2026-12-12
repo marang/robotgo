@@ -25,9 +25,12 @@ func extendedActionPolicy(operations ...Operation) Policy {
 		MaxActions:              10,
 		MaxScrollEvents:         4,
 		MaxScrollDistance:       100,
-		MaxDragDistance:         100,
-		MaxDragDurationMillis:   2_000,
-		MaxChordKeys:            3,
+		MaxDragDistance:           100,
+		MaxDragDurationMillis:     2_000,
+		MaxRelativeDistance:       500,
+		MaxRelativeSteps:          60,
+		MaxRelativeDurationMillis: 2_000,
+		MaxChordKeys:              3,
 		MinActionIntervalMillis: 1,
 		SessionTimeoutMillis:    10_000,
 	}
@@ -39,7 +42,7 @@ func TestExtendedOperationsAreDeniedByDefault(t *testing.T) {
 		MaxObservations:   1,
 	}, &fakeDriver{})
 	for _, operation := range []Operation{
-		OperationScroll, OperationDrag, OperationKeyChord, OperationActivate,
+		OperationMoveRelative, OperationScroll, OperationDrag, OperationKeyChord, OperationActivate,
 	} {
 		capability, ok := session.capability(operation)
 		if !ok {
