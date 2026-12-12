@@ -10,7 +10,7 @@ overlap_policy: skip
 max_active_steps: 1
 hist_retention_days: 14
 artifacts:
-  enabled: false
+  enabled: true
 params:
   type: object
   properties:
@@ -68,7 +68,7 @@ steps:
           - -euo
           - pipefail
           - -c
-          - bash scripts/ci.sh security
+          - bash scripts/ci.sh security-report
       host:
         Binds: ["${context.paths.work_dir}:/w:rw,Z"]
         UsernsMode: keep-id
@@ -81,3 +81,95 @@ steps:
           /tmp: rw,nosuid,nodev,size=1g
         CapDrop: [ALL]
         SecurityOpt: [no-new-privileges]
+    stdout:
+      artifact: security/scan.json-stream
+    output: SECURITY_SCAN
+  - id: classify_security
+    depends: [security]
+    action: js.run
+    with:
+      input:
+        stream: ${env.SECURITY_SCAN}
+        commit: ${checkout.output.source.commit}
+        scans: 1
+      script: |
+        const raw = input.stream;
+        if (typeof raw !== "string" || raw.length > 2 * 1024 * 1024) throw new Error("Invalid scan output size");
+        const messages = [];
+        let start = -1, depth = 0, quoted = false, escaped = false;
+        for (let i = 0; i < raw.length; i++) {
+          const ch = raw[i];
+          if (start === -1) {
+            if (/\s/.test(ch)) continue;
+            if (ch !== "{") throw new Error("Invalid scan output");
+            start = i;
+          }
+          if (quoted) {
+            if (escaped) escaped = false;
+            else if (ch === "\\") escaped = true;
+            else if (ch === '"') quoted = false;
+          } else if (ch === '"') {
+            quoted = true;
+          } else if (ch === "{") {
+            depth++;
+          } else if (ch === "}" && --depth === 0) {
+            messages.push(JSON.parse(raw.slice(start, i + 1)));
+            start = -1;
+          }
+        }
+        const end = messages.pop();
+        if (start !== -1 || end?.maintenance_complete !== true) throw new Error("Incomplete scan output");
+        let completed = 0, sawConfig = false, sawSBOM = false;
+        const advisories = new Set();
+        for (const message of messages) {
+          if (Object.keys(message).length !== 1) throw new Error("Invalid govulncheck message");
+          if (message.config) {
+            if (sawConfig && !sawSBOM) throw new Error("Incomplete govulncheck scan");
+            const {protocol_version, scan_mode, scan_level} = message.config;
+            if (protocol_version !== "v1.0.0" || scan_mode !== "source" || scan_level !== "symbol") {
+              throw new Error("Unexpected govulncheck scope");
+            }
+            sawConfig = true;
+            sawSBOM = false;
+          } else if (message.SBOM) {
+            if (!sawConfig || sawSBOM || !message.SBOM.roots?.length || !message.SBOM.modules?.length) {
+              throw new Error("Missing govulncheck coverage");
+            }
+            sawSBOM = true;
+            completed++;
+          } else if (message.finding) {
+            if (!sawConfig || !/^GO-\d{4}-\d{4,}$/.test(message.finding.osv) || !message.finding.trace?.length) {
+              throw new Error("Invalid govulncheck finding");
+            }
+            if (message.finding.trace[0]?.function) advisories.add(message.finding.osv);
+          } else if (!message.osv && !message.progress) {
+            throw new Error("Unknown govulncheck message");
+          }
+        }
+        if (!sawSBOM || completed !== input.scans) throw new Error("Missing scanner scope");
+        if (!/^(?!0{40})[a-f0-9]{40}$/.test(input.commit)) throw new Error("Invalid scan revision");
+        const ids = [...advisories].sort();
+        return {commit: input.commit, advisories: ids, evidence: [
+          `main:${input.commit}`, `count:${ids.length}`, ...ids
+        ]};
+    stdout:
+      artifact: security/report.json
+    output:
+      report:
+        from: stdout
+        decode: json
+  - id: security_evidence
+    depends: [classify_security]
+    preconditions:
+    - condition: ${params.commit}
+      expected: main
+    foreach:
+      items: ${classify_security.output.report.evidence}
+      as: evidence
+      key: ${foreach.evidence}
+      steps:
+      - id: record
+        action: js.run
+        with:
+          script: |
+            return true;
