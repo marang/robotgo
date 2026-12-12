@@ -5,6 +5,7 @@ package robotgo
 import (
 	"context"
 	"errors"
+	"math"
 	"reflect"
 	"sync"
 	"testing"
@@ -490,5 +491,41 @@ func TestMoveRelativeImmediateSkipsMouseDelayOnRemoteDesktopPortal(t *testing.T)
 	events, _ := session.snapshot()
 	if len(events) != 1 || events[0] != "motion:9:-4" {
 		t.Fatalf("portal events = %v, want [motion:9:-4]", events)
+	}
+}
+
+func TestValidateNativeRelativeDeltaBounds(t *testing.T) {
+	tests := []struct {
+		name    string
+		server  DisplayServer
+		dx, dy  int
+		wantErr bool
+	}{
+		{name: "x11 max int16", server: DisplayServerX11, dx: math.MaxInt16, dy: math.MinInt16},
+		{name: "x11 dx overflow", server: DisplayServerX11, dx: math.MaxInt16 + 1, dy: 0, wantErr: true},
+		{name: "x11 dy underflow", server: DisplayServerX11, dx: 0, dy: math.MinInt16 - 1, wantErr: true},
+		{name: "wayland max wl_fixed", server: DisplayServerWayland, dx: maxWaylandFixedInt, dy: minWaylandFixedInt},
+		{name: "wayland dx overflow", server: DisplayServerWayland, dx: maxWaylandFixedInt + 1, dy: 0, wantErr: true},
+		{name: "wayland dy underflow", server: DisplayServerWayland, dx: 0, dy: minWaylandFixedInt - 1, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateNativeRelativeDelta(tc.server, tc.dx, tc.dy)
+			if tc.wantErr {
+				if !errors.Is(err, ErrInputNotApplied) {
+					t.Fatalf("validateNativeRelativeDelta(%v, %d, %d) = %v, want ErrInputNotApplied", tc.server, tc.dx, tc.dy, err)
+				}
+				if shouldTryRemoteDesktopAfterNative(tc.server, true, err) {
+					t.Fatalf("out-of-range delta should not fall back to RemoteDesktop when native backend is ready")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("validateNativeRelativeDelta(%v, %d, %d) unexpected error: %v", tc.server, tc.dx, tc.dy, err)
+			}
+		})
+	}
+	if err := nativeMoveMouseRelativeChecked(math.MaxInt32+1, 0); !errors.Is(err, ErrInputNotApplied) {
+		t.Fatalf("nativeMoveMouseRelativeChecked int32 overflow = %v, want ErrInputNotApplied", err)
 	}
 }

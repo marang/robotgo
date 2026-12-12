@@ -5,6 +5,7 @@ package robotgo
 import (
 	"errors"
 	"fmt"
+	"math"
 	"runtime"
 	"time"
 
@@ -145,6 +146,25 @@ func moveRelativeImmediateE(x, y int) error {
 	return moveRelativeE(x, y, false)
 }
 
+const (
+	minWaylandFixedInt = math.MinInt32 / 256
+	maxWaylandFixedInt = math.MaxInt32 / 256
+)
+
+func validateNativeRelativeDelta(server DisplayServer, dx, dy int) error {
+	switch server {
+	case DisplayServerX11:
+		if dx < math.MinInt16 || dx > math.MaxInt16 || dy < math.MinInt16 || dy > math.MaxInt16 {
+			return fmt.Errorf("%w: X11 relative pointer delta (%d, %d) exceeds int16 bounds", ErrInputNotApplied, dx, dy)
+		}
+	case DisplayServerWayland:
+		if dx < minWaylandFixedInt || dx > maxWaylandFixedInt || dy < minWaylandFixedInt || dy > maxWaylandFixedInt {
+			return fmt.Errorf("%w: Wayland relative pointer delta (%d, %d) exceeds wl_fixed_t bounds", ErrInputNotApplied, dx, dy)
+		}
+	}
+	return nil
+}
+
 func moveRelativeE(x, y int, applyDelay bool) error {
 	if runtime.GOOS != "linux" {
 		if applyDelay {
@@ -159,6 +179,9 @@ func moveRelativeE(x, y int, applyDelay bool) error {
 		dx, dy := x, y
 		if applyDelay {
 			dx, dy = moveScaleLocked(x, y)
+		}
+		if err := validateNativeRelativeDelta(server, dx, dy); err != nil {
+			return err
 		}
 		return nativeMoveMouseRelativeChecked(dx, dy)
 	})

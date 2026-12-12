@@ -652,6 +652,10 @@ int moveMouseRelativeChecked(int32_t dx, int32_t dy) {
 #if defined(IS_LINUX)
 #ifdef ROBOTGO_USE_WAYLAND
 	if (robotgo_wayland_mouse_backend_selected()) {
+		if (dx < INT32_MIN / 256 || dx > INT32_MAX / 256 ||
+		    dy < INT32_MIN / 256 || dy > INT32_MAX / 256) {
+			return ROBOTGO_MOUSE_INVALID;
+		}
 		if (!rg_init_wayland()) { return ROBOTGO_MOUSE_NO_DISPLAY; }
 		if (!rg_wl_vptr || !rg_wl_display || !rg_wl_endpoint_matches(true)) {
 			return ROBOTGO_MOUSE_NO_DISPLAY;
@@ -669,6 +673,9 @@ int moveMouseRelativeChecked(int32_t dx, int32_t dy) {
 	}
 #endif
 #if !defined(DISPLAY_SERVER_WAYLAND)
+	if (dx < INT16_MIN || dx > INT16_MAX || dy < INT16_MIN || dy > INT16_MAX) {
+		return ROBOTGO_MOUSE_INVALID;
+	}
 	Display *d = XGetMainDisplay();
 	if (!d) { return ROBOTGO_MOUSE_NO_DISPLAY; }
 	if (!XTestFakeRelativeMotionEvent(d, dx, dy, CurrentTime)) {

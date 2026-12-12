@@ -50,6 +50,7 @@ import "C"
 import (
 	"errors"
 	"fmt"
+	"math"
 	"runtime"
 	"time"
 	"unsafe"
@@ -690,6 +691,9 @@ func nativeCheckedWaylandMove(x, y int) error {
 func nativeMoveMouseRelative(x, y int) { C.moveMouseRelative(C.int32_t(x), C.int32_t(y)) }
 
 func nativeMoveMouseRelativeChecked(x, y int) error {
+	if x < math.MinInt32 || x > math.MaxInt32 || y < math.MinInt32 || y > math.MaxInt32 {
+		return fmt.Errorf("%w: native relative pointer delta (%d, %d) exceeds int32 bounds", ErrInputNotApplied, x, y)
+	}
 	return nativeMouseStatusError(C.moveMouseRelativeChecked(C.int32_t(x), C.int32_t(y)), "move pointer relatively")
 }
 

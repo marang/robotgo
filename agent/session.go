@@ -1032,6 +1032,7 @@ func (s *Session) execute(ctx context.Context, request ActionRequest) (*HoldLeas
 func (s *Session) executeAuthorized(ctx context.Context, request ActionRequest) (*HoldLease, error) {
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
+	s.expireDueHoldsLocked(s.now())
 	if s.inputTainted {
 		return nil, ErrInputCleanup
 	}

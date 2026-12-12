@@ -136,10 +136,13 @@ func (s *Session) executionError(ctx context.Context) error {
 	return nil
 }
 
-func (s *Session) waitForExecution(ctx context.Context, duration time.Duration) error {
+func (s *Session) waitForExecution(ctx context.Context, duration time.Duration, requireHoldID string) error {
 	s.expireDueHoldsLocked(s.now())
 	if s.inputTainted {
 		return ErrInputCleanup
+	}
+	if err := s.validateRequiredHoldLocked(requireHoldID); err != nil {
+		return err
 	}
 	if duration <= 0 {
 		return s.executionError(ctx)
@@ -150,6 +153,9 @@ func (s *Session) waitForExecution(ctx context.Context, duration time.Duration) 
 		s.expireDueHoldsLocked(now)
 		if s.inputTainted {
 			return ErrInputCleanup
+		}
+		if err := s.validateRequiredHoldLocked(requireHoldID); err != nil {
+			return err
 		}
 		remaining := deadline.Sub(now)
 		if remaining <= 0 {
@@ -200,7 +206,7 @@ func (s *Session) executeMoveRelative(ctx context.Context, action MoveRelativeAc
 		if step == 1 {
 			err = s.executionError(ctx)
 		} else {
-			err = s.waitForExecution(ctx, interval)
+			err = s.waitForExecution(ctx, interval, action.RequireHoldID)
 		}
 		if err != nil {
 			if !dispatched {
@@ -286,7 +292,7 @@ func (s *Session) executeDrag(ctx context.Context, action DragAction) (returnErr
 	steps := dragInterpolationSteps(action)
 	interval := time.Duration(action.DurationMillis) * time.Millisecond / time.Duration(steps)
 	for step := 1; step <= steps; step++ {
-		if err := s.waitForExecution(ctx, interval); err != nil {
+		if err := s.waitForExecution(ctx, interval, ""); err != nil {
 			return errors.Join(errPartialAction, err)
 		}
 		x := interpolateCoordinate(action.StartX, action.EndX, step, steps)

@@ -871,4 +871,94 @@ func TestHoldLeaseRegressionEdgeCases(t *testing.T) {
 			t.Fatalf("keyboard-only hold policy with Keyboard.Available=false reported available: acq=%+v rel=%+v", acqCap, relCap)
 		}
 	})
+
+	t.Run("executeAuthorized flushes overdue hold before next action conflict check", func(t *testing.T) {
+		driver := &fakeDriver{}
+		policyInput := holdLeasePolicy()
+		policyInput.AllowUnscopedFocus = true
+		policyInput.AllowedOperations = append(policyInput.AllowedOperations, OperationClick)
+		policy, err := preparePolicy(policyInput)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session, err := newSession(policy, driver, swayWaylandCapabilities())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = session.Close() })
+
+		now := time.Now()
+		session.now = func() time.Time { return now }
+
+		acq, err := session.Execute(t.Context(), ActionRequest{
+			Operation:   OperationHoldAcquire,
+			Confirmed:   true,
+			HoldAcquire: &HoldAcquireAction{Kind: HoldTargetMouseButton, Button: MouseButtonLeft, DurationMillis: 5_000},
+		})
+		if err != nil || acq.Hold == nil {
+			t.Fatalf("acquire failed: %+v, %v", acq, err)
+		}
+		// Advance the session clock past TTL before the wall-clock AfterFunc fires.
+		now = now.Add(6 * time.Second)
+
+		clickRes, err := session.Execute(t.Context(), ActionRequest{
+			Operation: OperationClick,
+			Click:     &ClickAction{Button: MouseButtonLeft},
+		})
+		if err != nil || clickRes.Status != ActionSucceeded {
+			t.Fatalf("click after overdue hold failed: %+v, %v", clickRes, err)
+		}
+		calls := inputToggleCalls(driver)
+		if len(calls) < 2 || !calls[0].down || calls[1].down {
+			t.Fatalf("expected overdue hold to release before click, got toggles %+v", calls)
+		}
+	})
+
+	t.Run("interpolated move-relative aborts promptly when required hold expires mid-interval", func(t *testing.T) {
+		driver := &fakeDriver{}
+		policyInput := holdLeasePolicy()
+		policyInput.AllowUnscopedFocus = true
+		policyInput.MaxRelativeSteps = 4
+		policyInput.MaxRelativeDurationMillis = 10_000
+		policy, err := preparePolicy(policyInput)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session, err := newSession(policy, driver, swayWaylandCapabilities())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = session.Close() })
+
+		acq, err := session.Execute(t.Context(), ActionRequest{
+			Operation:   OperationHoldAcquire,
+			Confirmed:   true,
+			HoldAcquire: &HoldAcquireAction{Kind: HoldTargetMouseButton, Button: MouseButtonMiddle, DurationMillis: 60},
+		})
+		if err != nil || acq.Hold == nil {
+			t.Fatalf("acquire failed: %+v, %v", acq, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+
+		started := time.Now()
+		res, err := session.Execute(t.Context(), ActionRequest{
+			Operation: OperationMoveRelative,
+			Confirmed: true,
+			MoveRelative: &MoveRelativeAction{
+				DX:             20,
+				DY:             0,
+				Steps:          2,
+				DurationMillis: 5_000,
+				RequireHoldID:  acq.Hold.HoldID,
+			},
+		})
+		elapsed := time.Since(started)
+		var actionErr *ActionError
+		if !errors.As(err, &actionErr) || actionErr.Code != ErrorHoldExpired || res.Status != ActionUnverified {
+			t.Fatalf("mid-interval expiry = %+v, %v; want unverified/hold-lease-expired", res, err)
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("move-relative waited %v instead of aborting promptly on 50ms hold expiry", elapsed)
+		}
+	})
 }
