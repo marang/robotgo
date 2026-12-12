@@ -22,6 +22,6 @@ func platformPureGoWindowCapability() FeatureCapability {
 
 func closePureGoPlatformWindow() error { return nil }
 
-func pureGoActiveWindowAppID() (string, error) {
-	return "", fmt.Errorf("%w: get active window app id on %s", ErrNotSupported, runtime.GOOS)
+func pureGoActiveWindowIdentity() (ActiveWindowIdentity, error) {
+	return ActiveWindowIdentity{}, fmt.Errorf("%w: get active window app id on %s", ErrNotSupported, runtime.GOOS)
 }

@@ -61,7 +61,6 @@ type fakeDriver struct {
 	activeTitle      string
 	activeTitles     []string
 	activeTitleCalls int
-	activeTitleErr   error
 	resolvedHandle   int
 	callHook         func(driverCall)
 	callError        func(driverCall) error
@@ -193,49 +192,37 @@ func (d *fakeDriver) WindowTitle(target int, kind WindowTargetKind) (string, err
 	return d.nextWindowTitle(), nil
 }
 
-func (d *fakeDriver) ActiveWindowAppID() (string, error) {
-	call := driverCall{operation: OperationKeyChord, text: "active-app-id"}
+func (d *fakeDriver) ActiveWindowIdentity() (robotgo.ActiveWindowIdentity, error) {
+	call := driverCall{operation: OperationKeyChord, text: "active-identity"}
 	if err := d.record(call); err != nil {
-		return "", err
+		return robotgo.ActiveWindowIdentity{}, err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.activeAppIDErr != nil {
-		return "", d.activeAppIDErr
+		return robotgo.ActiveWindowIdentity{}, d.activeAppIDErr
 	}
+	appID := d.activeAppID
 	if len(d.activeAppIDs) > 0 {
 		index := d.activeAppIDCalls
 		d.activeAppIDCalls++
 		if index >= len(d.activeAppIDs) {
 			index = len(d.activeAppIDs) - 1
 		}
-		return d.activeAppIDs[index], nil
+		appID = d.activeAppIDs[index]
 	}
-	return d.activeAppID, nil
-}
-
-func (d *fakeDriver) ActiveWindowTitle() (string, error) {
-	call := driverCall{operation: OperationKeyChord, text: "active-title"}
-	if err := d.record(call); err != nil {
-		return "", err
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.activeTitleErr != nil {
-		return "", d.activeTitleErr
-	}
+	title := d.activeTitle
 	if len(d.activeTitles) > 0 {
 		index := d.activeTitleCalls
 		d.activeTitleCalls++
 		if index >= len(d.activeTitles) {
 			index = len(d.activeTitles) - 1
 		}
-		return d.activeTitles[index], nil
+		title = d.activeTitles[index]
+	} else if title == "" {
+		title = d.windowTitle
 	}
-	if d.activeTitle != "" {
-		return d.activeTitle, nil
-	}
-	return d.windowTitle, nil
+	return robotgo.ActiveWindowIdentity{AppID: appID, Title: title}, nil
 }
 
 func (d *fakeDriver) nextWindowTitle() string {

@@ -189,6 +189,7 @@ func GetLinuxCapabilities() LinuxCapabilities {
 			)
 		}
 		capabilities.Bounds = pureGoWaylandBoundsCapability()
+		capabilities.Window = pureGoWindowCapability()
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		portalCapability, err := remoteDesktopStatusProbe(ctx)
 		cancel()

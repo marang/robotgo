@@ -839,13 +839,15 @@ terminated, inherited command I/O has a bounded cleanup window, and callers of
 error-returning APIs can inspect `context.DeadlineExceeded` or
 `exec.ErrWaitDelay` through `errors.Is`.
 
-Use `GetActiveE`, `GetPidE`, and `GetActiveAppIDE` when active-window identity
-matters. The legacy `GetActive` and `GetPid` wrappers remain source-compatible
+Use `GetActiveE`, `GetPidE`, `GetActiveAppIDE`, and `GetActiveWindowIdentityE`
+when active-window identity matters. The legacy
+`GetActive` and `GetPid` wrappers remain source-compatible
 but return zero when identity is unavailable. On Sway and Hyprland, `GetPidE`
-validates the positive PID reported by the compositor. `GetActiveAppIDE` returns
-the active window's application identifier on Sway (Wayland `app_id` or XWayland
+validates the positive PID reported by the compositor. `GetActiveAppIDE` and
+`GetActiveWindowIdentityE` return the active window's application identifier
+(and single-snapshot title) on Sway (Wayland `app_id` or XWayland
 `window_properties.class`), Hyprland (`class`), and X11 (`WM_CLASS`) in both
-CGO and Pure-Go builds, and returns `ErrNotSupported` where unavailable (GNOME,
+CGO and Pure-Go builds, and return `ErrNotSupported` where unavailable (GNOME,
 KDE, `wlroots-generic`, macOS, Windows). `GetActiveE` remains explicitly
 unsupported on Wayland because these compositors do not expose a stable,
 portable foreign window handle; RobotGo does not invent one. Wayland core and

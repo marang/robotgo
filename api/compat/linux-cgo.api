@@ -287,6 +287,7 @@ func GetActive() go.izoone.com/robotgo.Handle
 func GetActiveAppIDE() (string, error)
 func GetActiveC() go.izoone.com/robotgo._Ctype_struct__MData
 func GetActiveE() (go.izoone.com/robotgo.Handle, error)
+func GetActiveWindowIdentityE() (go.izoone.com/robotgo.ActiveWindowIdentity, error)
 func GetBHandle() int
 func GetBounds(int, ...int) (int, int, int, int)
 func GetBoundsE(int, ...int) (int, int, int, int, error)
@@ -487,6 +488,7 @@ func UnicodeTypeE(uint32, ...int) error
 func Width(image.Image) int
 func WriteAll(string) error
 func WriteAllContext(context.Context, string, ...go.izoone.com/robotgo/clipboard.Selection) error
+type ActiveWindowIdentity struct{AppID string tag "json:\"app_id\""; Title string tag "json:\"title,omitempty\""}
 type Bitmap struct{ImgBuf *uint8; Width int; Height int; Bytewidth int; BitsPixel uint8; BytesPerPixel uint8; <private fields present>}
 type CBitmap = go.izoone.com/robotgo._Ctype_MMBitmapRef
 type CHex uint32

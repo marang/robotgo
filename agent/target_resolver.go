@@ -458,10 +458,11 @@ func (s *Session) authorizeTargetResolution(request ResolveUIRequest) *ActionErr
 	if _, required := s.policy.requireConfirmation[OperationResolveUI]; required && !request.Confirmed {
 		return targetResolutionError(ErrorPolicyDenied, "agent policy requires semantic target resolution confirmation", ErrPolicyDenied)
 	}
-	if _, allowed := s.policy.allowWindow[windowTargetIdentity{
+	policyTarget, allowed := s.policy.allowWindow[windowTargetIdentity{
 		target: request.Target.Window.Target,
 		kind:   request.Target.Window.Kind,
-	}]; !allowed {
+	}]
+	if !allowed || policyTarget.effectiveTitleMatch() != WindowTitleMatchExact {
 		return targetResolutionError(ErrorPolicyDenied, "agent policy denied the semantic target window", ErrPolicyDenied)
 	}
 	if _, allowed := s.policy.allowTargetMode[mode]; !allowed {

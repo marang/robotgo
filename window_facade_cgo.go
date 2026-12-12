@@ -321,6 +321,12 @@ func GetActiveAppIDE() (string, error) {
 	return resolveWindowBackend().AppID()
 }
 
+// GetActiveWindowIdentityE returns the active window's platform application
+// identifier and title captured from one compositor or window-system snapshot.
+func GetActiveWindowIdentityE() (ActiveWindowIdentity, error) {
+	return resolveWindowBackend().ActiveIdentity()
+}
+
 // internalGetBounds get the window bounds
 func internalGetBounds(pid, isPid int) (int, int, int, int) {
 	unlock := lockNativeX11Display()

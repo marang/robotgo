@@ -166,6 +166,28 @@ func actionConfiguration(flags actionFlags) (
 		if err != nil {
 			return "", agent.ActionRequest{}, agent.Policy{}, err
 		}
+		if flags.windowTarget < 0 {
+			return "", agent.ActionRequest{}, agent.Policy{},
+				fmt.Errorf("window-target must be non-negative")
+		}
+		scopeModes := 0
+		if flags.allowUnscopedFocus {
+			scopeModes++
+		}
+		if flags.windowAppID != "" {
+			scopeModes++
+		}
+		if flags.windowTarget > 0 {
+			scopeModes++
+		}
+		if scopeModes > 1 {
+			return "", agent.ActionRequest{}, agent.Policy{},
+				fmt.Errorf("allow-unscoped-focus, window-app-id, and window-target are mutually exclusive")
+		}
+		if flags.allowUnscopedFocus && (flags.windowTitle != "" || flags.titleMatch != "") {
+			return "", agent.ActionRequest{}, agent.Policy{},
+				fmt.Errorf("window-title and title-match cannot be combined with allow-unscoped-focus")
+		}
 		policy.AllowedOperations = []agent.Operation{agent.OperationKeyChord}
 		policy.AllowedKeys = []string{flags.key}
 		policy.AllowedModifiers = append([]agent.KeyModifier(nil), chordModifiers...)

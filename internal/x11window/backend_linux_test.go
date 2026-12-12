@@ -53,6 +53,12 @@ func (system *fakeSystem) WindowText(handle windowbackend.Handle) (string, error
 func (system *fakeSystem) WindowAppID(handle windowbackend.Handle) (string, error) {
 	return system.appIDs[handle], system.err
 }
+func (system *fakeSystem) ActiveWindowIdentity() (windowbackend.Handle, string, string, error) {
+	if system.err != nil {
+		return 0, "", "", system.err
+	}
+	return system.active, system.appIDs[system.active], system.titles[system.active], nil
+}
 func (system *fakeSystem) WindowRect(handle windowbackend.Handle) (windowbackend.Rect, error) {
 	return system.windowRects[handle], system.err
 }
@@ -125,6 +131,9 @@ func TestBackendIntrospectionContract(t *testing.T) {
 	}
 	if appID, err := backend.AppID(handle); err != nil || appID != "RobotGoClass" {
 		t.Fatalf("AppID() = %q, %v", appID, err)
+	}
+	if appID, title, err := backend.ActiveIdentity(); err != nil || appID != "RobotGoClass" || title != "RobotGo X11" {
+		t.Fatalf("ActiveIdentity() = %q, %q, %v", appID, title, err)
 	}
 	if title, err := backend.Title(handle); err != nil || title != "RobotGo X11" {
 		t.Fatalf("Title() = %q, %v", title, err)

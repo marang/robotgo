@@ -116,7 +116,19 @@ func GetTitleE(args ...int) (string, error) { return pureGoWindowTitle(args...) 
 // XWayland window_properties.class on Sway, class on Hyprland, WM_CLASS on
 // X11). Platforms or compositors without a trustworthy active app-identity
 // query return an error wrapping ErrNotSupported.
-func GetActiveAppIDE() (string, error) { return pureGoActiveWindowAppID() }
+func GetActiveAppIDE() (string, error) {
+	identity, err := pureGoActiveWindowIdentity()
+	if err != nil {
+		return "", err
+	}
+	return identity.AppID, nil
+}
+
+// GetActiveWindowIdentityE returns the active window's platform application
+// identifier and title captured from one compositor or window-system snapshot.
+func GetActiveWindowIdentityE() (ActiveWindowIdentity, error) {
+	return pureGoActiveWindowIdentity()
+}
 
 // GetTitleTargetE gets the title of an explicit process or window handle.
 // Unlike GetTitleE, isHandle does not inherit the legacy TreatAsHandle setting.

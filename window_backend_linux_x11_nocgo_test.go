@@ -52,3 +52,58 @@ func TestTranslatePureGoWindowUnsupportedError(t *testing.T) {
 		t.Fatalf("translated error = %v, want all public and internal causes", err)
 	}
 }
+
+func TestPureGoWaylandCapabilitiesExposeSwayAndHyprlandWindowBackend(t *testing.T) {
+	tmp := t.TempDir()
+	writeFakeExecutable(t, tmp, cmdSwayMsg)
+	writeFakeExecutable(t, tmp, cmdHyprCtl)
+
+	t.Run("sway with swaymsg", func(t *testing.T) {
+		t.Setenv(testEnvPath, tmp)
+		t.Setenv(envWaylandDisplay, "wayland-1")
+		t.Setenv(envDisplay, "")
+		t.Setenv(envSwaySock, "/tmp/fake-sway.sock")
+		t.Setenv(envHyprlandSignature, "")
+		t.Setenv(envDesktop, "sway")
+		t.Setenv(envSessionDesktop, "")
+
+		linuxCaps := GetLinuxCapabilities()
+		runtimeCaps := GetRuntimeCapabilities()
+		if !linuxCaps.Window.Available || linuxCaps.Window.Backend != windowBackendSway {
+			t.Fatalf("GetLinuxCapabilities().Window = %+v, want available sway", linuxCaps.Window)
+		}
+		if !runtimeCaps.Window.Available || runtimeCaps.Window.Backend != windowBackendSway {
+			t.Fatalf("GetRuntimeCapabilities().Window = %+v, want available sway", runtimeCaps.Window)
+		}
+	})
+
+	t.Run("hyprland with hyprctl", func(t *testing.T) {
+		t.Setenv(testEnvPath, tmp)
+		t.Setenv(envWaylandDisplay, "wayland-1")
+		t.Setenv(envDisplay, "")
+		t.Setenv(envSwaySock, "")
+		t.Setenv(envHyprlandSignature, "fake-sig")
+		t.Setenv(envDesktop, "Hyprland")
+		t.Setenv(envSessionDesktop, "")
+
+		runtimeCaps := GetRuntimeCapabilities()
+		if !runtimeCaps.Window.Available || runtimeCaps.Window.Backend != windowBackendHypr {
+			t.Fatalf("GetRuntimeCapabilities().Window = %+v, want available hyprland", runtimeCaps.Window)
+		}
+	})
+
+	t.Run("unsupported compositor remains unavailable", func(t *testing.T) {
+		t.Setenv(testEnvPath, tmp)
+		t.Setenv(envWaylandDisplay, "wayland-1")
+		t.Setenv(envDisplay, "")
+		t.Setenv(envSwaySock, "")
+		t.Setenv(envHyprlandSignature, "")
+		t.Setenv(envDesktop, "GNOME")
+		t.Setenv(envSessionDesktop, "")
+
+		runtimeCaps := GetRuntimeCapabilities()
+		if runtimeCaps.Window.Available {
+			t.Fatalf("GetRuntimeCapabilities().Window on GNOME = %+v, want unavailable", runtimeCaps.Window)
+		}
+	})
+}

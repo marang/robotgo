@@ -52,6 +52,7 @@ type windowBackend interface {
 	Active() (Handle, error)
 	PID() (int, error)
 	AppID() (string, error)
+	ActiveIdentity() (ActiveWindowIdentity, error)
 	SetActive(win Handle) error
 	Minimize(pid int, state bool, isPid bool) error
 	Maximize(pid int, state bool, isPid bool) error
@@ -140,7 +141,15 @@ func (nativeWindowBackend) PID() (int, error) {
 }
 
 func (nativeWindowBackend) AppID() (string, error) {
-	return nativeActiveWindowAppID()
+	identity, err := nativeActiveWindowIdentity()
+	if err != nil {
+		return "", err
+	}
+	return identity.AppID, nil
+}
+
+func (nativeWindowBackend) ActiveIdentity() (ActiveWindowIdentity, error) {
+	return nativeActiveWindowIdentity()
 }
 
 func (nativeWindowBackend) SetActive(win Handle) error {
@@ -287,6 +296,10 @@ func (b waylandCoreWindowBackend) AppID() (string, error) {
 	return "", b.unsupported("get active window app id")
 }
 
+func (b waylandCoreWindowBackend) ActiveIdentity() (ActiveWindowIdentity, error) {
+	return ActiveWindowIdentity{}, b.unsupported("get active window app id")
+}
+
 func (b waylandCoreWindowBackend) SetActive(win Handle) error {
 	_ = win
 	return b.unsupported("set active window")
@@ -362,6 +375,9 @@ func (swayWindowBackend) PID() (int, error) {
 }
 func (swayWindowBackend) AppID() (string, error) {
 	return getSwayActiveWindowAppID()
+}
+func (swayWindowBackend) ActiveIdentity() (ActiveWindowIdentity, error) {
+	return getSwayActiveWindowIdentity()
 }
 func (swayWindowBackend) SetActive(win Handle) error {
 	_ = win
@@ -462,6 +478,9 @@ func (hyprlandWindowBackend) PID() (int, error) {
 }
 func (hyprlandWindowBackend) AppID() (string, error) {
 	return getHyprlandActiveWindowAppID()
+}
+func (hyprlandWindowBackend) ActiveIdentity() (ActiveWindowIdentity, error) {
+	return getHyprlandActiveWindowIdentity()
 }
 func (hyprlandWindowBackend) SetActive(win Handle) error {
 	_ = win
@@ -641,6 +660,10 @@ func (wlrootsGenericWindowBackend) PID() (int, error) {
 
 func (wlrootsGenericWindowBackend) AppID() (string, error) {
 	return "", waylandWindowNotSupported("get active window app id")
+}
+
+func (wlrootsGenericWindowBackend) ActiveIdentity() (ActiveWindowIdentity, error) {
+	return ActiveWindowIdentity{}, waylandWindowNotSupported("get active window app id")
 }
 
 func (wlrootsGenericWindowBackend) SetActive(win Handle) error {

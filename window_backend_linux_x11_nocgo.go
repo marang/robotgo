@@ -79,22 +79,18 @@ func platformPureGoWindowCapability() FeatureCapability {
 	}
 }
 
-func pureGoActiveWindowAppID() (string, error) {
+func pureGoActiveWindowIdentity() (ActiveWindowIdentity, error) {
 	if DetectDisplayServer() == DisplayServerWayland {
-		return waylandActiveWindowAppID()
+		return waylandActiveWindowIdentity()
 	}
 	if DetectDisplayServer() != DisplayServerX11 || pureGoX11EnvironmentConflict() {
-		return "", fmt.Errorf("%w: no active Linux window backend supports app-id queries", ErrNotSupported)
+		return ActiveWindowIdentity{}, fmt.Errorf("%w: no active Linux window backend supports app-id queries", ErrNotSupported)
 	}
-	handle, err := pureGoX11WindowBackend.Active()
+	appID, title, err := pureGoX11WindowBackend.ActiveIdentity()
 	if err != nil {
-		return "", translatePureGoWindowError(err)
+		return ActiveWindowIdentity{}, translatePureGoWindowError(err)
 	}
-	appID, err := pureGoX11WindowBackend.AppID(handle)
-	if err != nil {
-		return "", translatePureGoWindowError(err)
-	}
-	return appID, nil
+	return ActiveWindowIdentity{AppID: appID, Title: title}, nil
 }
 
 func closePureGoPlatformWindow() error { return nil }

@@ -175,11 +175,15 @@ func (system *nativeSystem) WindowText(handle windowbackend.Handle) (string, err
 	}
 	defer xu.Conn().Close()
 
-	utf8Atom, utf8Err := internAtom(xu.Conn(), atomUTF8String, true)
+	return windowTextOnConn(xu.Conn(), window)
+}
+
+func windowTextOnConn(conn *xgb.Conn, window xproto.Window) (string, error) {
+	utf8Atom, utf8Err := internAtom(conn, atomUTF8String, true)
 	modernErr := utf8Err
 	if utf8Err == nil && utf8Atom != xproto.AtomNone {
 		value, propertyErr := stringProperty(
-			xu.Conn(),
+			conn,
 			window,
 			atomWMName,
 			utf8Atom,
@@ -199,7 +203,7 @@ func (system *nativeSystem) WindowText(handle windowbackend.Handle) (string, err
 		modernErr = fmt.Errorf("X11 atom %s is unavailable", atomUTF8String)
 	}
 	value, legacyErr := stringProperty(
-		xu.Conn(),
+		conn,
 		window,
 		atomLegacyWMName,
 		xproto.AtomString,
@@ -228,8 +232,12 @@ func (system *nativeSystem) WindowAppID(handle windowbackend.Handle) (string, er
 	}
 	defer xu.Conn().Close()
 
+	return windowAppIDOnConn(xu.Conn(), window)
+}
+
+func windowAppIDOnConn(conn *xgb.Conn, window xproto.Window) (string, error) {
 	reply, err := xproto.GetProperty(
-		xu.Conn(),
+		conn,
 		false,
 		window,
 		xproto.AtomWmClass,
@@ -245,6 +253,39 @@ func (system *nativeSystem) WindowAppID(handle windowbackend.Handle) (string, er
 		return "", fmt.Errorf("%w: X11 property WM_CLASS is unavailable or malformed", ErrWindowNotFound)
 	}
 	return parseWMClass(reply.Value)
+}
+
+func (system *nativeSystem) ActiveWindowIdentity() (windowbackend.Handle, string, string, error) {
+	xu, err := system.open()
+	if err != nil {
+		return 0, "", "", err
+	}
+	defer xu.Conn().Close()
+
+	var window xproto.Window
+	active, activeErr := windowProperty(xu.Conn(), xu.RootWin(), atomActiveWindow)
+	if activeErr == nil && active != xproto.WindowNone {
+		window = active
+	} else {
+		focus, focusErr := xproto.GetInputFocus(xu.Conn()).Reply()
+		if focusErr != nil {
+			return 0, "", "", errors.Join(activeErr, fmt.Errorf("query X11 input focus: %w", focusErr))
+		}
+		if focus == nil || focus.Focus == xproto.WindowNone || focus.Focus == xu.RootWin() {
+			return 0, "", "", fmt.Errorf("%w: X11 has no active client window", ErrWindowNotFound)
+		}
+		window = focus.Focus
+	}
+	reply, err := xproto.GetWindowAttributes(xu.Conn(), window).Reply()
+	if err != nil || reply == nil {
+		return 0, "", "", fmt.Errorf("%w: XID %#x", ErrInvalidWindow, window)
+	}
+	appID, err := windowAppIDOnConn(xu.Conn(), window)
+	if err != nil {
+		return 0, "", "", err
+	}
+	title, _ := windowTextOnConn(xu.Conn(), window)
+	return windowbackend.Handle(window), appID, title, nil
 }
 
 // parseWMClass decodes an ICCCM WM_CLASS property ("<instance>\x00<class>\x00"),

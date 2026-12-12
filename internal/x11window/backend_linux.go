@@ -28,6 +28,7 @@ type System interface {
 	WindowProcessID(windowbackend.Handle) (uint32, error)
 	WindowText(windowbackend.Handle) (string, error)
 	WindowAppID(windowbackend.Handle) (string, error)
+	ActiveWindowIdentity() (windowbackend.Handle, string, string, error)
 	WindowRect(windowbackend.Handle) (windowbackend.Rect, error)
 	ClientRect(windowbackend.Handle) (windowbackend.Rect, error)
 	ActivateWindow(windowbackend.Handle) error
@@ -156,6 +157,22 @@ func (backend *Backend) AppID(handle windowbackend.Handle) (string, error) {
 		return "", fmt.Errorf("%w: XID %#x has no WM_CLASS", ErrWindowNotFound, uintptr(handle))
 	}
 	return appID, nil
+}
+
+// ActiveIdentity returns the active window's WM_CLASS application identifier
+// and title (empty if unset) from a single X11 snapshot.
+func (backend *Backend) ActiveIdentity() (string, string, error) {
+	handle, appID, title, err := backend.system.ActiveWindowIdentity()
+	if err != nil {
+		return "", "", fmt.Errorf("%w: active X11 window identity: %w", ErrOperation, err)
+	}
+	if handle == 0 || uint64(handle) > math.MaxUint32 {
+		return "", "", fmt.Errorf("%w: active X11 window", ErrInvalidWindow)
+	}
+	if appID == "" {
+		return "", "", fmt.Errorf("%w: XID %#x has no WM_CLASS", ErrWindowNotFound, uintptr(handle))
+	}
+	return appID, title, nil
 }
 
 // Bounds returns outer or client geometry in root coordinates.

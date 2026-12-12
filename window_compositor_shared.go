@@ -139,7 +139,17 @@ func getSwayActiveWindow() (swayTreeNode, error) {
 	return node, nil
 }
 
+// ActiveWindowIdentity holds the active window's application identifier and
+// title captured from a single compositor or window-system snapshot.
+type ActiveWindowIdentity struct {
+	AppID string `json:"app_id"`
+	Title string `json:"title,omitempty"`
+}
+
 func getSwayActiveWindowTitle() (string, error) {
+	if !hasCommand(cmdSwayMsg) {
+		return "", waylandWindowNotSupported("get window title (swaymsg unavailable)")
+	}
 	node, err := getSwayActiveWindow()
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", errWindowTitleUnavailable, err)
@@ -167,31 +177,40 @@ func getSwayActiveWindowPID() (int, error) {
 	return *node.PID, nil
 }
 
-func getSwayActiveWindowAppID() (string, error) {
+func getSwayActiveWindowIdentity() (ActiveWindowIdentity, error) {
 	if !hasCommand(cmdSwayMsg) {
-		return "", waylandWindowNotSupported("get active window app id (swaymsg unavailable)")
+		return ActiveWindowIdentity{}, waylandWindowNotSupported("get active window app id (swaymsg unavailable)")
 	}
 	node, err := getSwayActiveWindow()
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", errWindowIdentityUnavailable, err)
+		return ActiveWindowIdentity{}, fmt.Errorf("%w: %w", errWindowIdentityUnavailable, err)
 	}
+	var appID string
 	if node.AppID != nil {
-		if appID := strings.TrimSpace(*node.AppID); appID != "" {
-			return appID, nil
-		}
+		appID = strings.TrimSpace(*node.AppID)
 	}
-	if node.WindowProperties != nil {
+	if appID == "" && node.WindowProperties != nil {
 		if class := strings.TrimSpace(node.WindowProperties.Class); class != "" {
-			return class, nil
-		}
-		if instance := strings.TrimSpace(node.WindowProperties.Instance); instance != "" {
-			return instance, nil
+			appID = class
+		} else if instance := strings.TrimSpace(node.WindowProperties.Instance); instance != "" {
+			appID = instance
 		}
 	}
-	return "", fmt.Errorf(
-		"%w: sway response omitted active-window app_id and window_properties.class",
-		errWindowIdentityUnavailable,
-	)
+	if appID == "" {
+		return ActiveWindowIdentity{}, fmt.Errorf(
+			"%w: sway response omitted active-window app_id and window_properties.class",
+			errWindowIdentityUnavailable,
+		)
+	}
+	return ActiveWindowIdentity{AppID: appID, Title: node.Name}, nil
+}
+
+func getSwayActiveWindowAppID() (string, error) {
+	identity, err := getSwayActiveWindowIdentity()
+	if err != nil {
+		return "", err
+	}
+	return identity.AppID, nil
 }
 
 type hyprlandActiveWindow struct {
@@ -218,6 +237,9 @@ func getHyprlandActiveWindow() (hyprlandActiveWindow, error) {
 }
 
 func getHyprlandActiveWindowTitle() (string, error) {
+	if !hasCommand(cmdHyprCtl) {
+		return "", waylandWindowNotSupported("get window title (hyprctl unavailable)")
+	}
 	info, err := getHyprlandActiveWindow()
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", errWindowTitleUnavailable, err)
@@ -245,51 +267,62 @@ func getHyprlandActiveWindowPID() (int, error) {
 	return *info.PID, nil
 }
 
-func getHyprlandActiveWindowAppID() (string, error) {
+func getHyprlandActiveWindowIdentity() (ActiveWindowIdentity, error) {
 	if !hasCommand(cmdHyprCtl) {
-		return "", waylandWindowNotSupported("get active window app id (hyprctl unavailable)")
+		return ActiveWindowIdentity{}, waylandWindowNotSupported("get active window app id (hyprctl unavailable)")
 	}
 	info, err := getHyprlandActiveWindow()
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", errWindowIdentityUnavailable, err)
+		return ActiveWindowIdentity{}, fmt.Errorf("%w: %w", errWindowIdentityUnavailable, err)
 	}
-	if class := strings.TrimSpace(info.Class); class != "" {
-		return class, nil
+	class := strings.TrimSpace(info.Class)
+	if class == "" {
+		class = strings.TrimSpace(info.InitialClass)
 	}
-	if initialClass := strings.TrimSpace(info.InitialClass); initialClass != "" {
-		return initialClass, nil
+	if class == "" {
+		return ActiveWindowIdentity{}, fmt.Errorf(
+			"%w: hyprland response omitted active-window class",
+			errWindowIdentityUnavailable,
+		)
 	}
-	return "", fmt.Errorf(
-		"%w: hyprland response omitted active-window class",
-		errWindowIdentityUnavailable,
-	)
+	return ActiveWindowIdentity{AppID: class, Title: info.Title}, nil
+}
+
+func getHyprlandActiveWindowAppID() (string, error) {
+	identity, err := getHyprlandActiveWindowIdentity()
+	if err != nil {
+		return "", err
+	}
+	return identity.AppID, nil
+}
+
+func waylandActiveWindowIdentity() (ActiveWindowIdentity, error) {
+	switch compositor := detectWaylandCompositor(); compositor {
+	case compositorSway:
+		return getSwayActiveWindowIdentity()
+	case compositorHyprland:
+		return getHyprlandActiveWindowIdentity()
+	default:
+		if compositor == "" {
+			return ActiveWindowIdentity{}, waylandWindowNotSupported("get active window app id")
+		}
+		return ActiveWindowIdentity{}, fmt.Errorf("%w (compositor=%s)", waylandWindowNotSupported("get active window app id"), compositor)
+	}
 }
 
 func waylandActiveWindowAppID() (string, error) {
-	switch compositor := detectWaylandCompositor(); compositor {
-	case compositorSway:
-		return getSwayActiveWindowAppID()
-	case compositorHyprland:
-		return getHyprlandActiveWindowAppID()
-	default:
-		if compositor == "" {
-			return "", waylandWindowNotSupported("get active window app id")
-		}
-		return "", fmt.Errorf("%w (compositor=%s)", waylandWindowNotSupported("get active window app id"), compositor)
+	identity, err := waylandActiveWindowIdentity()
+	if err != nil {
+		return "", err
 	}
+	return identity.AppID, nil
 }
 
 func waylandActiveWindowTitle() (string, error) {
 	switch compositor := detectWaylandCompositor(); compositor {
 	case compositorSway:
-		if !hasCommand(cmdSwayMsg) {
-			return "", waylandWindowNotSupported("get window title (swaymsg unavailable)")
-		}
 		return getSwayActiveWindowTitle()
 	case compositorHyprland:
-		if !hasCommand(cmdHyprCtl) {
-			return "", waylandWindowNotSupported("get window title (hyprctl unavailable)")
-		}
 		return getHyprlandActiveWindowTitle()
 	default:
 		if compositor == "" {

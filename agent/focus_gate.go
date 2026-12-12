@@ -213,31 +213,18 @@ func (s *Session) verifyFocusGate(targetPID int) error {
 }
 
 func (s *Session) verifyActiveAppWindow() error {
-	appID, err := s.driver.ActiveWindowAppID()
+	identity, err := s.driver.ActiveWindowIdentity()
 	if err != nil {
 		return err
 	}
-	var titleRequired []WindowTarget
-	matchedApp := false
 	for _, candidate := range s.policy.allowAppWindow {
-		if candidate.AppID != appID {
+		if candidate.AppID != identity.AppID {
 			continue
 		}
-		matchedApp = true
 		if candidate.ExpectedTitle == "" {
 			return nil
 		}
-		titleRequired = append(titleRequired, candidate)
-	}
-	if !matchedApp {
-		return ErrStaleTarget
-	}
-	title, err := s.driver.ActiveWindowTitle()
-	if err != nil {
-		return err
-	}
-	for _, candidate := range titleRequired {
-		if candidate.matchesTitle(title) {
+		if identity.Title != "" && candidate.matchesTitle(identity.Title) {
 			return nil
 		}
 	}

@@ -208,10 +208,10 @@ func TestAppIdentityFocusGateMatchesAndFailsClosed(t *testing.T) {
 	swayCaps.Window.Backend = agentWindowBackendSway
 	swayCaps.Window.Available = true
 
-	t.Run("app_id only succeeds without title query and rejects mismatched app", func(t *testing.T) {
+	t.Run("app_id only succeeds with empty title and rejects mismatched app", func(t *testing.T) {
 		driver := &fakeDriver{
-			activeAppID:    "blender",
-			activeTitleErr: errors.New("title should not be queried when expected_title is empty"),
+			activeAppID: "blender",
+			activeTitle: "",
 		}
 		policy, err := preparePolicy(appFocusKeyChordPolicy(WindowTarget{AppID: "blender"}))
 		if err != nil {
@@ -390,7 +390,6 @@ func TestAllowUnscopedFocusDefaultDenyAndExplicitOptIn(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				driver := &fakeDriver{
 					activeAppIDErr: robotgo.ErrNotSupported,
-					activeTitleErr: robotgo.ErrNotSupported,
 				}
 				policyInput := extendedActionPolicy(OperationKeyChord)
 				policyInput.AllowedWindows = nil
@@ -607,5 +606,28 @@ func TestCatalogClonesFocusScopeAndTitleMatchModes(t *testing.T) {
 	if unchanged.FocusScopeModes[0] != FocusScopeProcess ||
 		unchanged.WindowTitleMatchModes[0] != WindowTitleMatchExact {
 		t.Fatalf("catalog clone leaked mutable focus slices: %+v", unchanged)
+	}
+}
+
+func TestResolveUITargetRejectsNonExactNumericWindowPolicy(t *testing.T) {
+	policy := semanticResolverPolicy()
+	policy.AllowedWindows = []WindowTarget{
+		{Target: 42, Kind: WindowTargetProcess, ExpectedTitle: "fixture"},
+		{Target: 43, Kind: WindowTargetProcess, ExpectedTitle: "model", TitleMatch: WindowTitleMatchPrefix},
+	}
+	session, _, observation := inspectResolverFixture(t, policy, resolverSnapshot())
+
+	_, err := session.ResolveUITarget(t.Context(), ResolveUIRequest{
+		ObservationID: observation.ObservationID,
+		Target: TargetSpec{
+			SchemaVersion: TargetSpecSchemaVersion,
+			Window:        TargetWindowSpec{Target: 43, Kind: WindowTargetProcess, ExpectedTitle: "model"},
+			Role:          UIRoleButton,
+			Name:          "Save",
+		},
+	})
+	var actionErr *ActionError
+	if !errors.As(err, &actionErr) || actionErr.Code != ErrorPolicyDenied {
+		t.Fatalf("ResolveUITarget on prefix window error = %v, want ErrorPolicyDenied", err)
 	}
 }

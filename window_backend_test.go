@@ -352,6 +352,10 @@ func TestSpecificWindowBackendForCompositor(t *testing.T) {
 }
 
 func TestSwayWindowBackendTitle(t *testing.T) {
+	tmp := t.TempDir()
+	writeStubCommand(t, tmp, cmdSwayMsg)
+	t.Setenv(envPath, tmp)
+
 	old := runWindowCommand
 	t.Cleanup(func() { runWindowCommand = old })
 
@@ -445,6 +449,10 @@ func TestSwayWindowBackendPIDRequiresSwaymsg(t *testing.T) {
 }
 
 func TestHyprlandWindowBackendTitle(t *testing.T) {
+	tmp := t.TempDir()
+	writeStubCommand(t, tmp, cmdHyprCtl)
+	t.Setenv(envPath, tmp)
+
 	old := runWindowCommand
 	t.Cleanup(func() { runWindowCommand = old })
 

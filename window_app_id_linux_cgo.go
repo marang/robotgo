@@ -23,20 +23,16 @@ func resolveCGOX11Display() (string, error) {
 	return display, nil
 }
 
-func nativeActiveWindowAppID() (string, error) {
+func nativeActiveWindowIdentity() (ActiveWindowIdentity, error) {
 	if err := nativeX11WindowReady(); err != nil {
-		return "", err
+		return ActiveWindowIdentity{}, err
 	}
 	backend := x11window.NewNative(x11window.Config{
 		ResolveDisplay: resolveCGOX11Display,
 	})
-	handle, err := backend.Active()
+	appID, title, err := backend.ActiveIdentity()
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", errWindowIdentityUnavailable, err)
+		return ActiveWindowIdentity{}, fmt.Errorf("%w: %w", errWindowIdentityUnavailable, err)
 	}
-	appID, err := backend.AppID(handle)
-	if err != nil {
-		return "", fmt.Errorf("%w: %w", errWindowIdentityUnavailable, err)
-	}
-	return appID, nil
+	return ActiveWindowIdentity{AppID: appID, Title: title}, nil
 }

@@ -24,8 +24,7 @@ type inputDriver interface {
 	ToggleKeyImmediate(key string, modifiers []KeyModifier, targetPID int, down bool) error
 	ResolveWindow(target int, kind WindowTargetKind) (int, error)
 	WindowTitle(target int, kind WindowTargetKind) (string, error)
-	ActiveWindowAppID() (string, error)
-	ActiveWindowTitle() (string, error)
+	ActiveWindowIdentity() (robotgo.ActiveWindowIdentity, error)
 	ActivateWindow(target int, kind WindowTargetKind) error
 	RuntimeCapabilities() robotgo.RuntimeCapabilities
 	Capture(context.Context, CaptureRegion) (image.Image, error)
@@ -86,11 +85,8 @@ func (robotGoDriver) WindowTitle(target int, kind WindowTargetKind) (string, err
 	}
 	return robotgo.GetTitleTargetE(target, kind == WindowTargetHandle)
 }
-func (robotGoDriver) ActiveWindowAppID() (string, error) {
-	return robotgo.GetActiveAppIDE()
-}
-func (robotGoDriver) ActiveWindowTitle() (string, error) {
-	return robotgo.GetTitleE()
+func (robotGoDriver) ActiveWindowIdentity() (robotgo.ActiveWindowIdentity, error) {
+	return robotgo.GetActiveWindowIdentityE()
 }
 func (robotGoDriver) ActivateWindow(target int, kind WindowTargetKind) error {
 	if kind == WindowTargetHandle {
