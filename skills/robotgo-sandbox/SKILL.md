@@ -19,12 +19,12 @@ Run autonomous GUI sessions inside a private `WLR_BACKENDS=headless` Sway compos
 Before provisioning or running, verify prerequisites on the target Linux host:
 
 ```bash
-for cmd in sway swaymsg bwrap wf-recorder mpv jq; do
+for cmd in sway swaymsg bwrap flock wf-recorder mpv jq; do
   printf '%-12s %s\n' "$cmd" "$(command -v "$cmd" || echo missing)"
 done
 ```
 
-- `sway`, `swaymsg`, and `bwrap` are required for headless isolation.
+- `sway`, `swaymsg`, `bwrap`, and `flock` are required for headless isolation.
 - `wf-recorder` and `mpv` provide the default zero-extra-daemon read-only viewer (`wayvnc` is optional for interactive takeover).
 - `jq` or `python3` validates policy JSON and queries host Sway logical output geometry.
 - `flatpak` is required only when launching Flatpak apps inside the sandbox.

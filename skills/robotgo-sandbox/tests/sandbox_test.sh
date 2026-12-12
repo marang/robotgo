@@ -103,11 +103,11 @@ FAKE_TMP="$TEST_ROOT/tmp"
 mkdir -p "$FAKE_BIN" "$FAKE_HOME/.ssh" "$FAKE_HOME/.mozilla" "$FAKE_HOME/.config/google-chrome" \
   "$FAKE_HOME/.var/app" "$FAKE_HOME/.local/share/keyrings" \
   "$FAKE_HOME/projects/app" "$FAKE_HOME/readonly-data" "$FAKE_TMP/allowed-subdir" \
-  "$FAKE_RUNTIME" "$FAKE_LOG"
+  "$FAKE_RUNTIME/pulse" "$FAKE_LOG"
 chmod 0700 "$FAKE_RUNTIME" "$FAKE_HOME" "$FAKE_TMP"
 
-# Create a fake host SWAYSOCK and PipeWire socket for detection tests.
-python3 - "$FAKE_RUNTIME/host-sway.sock" "$FAKE_RUNTIME/pipewire-0" <<'PY'
+# Create a fake host SWAYSOCK, PipeWire socket, and PulseAudio socket for detection tests.
+python3 - "$FAKE_RUNTIME/host-sway.sock" "$FAKE_RUNTIME/pipewire-0" "$FAKE_RUNTIME/pulse/native" <<'PY'
 import socket, sys
 for path in sys.argv[1:]:
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -478,6 +478,7 @@ for forbidden in \
   "$FAKE_RUNTIME/robotgo-sandbox" \
   "/tmp" \
   "/tmp/.X11-unix" \
+  "/var/tmp" \
   "/usr" \
   "/usr/bin" \
   "/bin" \
@@ -556,6 +557,7 @@ for expected_fp_flag in \
   "--no-a11y-bus" \
   "--no-documents-portal" \
   "--socket=wayland" \
+  "--unset-env=FLATPAK_USER_DIR" \
   "--nosocket=pulseaudio" \
   "--nofilesystem=xdg-run/pipewire-0"; do
   assert_contains "$fp_args" "$expected_fp_flag" "flatpak includes hardening flag $expected_fp_flag"
@@ -565,10 +567,15 @@ assert_not_contains "$fp_args" "--env=WAYLAND_DISPLAY=" "flatpak does not overri
 assert_contains "$fp_env" "WAYLAND_DISPLAY=wayland-sandbox" "outer flatpak pinned to wayland-sandbox"
 assert_not_contains "$fp_env" "DISPLAY=:99" "flatpak strips host DISPLAY"
 
-# Flatpak with opt-in --audio omits pulseaudio/pipewire denial.
+# Flatpak with opt-in --audio forwards host PulseAudio and PipeWire sockets explicitly.
 run_env "$SANDBOX_BIN" run --profile fp-app --flatpak --audio -- org.example.App
 fp_audio_args="$(cat "$FAKE_LOG/flatpak.args")"
+fp_audio_env="$(cat "$FAKE_LOG/flatpak.env")"
 assert_not_contains "$fp_audio_args" "--nosocket=pulseaudio" "flatpak --audio omits --nosocket=pulseaudio"
+assert_contains "$fp_audio_args" "--socket=pulseaudio" "flatpak --audio enables --socket=pulseaudio when host pulse socket exists"
+assert_contains "$fp_audio_env" "PULSE_SERVER=unix:$FAKE_RUNTIME/pulse/native" "flatpak --audio sets PULSE_SERVER to host pulse socket"
+assert_contains "$fp_audio_args" "--filesystem=$FAKE_RUNTIME/pipewire-0" "flatpak --audio binds host pipewire-0 socket"
+assert_contains "$fp_audio_args" "--env=PIPEWIRE_REMOTE=$FAKE_RUNTIME/pipewire-0" "flatpak --audio sets PIPEWIRE_REMOTE to host pipewire-0 socket"
 
 # Flatpak option-injection negative tests.
 for bad_fp_cmd in \
@@ -748,13 +755,24 @@ else
   pass "rejects case-variant Allow_Portal_View=true (jq)"
 fi
 
-# Verify python3 fallback path also rejects case-variant Allow_Portal_View=true.
+# Verify python3 fallback path accepts valid policy (positive control) and rejects case-variant Allow_Portal_View=true.
 NO_JQ_BIN="$TEST_ROOT/no-jq-bin"
 mkdir -p "$NO_JQ_BIN"
-for tool in bash env wc cat dirname basename mkdir chmod mv rm cp mktemp python3; do
+for tool in bash env wc cat dirname basename mkdir chmod mv rm cp mktemp; do
   tpath="$(PATH="$HOST_PATH" command -v "$tool" 2>/dev/null || true)"
   [[ -n "$tpath" ]] && ln -s "$tpath" "$NO_JQ_BIN/$tool"
 done
+if [[ -x /usr/bin/python3 ]]; then
+  ln -s /usr/bin/python3 "$NO_JQ_BIN/python3"
+else
+  tpath="$(PATH="$HOST_PATH" command -v python3 2>/dev/null || true)"
+  [[ -n "$tpath" ]] && ln -s "$tpath" "$NO_JQ_BIN/python3"
+fi
+if env PATH="$NO_JQ_BIN" "$MCP_WRAPPER_BIN" --validate-policy --policy "$POLICY_FILE" >/dev/null 2>&1; then
+  pass "accepts valid policy (python3 fallback positive control)"
+else
+  fail "python3 fallback should accept valid policy"
+fi
 if env PATH="$NO_JQ_BIN" "$MCP_WRAPPER_BIN" --validate-policy --policy "$TEST_ROOT/bad-portal-case-policy.json" >/dev/null 2>&1; then
   fail "should reject case-variant Allow_Portal_View=true (python3 fallback)"
 else

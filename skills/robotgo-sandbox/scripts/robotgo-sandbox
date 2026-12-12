@@ -438,12 +438,12 @@ EOF
     fi
     if ! kill -0 "$sway_pid" 2>/dev/null; then
       STARTUP_SWAY_PID=""
-      cleanup_stale_runtime_files
-      release_lifecycle_lock
-      trap - EXIT INT TERM
       if [[ -f "$SWAY_LOG_FILE" ]]; then
         tail -n 20 "$SWAY_LOG_FILE" >&2 || true
       fi
+      cleanup_stale_runtime_files
+      release_lifecycle_lock
+      trap - EXIT INT TERM
       die "headless Sway exited prematurely during startup"
     fi
     sleep 0.1
@@ -621,11 +621,11 @@ validate_mount_dir() {
   canon_path="$(realpath -e "$raw_path" 2>/dev/null)" || die "shared path does not exist: $raw_path"
   [[ -d "$canon_path" ]] || die "shared path must be a directory: $raw_path"
 
-  # Reject root, /tmp (and X11/ICE socket dirs inside /tmp, while still allowing narrow
-  # subdirectories like /tmp/my-work), system executable trees, sensitive host trees,
+  # Reject root, /tmp and /var/tmp (and X11/ICE socket dirs inside /tmp, while still allowing
+  # narrow subdirectories like /tmp/my-work), system executable trees, sensitive host trees,
   # and reserved container paths.
   case "$canon_path" in
-    /|/home|/home/sandbox|/home/sandbox/*|/run|/run/*|/root|/root/*|/etc|/etc/*|/var|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/tmp|/tmp/.X11-unix|/tmp/.X11-unix/*|/tmp/.ICE-unix|/tmp/.ICE-unix/*|/usr|/usr/*|/bin|/bin/*|/sbin|/sbin/*|/lib|/lib/*|/lib64|/lib64/*)
+    /|/home|/home/sandbox|/home/sandbox/*|/run|/run/*|/root|/root/*|/etc|/etc/*|/var|/var/tmp|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/tmp|/tmp/.X11-unix|/tmp/.X11-unix/*|/tmp/.ICE-unix|/tmp/.ICE-unix/*|/usr|/usr/*|/bin|/bin/*|/sbin|/sbin/*|/lib|/lib/*|/lib64|/lib64/*)
       die "refusing to mount sensitive host/container system path: $canon_path"
       ;;
   esac
@@ -748,6 +748,7 @@ run_in_flatpak() {
     --no-a11y-bus
     --no-documents-portal
     --socket=wayland
+    --unset-env=FLATPAK_USER_DIR
     "--filesystem=$profile_home"
     "--env=HOME=$profile_home"
     "--env=XDG_CONFIG_HOME=$profile_home/.config"
@@ -757,8 +758,30 @@ run_in_flatpak() {
     "--env=XDG_SESSION_TYPE=wayland"
   )
 
+  local -a clean_env=(
+    "PATH=$PATH"
+    "HOME=$profile_home"
+    "XDG_RUNTIME_DIR=$SANDBOX_RUNTIME_DIR"
+    "WAYLAND_DISPLAY=$WAYLAND_SOCKET_NAME"
+    "XDG_SESSION_TYPE=wayland"
+    "TERM=${TERM:-xterm-256color}"
+  )
+
   if [[ "$enable_audio" != "1" ]]; then
     flatpak_args+=(--nosocket=pulseaudio --nofilesystem=xdg-run/pipewire-0)
+  else
+    # Forward explicit host audio sockets because outer XDG_RUNTIME_DIR is pinned
+    # to $SANDBOX_RUNTIME_DIR (which only holds headless Sway sockets).
+    if [[ -S "$XDG_RUNTIME_DIR/pulse/native" ]]; then
+      flatpak_args+=(--socket=pulseaudio)
+      clean_env+=("PULSE_SERVER=unix:$XDG_RUNTIME_DIR/pulse/native")
+    fi
+    if [[ -S "$XDG_RUNTIME_DIR/pipewire-0" ]]; then
+      flatpak_args+=(
+        "--filesystem=$XDG_RUNTIME_DIR/pipewire-0"
+        "--env=PIPEWIRE_REMOTE=$XDG_RUNTIME_DIR/pipewire-0"
+      )
+    fi
   fi
 
   local d=""
@@ -769,16 +792,9 @@ run_in_flatpak() {
     flatpak_args+=("--filesystem=$d:ro")
   done
 
-  local -a clean_env=(
-    "PATH=$PATH"
-    "HOME=$profile_home"
-    "XDG_RUNTIME_DIR=$SANDBOX_RUNTIME_DIR"
-    "WAYLAND_DISPLAY=$WAYLAND_SOCKET_NAME"
-    "XDG_SESSION_TYPE=wayland"
-    "TERM=${TERM:-xterm-256color}"
-  )
   # Allow outer flatpak CLI to resolve user-installed runtimes/apps while keeping
-  # real $HOME completely hidden inside the app (--nofilesystem=home --nofilesystem=host).
+  # real $HOME completely hidden inside the app (--nofilesystem=home --nofilesystem=host
+  # and --unset-env=FLATPAK_USER_DIR).
   local host_flatpak_user_dir="${FLATPAK_USER_DIR:-${XDG_DATA_HOME:-${HOME:-}/.local/share}/flatpak}"
   if [[ -n "$host_flatpak_user_dir" && -d "$host_flatpak_user_dir" ]]; then
     clean_env+=("FLATPAK_USER_DIR=$host_flatpak_user_dir")
@@ -871,13 +887,18 @@ run_in_bwrap() {
     --setenv SDL_VIDEODRIVER "wayland"
   )
 
-  # Preserve DNS resolution on systemd-resolved hosts where /etc/resolv.conf
-  # symlinks into /run/systemd/resolve/... by binding the resolved target at its
-  # own path (never mounting onto the symlink /etc/resolv.conf, which bwrap rejects).
+  # Preserve DNS resolution on systemd-resolved / NetworkManager hosts where /etc/resolv.conf
+  # symlinks into /run/... (or /var/run/...) by binding the resolved target at its own path
+  # (never mounting onto the symlink /etc/resolv.conf, which bwrap rejects).
   if [[ -L /etc/resolv.conf ]]; then
+    local resolv_link=""
     local real_resolv=""
+    resolv_link="$(readlink /etc/resolv.conf 2>/dev/null || true)"
     real_resolv="$(realpath -e /etc/resolv.conf 2>/dev/null || true)"
     if [[ -n "$real_resolv" && -f "$real_resolv" && "$real_resolv" == /run/* ]]; then
+      if [[ "$resolv_link" == /var/run/* || "$resolv_link" == ../var/run/* ]]; then
+        bwrap_args+=(--dir /var --symlink /run /var/run)
+      fi
       bwrap_args+=(--ro-bind "$real_resolv" "$real_resolv")
     fi
   fi
