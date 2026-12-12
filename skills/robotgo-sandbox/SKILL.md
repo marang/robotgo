@@ -12,7 +12,7 @@ Run autonomous GUI sessions inside a private `WLR_BACKENDS=headless` Sway compos
 - [`scripts/robotgo-sandbox`](scripts/robotgo-sandbox): lifecycle (`start`, `stop`, `status`, `resize`), isolated app launcher (`run` via `bwrap` or Flatpak), and viewer (`view`).
 - [`scripts/robotgo-mcp-sandbox`](scripts/robotgo-mcp-sandbox): fail-closed MCP wrapper that strips host `WAYLAND_DISPLAY`/`DISPLAY`, auto-starts empty headless Sway before `agent.NewSession`, and validates policy JSON.
 - [`references/sandbox-policy.json`](references/sandbox-policy.json): strict baseline policy valid with current `robotgo-mcp`.
-- [`references/setup-and-mcp.md`](references/setup-and-mcp.md): read this when installing onto a workstation, wiring MCP host configs, building `robotgo-mcp` with `-tags wayland`, or opting into future policy features (`allow_unscoped_focus`, `pointer.move-relative`, hold leases).
+- [`references/setup-and-mcp.md`](references/setup-and-mcp.md): read this when installing onto a workstation, wiring MCP host configs, building `robotgo-mcp` with `-tags wayland`, opting into app-identity matchers / `allow_unscoped_focus`, or enabling upcoming policy features (`pointer.move-relative`, hold leases).
 
 ## 1. Inspect the workstation first
 
@@ -57,13 +57,13 @@ Launch GUI apps inside the sandbox:
 
 - **Default / disposable tasks (`--ephemeral`):** creates a temporary home directory and deletes it on exit. Use this for one-off checks, untrusted UIs, or clean-room tests.
 - **Stateful workflows (`--profile <name>`):** persists isolated app state under `${XDG_DATA_HOME:-$HOME/.local/share}/robotgo-sandbox/profiles/<name>/` (e.g. a dedicated CAD/editor workspace or test browser profile).
-- **Explicit data mounts:** grant only narrow task directories with `--ro-dir <path>` (prefer read-only) or `--share-dir <path>` (read-write). Pass `--mute` whenever audio is not needed (PipeWire exposes audio/media streams, not only speaker playback).
-- **Flatpak apps:** Flatpak cannot nest inside outer `bwrap`. Use `--flatpak -- <app-id>` (or `-- flatpak run <app-id>`); the wrapper invokes `flatpak run --nofilesystem=home --nofilesystem=host --socket=wayland` pinned strictly to the sandbox socket and profile home.
+- **Explicit data mounts and opt-in audio:** grant only narrow task directories with `--ro-dir <path>` (prefer read-only) or `--share-dir <path>` (read-write). Audio (PipeWire/PulseAudio) is **muted by default** because raw PipeWire also exposes capture streams; pass `--audio` only when audio playback is genuinely needed (`--mute` remains accepted as a backwards-compatible no-op).
+- **Flatpak apps:** Flatpak cannot nest inside outer `bwrap`. Use `--flatpak -- <app-id>` (or `-- flatpak run <app-id>`); the wrapper validates the app ref, terminates options with `--`, and invokes `flatpak run` with `--die-with-parent`, `--nofilesystem=home`, `--nofilesystem=host`, `--nofilesystem=host-os`, `--nofilesystem=host-etc`, `--no-session-bus`, `--no-a11y-bus`, `--no-documents-portal`, and `--socket=wayland` pinned strictly to the sandbox socket and profile home.
 
 ```bash
-robotgo-sandbox run --ephemeral --mute -- glxgears
+robotgo-sandbox run --ephemeral -- glxgears
 robotgo-sandbox run --profile blender-work --share-dir "$PWD/assets" -- blender
-robotgo-sandbox run --profile browser-test --flatpak -- org.mozilla.firefox
+robotgo-sandbox run --profile browser-test --audio --flatpak -- org.mozilla.firefox
 ```
 
 Watch the sandbox read-only on the host desktop:
@@ -83,6 +83,6 @@ robotgo-sandbox stop
 ## Isolation guardrails
 
 - Always run sandboxed apps with `--ephemeral` or a dedicated `--profile <name>`, and mount only narrow project directories with `--ro-dir` or `--share-dir`.
-- Never mount the user's real `$HOME`, credential directories (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.config/gcloud`), or primary browser profiles (`~/.mozilla`, `~/.config/google-chrome`, `~/.config/chromium`, `~/.config/BraveSoftware`, `~/.var/app`). `robotgo-sandbox` enforces this fail-closed.
+- Never mount the user's real `$HOME`, `/tmp` (mount only a dedicated subdirectory such as `/tmp/my-work`), system executable trees (`/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`), credential directories (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.config/gcloud`), or primary browser profiles (`~/.mozilla`, `~/.config/google-chrome`, `~/.config/chromium`, `~/.config/BraveSoftware`, `~/.var/app`). `robotgo-sandbox` enforces this fail-closed.
 - Keep `robotgo-mcp-sandbox` fail-closed: never fall back to host `WAYLAND_DISPLAY` or `DISPLAY`, and never enable `allow_portal_view` in the sandbox policy (headless Sway uses native `wlr-screencopy`).
 - Clean up temporary files and stop unused sandboxes once a task finishes so no transient desktop state lingers.

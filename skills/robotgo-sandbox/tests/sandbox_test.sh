@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Hermetic test suite for skills/robotgo-sandbox/scripts/{robotgo-sandbox,robotgo-mcp-sandbox}.
-# Uses only private temp directories and fake binaries (zero host desktop or real $HOME access).
+# Uses only private temp directories and fake binaries (plus an optional read-only real-bwrap
+# smoke test when bwrap and unprivileged user namespaces are available; zero host desktop
+# or real $HOME access).
 
 set -euo pipefail
 
@@ -9,6 +11,7 @@ SKILL_DIR="$(cd -P "$SCRIPT_DIR/.." && pwd)"
 SANDBOX_BIN="$SKILL_DIR/scripts/robotgo-sandbox"
 MCP_WRAPPER_BIN="$SKILL_DIR/scripts/robotgo-mcp-sandbox"
 POLICY_TEMPLATE="$SKILL_DIR/references/sandbox-policy.json"
+HOST_PATH="$PATH"
 
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/robotgo-sandbox-test.XXXXXX")"
 chmod 0700 "$TEST_ROOT"
@@ -99,7 +102,8 @@ FAKE_LOG="$TEST_ROOT/logs"
 FAKE_TMP="$TEST_ROOT/tmp"
 mkdir -p "$FAKE_BIN" "$FAKE_HOME/.ssh" "$FAKE_HOME/.mozilla" "$FAKE_HOME/.config/google-chrome" \
   "$FAKE_HOME/.var/app" "$FAKE_HOME/.local/share/keyrings" \
-  "$FAKE_HOME/projects/app" "$FAKE_HOME/readonly-data" "$FAKE_RUNTIME" "$FAKE_LOG" "$FAKE_TMP"
+  "$FAKE_HOME/projects/app" "$FAKE_HOME/readonly-data" "$FAKE_TMP/allowed-subdir" \
+  "$FAKE_RUNTIME" "$FAKE_LOG"
 chmod 0700 "$FAKE_RUNTIME" "$FAKE_HOME" "$FAKE_TMP"
 
 # Create a fake host SWAYSOCK and PipeWire socket for detection tests.
@@ -111,12 +115,13 @@ for path in sys.argv[1:]:
     s.close()
 PY
 
-# Fake sway: records env & config, creates real Unix domain sockets inside XDG_RUNTIME_DIR,
-# writes sway.ready atomically, and sleeps until terminated.
+# Fake sway: records env, config, and spawn count; creates real Unix domain sockets
+# inside XDG_RUNTIME_DIR, writes sway.ready atomically, and sleeps until terminated.
 cat > "$FAKE_BIN/sway" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 log_dir="$FAKE_LOG"
+printf '%s\n' "\$\$" >> "\$log_dir/sway.spawns"
 env | sort > "\$log_dir/sway.env"
 cfg=""
 while (( \$# > 0 )); do
@@ -126,6 +131,10 @@ while (( \$# > 0 )); do
   shift
 done
 cp "\$cfg" "\$log_dir/sway.conf.copy"
+
+if [[ -f "\$log_dir/sway.delay" ]]; then
+  sleep 0.3
+fi
 
 wayland_sock="\$XDG_RUNTIME_DIR/wayland-1"
 sway_sock="\$XDG_RUNTIME_DIR/sway-ipc.\$\$.sock"
@@ -234,7 +243,7 @@ printf '%s\n' "\$@" > "\$log_dir/flatpak.args"
 exit 0
 EOF
 
-# Fake wf-recorder: records env and args, writes dummy byte to -f FIFO (or exits early on FAKE_WF_FAIL=1).
+# Fake wf-recorder: records env and args, writes dummy byte to -f FIFO (or exits early on FAKE_WF_FAIL / FAKE_WF_EXIT0).
 cat > "$FAKE_BIN/wf-recorder" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -244,6 +253,9 @@ printf '%s\n' "$@" > "$log_dir/wf-recorder.args"
 if [[ "${FAKE_WF_FAIL:-0}" == "1" ]]; then
   printf 'simulated wf-recorder failure\n' >&2
   exit 7
+fi
+if [[ "${FAKE_WF_EXIT0:-0}" == "1" ]]; then
+  exit 0
 fi
 fifo=""
 while (( $# > 0 )); do
@@ -283,17 +295,20 @@ printf '%s\n' "$@" > "$log_dir/wayvnc.args"
 exit 0
 EOF
 
-# Fake robotgo-mcp: emits one clean MCP stdout marker and records env + args.
+# Fake robotgo-mcp: records env, args, and any piped stdin; emits one clean MCP stdout marker.
 cat > "$FAKE_BIN/robotgo-mcp" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 log_dir="${TEST_LOG_DIR:?}"
 env | sort > "$log_dir/mcp.env"
 printf '%s\n' "$@" > "$log_dir/mcp.args"
+if [[ ! -t 0 ]]; then
+  cat > "$log_dir/mcp.stdin" || true
+fi
 printf '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n'
 EOF
 
-# Fake go (only used when FAKE_GO_BUILD=1 via a dedicated sub-PATH).
+# Fake go (only used when testing --build-mcp relative --output).
 FAKE_GO_BIN="$TEST_ROOT/fake-go-bin"
 mkdir -p "$FAKE_GO_BIN"
 cat > "$FAKE_GO_BIN/go" <<'EOF'
@@ -314,7 +329,7 @@ chmod 0755 "$FAKE_BIN"/* "$FAKE_GO_BIN"/*
 
 run_env() {
   env \
-    PATH="$FAKE_BIN:$PATH" \
+    PATH="$FAKE_BIN:$HOST_PATH" \
     HOME="$FAKE_HOME" \
     TMPDIR="$FAKE_TMP" \
     XDG_RUNTIME_DIR="$FAKE_RUNTIME" \
@@ -337,22 +352,48 @@ run_env() {
     "$@"
 }
 
-# --- 2. Sandbox lifecycle: status (stopped) -> start (host logical size) -> resize -> stop ---
+# --- 2. Sandbox lifecycle: status (stopped) -> concurrent start -> resize -> stop ---
 if run_env "$SANDBOX_BIN" status >/dev/null 2>&1; then
   fail "status before start should exit non-zero"
 else
   pass "status reports stopped before start"
 fi
 
-run_env "$SANDBOX_BIN" start
-pass "start succeeds with dynamic host logical resolution"
+# Removed --xwayland option must fail closed.
+if run_env "$SANDBOX_BIN" start --xwayland >/dev/null 2>&1; then
+  fail "start --xwayland should be rejected"
+else
+  pass "start rejects removed --xwayland option"
+fi
+
+# Concurrent start calls must serialize via flock and spawn exactly one Sway process.
+: > "$FAKE_LOG/sway.spawns"
+: > "$FAKE_LOG/sway.delay"
+run_env "$SANDBOX_BIN" start >/dev/null 2>&1 &
+p_start_1=$!
+run_env "$SANDBOX_BIN" start >/dev/null 2>&1 &
+p_start_2=$!
+wait "$p_start_1" && pass "concurrent start #1 succeeded" || fail "concurrent start #1 failed"
+wait "$p_start_2" && pass "concurrent start #2 succeeded" || fail "concurrent start #2 failed"
+rm -f "$FAKE_LOG/sway.delay"
+
+spawn_count="$(wc -l < "$FAKE_LOG/sway.spawns")"
+assert_eq "1" "$spawn_count" "concurrent start calls spawn exactly one headless Sway instance"
+
+# Background sway must NOT hold .lifecycle.lock after start finishes.
+if flock -n "$FAKE_RUNTIME/robotgo-sandbox/.lifecycle.lock" true; then
+  pass "lifecycle lock released cleanly (not inherited by sway)"
+else
+  fail "lifecycle lock remained held after start returned"
+fi
 
 rt_mode="$(stat -c '%a' "$FAKE_RUNTIME/robotgo-sandbox")"
 assert_eq "700" "$rt_mode" "runtime dir has mode 0700"
 
 sway_conf="$(cat "$FAKE_LOG/sway.conf.copy")"
 assert_contains "$sway_conf" "output HEADLESS-1 mode 2560x1440@60Hz scale 1" "start picks focused host logical size 2560x1440 at scale 1"
-assert_contains "$sway_conf" "xwayland disable" "xwayland disabled by default"
+assert_contains "$sway_conf" "xwayland disable" "xwayland disabled unconditionally"
+assert_contains "$sway_conf" '$XDG_RUNTIME_DIR/sway.ready' "sway.conf uses \$XDG_RUNTIME_DIR/sway.ready without path interpolation"
 
 sway_env="$(cat "$FAKE_LOG/sway.env")"
 assert_contains "$sway_env" "WLR_BACKENDS=headless" "sway launched with WLR_BACKENDS=headless"
@@ -380,18 +421,28 @@ for bad_mode in "10x10" "0800x0600" "1920x1080@0"; do
   fi
 done
 
-# --- 3. bwrap isolation, ephemeral cleanup, profiles, and mount guardrails ---
-run_env "$SANDBOX_BIN" run --ephemeral --mute -- echo hello
+# --- 3. bwrap isolation, opt-in --audio, ephemeral cleanup, profiles, and mount guardrails ---
+# Default run is muted (no pipewire-0).
+run_env "$SANDBOX_BIN" run --ephemeral -- echo hello
 bwrap_args="$(cat "$FAKE_LOG/bwrap.args")"
 eph_home="$(cat "$FAKE_LOG/bwrap.profile_home")"
 assert_contains "$bwrap_args" "--clearenv" "bwrap clears inherited host environment"
 assert_contains "$bwrap_args" "/home/sandbox" "bwrap mounts synthetic /home/sandbox"
 assert_contains "$bwrap_args" "/run/sandbox/wayland-sandbox" "bwrap binds sandbox Wayland socket"
-assert_not_contains "$bwrap_args" "pipewire-0" "--mute omits PipeWire socket"
+assert_not_contains "$bwrap_args" "pipewire-0" "default run omits PipeWire socket (muted by default)"
 if [[ -e "$eph_home" ]]; then
   fail "ephemeral profile directory was not cleaned up: $eph_home"
 else
   pass "ephemeral profile directory removed after exit"
+fi
+
+# --mute remains accepted as backwards-compatible no-op; --audio + --mute rejected.
+run_env "$SANDBOX_BIN" run --ephemeral --mute -- echo hello
+pass "--mute accepted as backwards-compatible no-op"
+if run_env "$SANDBOX_BIN" run --ephemeral --audio --mute -- echo hello >/dev/null 2>&1; then
+  fail "combining --audio and --mute should fail"
+else
+  pass "combining --audio and --mute rejected"
 fi
 
 # Ephemeral cleanup on non-zero child exit.
@@ -406,15 +457,15 @@ else
   fi
 fi
 
-# Named profile with explicit share-dir, ro-dir, and audio enabled.
-run_env "$SANDBOX_BIN" run --profile cad-work --share-dir "$FAKE_HOME/projects/app" --ro-dir "$FAKE_HOME/readonly-data" -- blender
+# Named profile with explicit share-dir, ro-dir (including narrow /tmp subdir), and opt-in --audio.
+run_env "$SANDBOX_BIN" run --profile cad-work --audio --share-dir "$FAKE_HOME/projects/app" --ro-dir "$FAKE_TMP/allowed-subdir" -- blender
 bwrap_args="$(cat "$FAKE_LOG/bwrap.args")"
 assert_contains "$bwrap_args" "$FAKE_HOME/.local/share/robotgo-sandbox/profiles/cad-work" "named profile path created under XDG_DATA_HOME"
 assert_contains "$bwrap_args" "$FAKE_HOME/projects/app" "explicit --share-dir mounted"
-assert_contains "$bwrap_args" "$FAKE_HOME/readonly-data" "explicit --ro-dir mounted"
-assert_contains "$bwrap_args" "/run/sandbox/pipewire-0" "PipeWire socket bound when not muted"
+assert_contains "$bwrap_args" "$FAKE_TMP/allowed-subdir" "narrow subdirectory under /tmp is allowed"
+assert_contains "$bwrap_args" "/run/sandbox/pipewire-0" "PipeWire socket bound when --audio is explicitly passed"
 
-# Guardrail checks: real $HOME, ancestor dirs (.config, .var, .local/share), runtime dirs, system subpaths.
+# Guardrail checks: real $HOME, ancestor dirs, runtime dirs, /tmp, system executable trees.
 for forbidden in \
   "$FAKE_HOME" \
   "$FAKE_HOME/.config" \
@@ -425,6 +476,12 @@ for forbidden in \
   "$FAKE_HOME/.config/google-chrome" \
   "$FAKE_RUNTIME" \
   "$FAKE_RUNTIME/robotgo-sandbox" \
+  "/tmp" \
+  "/tmp/.X11-unix" \
+  "/usr" \
+  "/usr/bin" \
+  "/bin" \
+  "/lib" \
   "/etc" \
   "/etc/ssl" \
   "/run"; do
@@ -443,19 +500,94 @@ else
   pass "rejects path-traversal profile name"
 fi
 
-# --- 4. Flatpak fallback path ---
-run_env "$SANDBOX_BIN" run --profile fp-app --flatpak --mute --share-dir "$FAKE_HOME/projects/app" -- org.example.App
+# --- 3b. Real bwrap end-to-end smoke test (systemd-resolved /etc/resolv.conf + /home/sandbox) ---
+REAL_BWRAP="$(PATH="$HOST_PATH" command -v bwrap 2>/dev/null || true)"
+if [[ -n "$REAL_BWRAP" ]] && "$REAL_BWRAP" --ro-bind /usr /usr --ro-bind /etc /etc --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev -- /bin/true >/dev/null 2>&1; then
+  REAL_BWRAP_BIN_DIR="$TEST_ROOT/real-bwrap-bin"
+  mkdir -p "$REAL_BWRAP_BIN_DIR"
+  ln -s "$REAL_BWRAP" "$REAL_BWRAP_BIN_DIR/bwrap"
+  # Copy fake swaymsg/sway only so is_sandbox_running succeeds while bwrap itself is 100% real.
+  ln -s "$FAKE_BIN/swaymsg" "$REAL_BWRAP_BIN_DIR/swaymsg"
+  ln -s "$FAKE_BIN/sway" "$REAL_BWRAP_BIN_DIR/sway"
+
+  real_bwrap_out="$(
+    env \
+      PATH="$REAL_BWRAP_BIN_DIR:$HOST_PATH" \
+      HOME="$FAKE_HOME" \
+      TMPDIR="$FAKE_TMP" \
+      XDG_RUNTIME_DIR="$FAKE_RUNTIME" \
+      XDG_DATA_HOME="$FAKE_HOME/.local/share" \
+      XDG_CONFIG_HOME="$FAKE_HOME/.config" \
+      TEST_LOG_DIR="$FAKE_LOG" \
+      "$SANDBOX_BIN" run --ephemeral -- /usr/bin/sh -c '
+        set -eu
+        test "$HOME" = "/home/sandbox"
+        test -d /home/sandbox/.config
+        test -S /run/sandbox/wayland-sandbox
+        test -r /etc/resolv.conf
+        test ! -e "$1"
+        printf "REAL_BWRAP_OK\n"
+      ' _ "$FAKE_HOME"
+  )"
+  assert_eq "REAL_BWRAP_OK" "$real_bwrap_out" "real bwrap smoke test succeeds with /etc/resolv.conf and isolated /home/sandbox"
+else
+  printf 'SKIP: real bwrap smoke test (bwrap or unprivileged user namespaces unavailable)\n'
+fi
+
+# --- 4. Flatpak fallback path, hardening flags, and option-injection defense ---
+# Default Flatpak run is muted and hardened, with '--' before the app ref.
+run_env "$SANDBOX_BIN" run --profile fp-app --flatpak --share-dir "$FAKE_HOME/projects/app" -- org.example.App --user-arg
 fp_args="$(cat "$FAKE_LOG/flatpak.args")"
 fp_env="$(cat "$FAKE_LOG/flatpak.env")"
-assert_contains "$fp_args" "--nofilesystem=home" "flatpak hides real home"
-assert_contains "$fp_args" "--nofilesystem=host" "flatpak hides host filesystem"
-assert_contains "$fp_args" "--nosocket=x11" "flatpak disables X11 socket"
-assert_contains "$fp_args" "--socket=wayland" "flatpak enables Wayland socket"
-assert_contains "$fp_args" "--nosocket=pulseaudio" "flatpak honors --mute"
-assert_contains "$fp_args" "org.example.App" "flatpak forwards app ID"
+for expected_fp_flag in \
+  "--die-with-parent" \
+  "--nofilesystem=home" \
+  "--nofilesystem=host" \
+  "--nofilesystem=host-os" \
+  "--nofilesystem=host-etc" \
+  "--nosocket=x11" \
+  "--nosocket=fallback-x11" \
+  "--nosocket=system-bus" \
+  "--nosocket=ssh-auth" \
+  "--nosocket=gpg-agent" \
+  "--nosocket=pcsc" \
+  "--nosocket=cups" \
+  "--no-session-bus" \
+  "--no-a11y-bus" \
+  "--no-documents-portal" \
+  "--socket=wayland" \
+  "--nosocket=pulseaudio" \
+  "--nofilesystem=xdg-run/pipewire-0"; do
+  assert_contains "$fp_args" "$expected_fp_flag" "flatpak includes hardening flag $expected_fp_flag"
+done
+assert_contains "$fp_args" $'--\norg.example.App\n--user-arg' "flatpak terminates options with -- before app ref and args"
 assert_not_contains "$fp_args" "--env=WAYLAND_DISPLAY=" "flatpak does not override inner security-context WAYLAND_DISPLAY"
 assert_contains "$fp_env" "WAYLAND_DISPLAY=wayland-sandbox" "outer flatpak pinned to wayland-sandbox"
 assert_not_contains "$fp_env" "DISPLAY=:99" "flatpak strips host DISPLAY"
+
+# Flatpak with opt-in --audio omits pulseaudio/pipewire denial.
+run_env "$SANDBOX_BIN" run --profile fp-app --flatpak --audio -- org.example.App
+fp_audio_args="$(cat "$FAKE_LOG/flatpak.args")"
+assert_not_contains "$fp_audio_args" "--nosocket=pulseaudio" "flatpak --audio omits --nosocket=pulseaudio"
+
+# Flatpak option-injection negative tests.
+for bad_fp_cmd in \
+  "--filesystem=home" \
+  "--socket=x11" \
+  "-v" \
+  "../org.example.App" \
+  "org.example.App/x86_64/stable/extra"; do
+  if run_env "$SANDBOX_BIN" run --ephemeral --flatpak -- "$bad_fp_cmd" org.example.App >/dev/null 2>&1; then
+    fail "flatpak should reject injected/invalid app ref: $bad_fp_cmd"
+  else
+    pass "flatpak rejects injected/invalid app ref: $bad_fp_cmd"
+  fi
+done
+if run_env "$SANDBOX_BIN" run --ephemeral -- flatpak run --filesystem=home org.example.App >/dev/null 2>&1; then
+  fail "flatpak run form should reject injected --filesystem=home"
+else
+  pass "flatpak run form rejects injected --filesystem=home"
+fi
 
 # --- 5. Read-only viewer (wf-recorder -> mpv) + error cleanup + pluggable wayvnc ---
 run_env "$SANDBOX_BIN" view
@@ -487,7 +619,7 @@ else
   fi
 fi
 
-# Viewer does not deadlock when wf-recorder exits early before opening FIFO.
+# Viewer does not deadlock when wf-recorder exits early with non-zero OR zero exit status.
 if run_env env FAKE_WF_FAIL=1 "$SANDBOX_BIN" view >/dev/null 2>&1; then
   fail "view should fail when wf-recorder crashes early"
 else
@@ -496,6 +628,12 @@ else
   else
     pass "view exits cleanly without deadlock when wf-recorder crashes early"
   fi
+fi
+
+if run_env env FAKE_WF_EXIT0=1 "$SANDBOX_BIN" view >/dev/null 2>&1; then
+  fail "view should exit non-zero when wf-recorder exits 0 early before mpv"
+else
+  pass "view returns non-zero when wf-recorder exits 0 early"
 fi
 
 # Reject invalid FPS and leading-zero wayvnc port.
@@ -578,7 +716,7 @@ pass "default sandbox policy passes validation"
 run_env "$MCP_WRAPPER_BIN" --validate-policy --policy "$POLICY_TEMPLATE"
 pass "bundled references/sandbox-policy.json passes validation"
 
-# Reject stdin, symlink, allow_portal_view=true, and concatenated multi-document JSON.
+# Reject stdin, symlink, allow_portal_view=true (including mixed case), and multi-document JSON.
 if run_env "$MCP_WRAPPER_BIN" --validate-policy --policy "-" >/dev/null 2>&1; then
   fail "should reject stdin '-' as policy"
 else
@@ -601,6 +739,28 @@ else
   pass "rejects allow_portal_view=true in sandbox policy"
 fi
 
+cat > "$TEST_ROOT/bad-portal-case-policy.json" <<'JSON'
+{"allowed_operations":["desktop.observe"],"Allow_Portal_View":true}
+JSON
+if run_env "$MCP_WRAPPER_BIN" --validate-policy --policy "$TEST_ROOT/bad-portal-case-policy.json" >/dev/null 2>&1; then
+  fail "should reject case-variant Allow_Portal_View=true (jq)"
+else
+  pass "rejects case-variant Allow_Portal_View=true (jq)"
+fi
+
+# Verify python3 fallback path also rejects case-variant Allow_Portal_View=true.
+NO_JQ_BIN="$TEST_ROOT/no-jq-bin"
+mkdir -p "$NO_JQ_BIN"
+for tool in bash env wc cat dirname basename mkdir chmod mv rm cp mktemp python3; do
+  tpath="$(PATH="$HOST_PATH" command -v "$tool" 2>/dev/null || true)"
+  [[ -n "$tpath" ]] && ln -s "$tpath" "$NO_JQ_BIN/$tool"
+done
+if env PATH="$NO_JQ_BIN" "$MCP_WRAPPER_BIN" --validate-policy --policy "$TEST_ROOT/bad-portal-case-policy.json" >/dev/null 2>&1; then
+  fail "should reject case-variant Allow_Portal_View=true (python3 fallback)"
+else
+  pass "rejects case-variant Allow_Portal_View=true (python3 fallback)"
+fi
+
 cat > "$TEST_ROOT/multi-doc-policy.json" <<'JSON'
 {"allowed_operations":["desktop.observe"],"allow_portal_view":true}
 {"allowed_operations":["desktop.observe"],"allow_portal_view":false}
@@ -618,7 +778,7 @@ mkdir -p "$FAKE_REPO" "$CALLER_CWD"
 printf 'module example.com/fake\n' > "$FAKE_REPO/go.mod"
 (
   cd "$CALLER_CWD"
-  PATH="$FAKE_GO_BIN:$PATH" "$MCP_WRAPPER_BIN" --build-mcp "$FAKE_REPO" --output "./rel-out/robotgo-mcp" >/dev/null 2>&1
+  PATH="$FAKE_GO_BIN:$HOST_PATH" "$MCP_WRAPPER_BIN" --build-mcp "$FAKE_REPO" --output "./rel-out/robotgo-mcp" >/dev/null 2>&1
 )
 if [[ -x "$CALLER_CWD/rel-out/robotgo-mcp" ]]; then
   pass "--build-mcp resolves relative --output path relative to caller cwd"
@@ -627,13 +787,15 @@ else
 fi
 
 # Auto-start headless Sway BEFORE exec'ing robotgo-mcp, keep stdout strictly MCP-only,
-# and verify all host display/bus/portal env vars are stripped.
-if ! mcp_stdout="$(run_env "$MCP_WRAPPER_BIN" --policy "$POLICY_FILE" 2>"$FAKE_LOG/mcp-wrapper.stderr")"; then
+# preserve piped MCP stdin untouched, and verify all host display/bus/portal env vars are stripped.
+mcp_req='{"jsonrpc":"2.0","id":1,"method":"initialize"}'
+if ! mcp_stdout="$(printf '%s\n' "$mcp_req" | run_env "$MCP_WRAPPER_BIN" --policy "$POLICY_FILE" 2>"$FAKE_LOG/mcp-wrapper.stderr")"; then
   cat "$FAKE_LOG/mcp-wrapper.stderr" >&2 || true
   fail "robotgo-mcp-sandbox failed to auto-start and exec robotgo-mcp"
   mcp_stdout=""
 fi
 assert_eq '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}' "$mcp_stdout" "wrapper keeps stdout strictly clean for MCP JSON-RPC frames"
+assert_eq "$mcp_req" "$(cat "$FAKE_LOG/mcp.stdin")" "wrapper preserves MCP stdio stdin untouched during auto-start"
 
 mcp_env="$(cat "$FAKE_LOG/mcp.env")"
 mcp_args="$(cat "$FAKE_LOG/mcp.args")"

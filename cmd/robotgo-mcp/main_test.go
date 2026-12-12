@@ -314,3 +314,20 @@ func TestRunRejectsArgumentsBeforeCreatingSession(t *testing.T) {
 		})
 	}
 }
+
+func TestBundledSandboxPolicyTemplateIsValid(t *testing.T) {
+	path := filepath.Join("..", "..", "skills", "robotgo-sandbox", "references", "sandbox-policy.json")
+	policy, err := policyFromFile(path)
+	if err != nil {
+		t.Fatalf("decode bundled sandbox policy %s: %v", path, err)
+	}
+	if err := agent.ValidatePolicy(policy); err != nil {
+		t.Fatalf("validate bundled sandbox policy %s: %v", path, err)
+	}
+	if policy.AllowPortalView {
+		t.Fatal("bundled sandbox policy must keep allow_portal_view disabled")
+	}
+	if len(policy.AllowedOperations) == 0 {
+		t.Fatal("bundled sandbox policy must declare allowed operations")
+	}
+}

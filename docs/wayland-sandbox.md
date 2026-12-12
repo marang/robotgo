@@ -11,14 +11,14 @@ On Linux/Wayland workstations, running `robotgo-mcp` directly against the primar
 ## Architecture
 
 1. **Isolated headless compositor (`robotgo-sandbox start` / `stop` / `status` / `resize`):**
-   - Runs `WLR_BACKENDS=headless` Sway inside a private `$XDG_RUNTIME_DIR/robotgo-sandbox/` directory (`0700`) with deterministic `wayland-sandbox` and `sway.sock` endpoints.
+   - Runs `WLR_BACKENDS=headless` Sway (with `xwayland disable`) inside a private `$XDG_RUNTIME_DIR/robotgo-sandbox/` directory (`0700`) serialized via an exclusive `flock` on `.lifecycle.lock`, with deterministic `wayland-sandbox` and `sway.sock` endpoints.
    - Defaults `HEADLESS-1` to the logical size of the currently focused host Sway output at clean `scale=1` (overridable with `--mode=WxH@Hz` and live `resize WxH`).
    - Leaves host Sway outputs, bars, keybindings, and `seat0` completely untouched.
 2. **Filesystem isolation (`robotgo-sandbox run`):**
    - Launches native Linux apps inside `bwrap` with `--clearenv`, a synthetic `/home/sandbox` bound to either an ephemeral temp directory (`--ephemeral`, default) or a named profile under `${XDG_DATA_HOME:-$HOME/.local/share}/robotgo-sandbox/profiles/<name>/` (`--profile <name>`).
-   - Mounts only the sandbox Wayland socket, optional `/dev/dri`, optional PipeWire audio (pass `--mute` when audio is unnecessary, since PipeWire also carries capture streams), and explicit `--share-dir`/`--ro-dir` mounts.
-   - Refuses fail-closed to mount real `$HOME`, ancestor directories of protected paths (such as `~/.config`, `~/.var`, or `$XDG_RUNTIME_DIR`), root/system subpaths, credential stores, or primary browser profiles.
-   - Provides a dedicated `--flatpak` path (`flatpak run --nofilesystem=home --nofilesystem=host --socket=wayland`) because Flatpak cannot nest inside outer `bwrap`.
+   - Mounts only the sandbox Wayland socket, optional `/dev/dri`, opt-in PipeWire audio via `--audio` (muted by default because raw PipeWire also carries capture streams; `--mute` remains accepted as a no-op), and explicit `--share-dir`/`--ro-dir` mounts.
+   - Refuses fail-closed to mount real `$HOME`, `/tmp` (mount only narrow subdirectories), system executable trees (`/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`), ancestor directories of protected paths (such as `~/.config`, `~/.var`, or `$XDG_RUNTIME_DIR`), root/system subpaths, credential stores, or primary browser profiles.
+   - Provides a dedicated `--flatpak` path with strict app-ref validation, `--` option termination, and hardened isolation (`--die-with-parent`, `--nofilesystem=home`, `--nofilesystem=host`, `--nofilesystem=host-os`, `--nofilesystem=host-etc`, `--no-session-bus`, `--no-a11y-bus`, `--no-documents-portal`, `--nosocket=x11/system-bus/ssh-auth/gpg-agent/pcsc/cups`, `--socket=wayland`) because Flatpak cannot nest inside outer `bwrap`.
 3. **Read-only host viewer (`robotgo-sandbox view`):**
    - Streams `HEADLESS-1` via `wf-recorder` into a host `mpv` window using a private FIFO inside `$XDG_RUNTIME_DIR/robotgo-sandbox/` (cleaned up on exit).
    - Moving the viewer window across host monitors with different scale factors rescales only the host `mpv` viewport without modifying `HEADLESS-1` coordinates.

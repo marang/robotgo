@@ -69,13 +69,14 @@ To make future agent sessions discover the sandbox automatically:
    - **Autonomous GUI control (Linux/Wayland):** use the `robotgo-sandbox` skill to launch apps inside headless Sway + `bwrap` and drive them via `robotgo-mcp-sandbox` instead of touching the host desktop or real `$HOME`.
    ```
 
-## 6. Opting into upcoming `robotgo` policy capabilities
+## 6. Focus-scoping options and upcoming `robotgo` policy capabilities
 
 `cmd/robotgo-mcp` decodes policy JSON with `DisallowUnknownFields()`, so only enable fields supported by your built `robotgo-mcp` binary:
 
-- **Today (`keyboard.chord`):** requires explicit `allowed_windows` process targets plus `allowed_keys`, `allowed_modifiers`, and `max_chord_keys`.
-- **Once app-identity matchers and `allow_unscoped_focus` merge:** add `"allow_unscoped_focus": true` (or app-identity `allowed_windows` entries) in the isolated sandbox policy to enable `keyboard.chord` without static PIDs.
-- **Once relative pointer and hold leases merge:** opt into `pointer.move-relative` and time-bounded input hold leases (`hold.acquire`/`hold.release`) inside the same sandbox policy file for 3D editors, VMs, and relative-look viewports.
+- **Available today (`keyboard.chord` focus scoping):**
+  - **App-identity window matchers:** configure `allowed_windows` entries with `"kind": "app"`, `"app_id": "<wayland-app-id-or-wm-class>"`, and optional `"expected_title"` + `"title_match"` (`"exact"`, `"prefix"`, or `"contains"`), alongside `allowed_keys`, `allowed_modifiers`, and `max_chord_keys`.
+  - **Explicit unscoped focus for isolated sandboxes:** set `"allow_unscoped_focus": true` to allow `keyboard.chord` inside a single-purpose headless Sway sandbox without static PIDs or active-window matchers. Note: `agent/policy.go` forbids combining `"allow_unscoped_focus": true` with app-identity `allowed_windows` entries — choose one scoping mode or the other.
+- **Upcoming capabilities (once merged):** opt into `pointer.move-relative` and time-bounded input hold leases (`hold.acquire`/`hold.release`) inside the same sandbox policy file for 3D editors, VMs, and relative-look viewports.
 
 ## 7. Runtime verification checklist (on a real Wayland/Sway host)
 
@@ -83,7 +84,7 @@ To make future agent sessions discover the sandbox automatically:
 robotgo-sandbox start
 robotgo-sandbox status
 robotgo-sandbox resize 1920x1080
-robotgo-sandbox run --ephemeral --mute -- sh -c 'pwd && ls -la "$HOME" && env | sort'
+robotgo-sandbox run --ephemeral -- sh -c 'pwd && ls -la "$HOME" && env | sort'
 robotgo-sandbox view   # close mpv window when finished
 robotgo-sandbox stop
 ```

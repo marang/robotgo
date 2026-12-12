@@ -205,13 +205,14 @@ validate_policy_file() {
 
   if command -v jq >/dev/null 2>&1; then
     # Use -s (slurp) to guarantee exactly one top-level JSON document (matching
-    # cmd/robotgo-mcp's requireJSONEOF check).
+    # cmd/robotgo-mcp's requireJSONEOF check) and check allow_portal_view
+    # case-insensitively to match Go's encoding/json struct decoding.
     jq -se '
       length == 1 and
       (.[0] |
         type == "object" and
         (.allowed_operations | type == "array" and length > 0) and
-        ((.allow_portal_view // false) == false)
+        ((to_entries | map(select((.key | ascii_downcase) == "allow_portal_view" and .value != false)) | length) == 0)
       )
     ' "$path" >/dev/null 2>&1 || die "policy validation failed (must be a single JSON object with non-empty allowed_operations and allow_portal_view=false): $path"
   elif command -v python3 >/dev/null 2>&1; then
@@ -224,8 +225,9 @@ if not isinstance(data, dict):
 ops = data.get("allowed_operations")
 if not isinstance(ops, list) or not ops:
     raise SystemExit(1)
-if data.get("allow_portal_view", False) is not False:
-    raise SystemExit(1)
+for key, value in data.items():
+    if isinstance(key, str) and key.lower() == "allow_portal_view" and value is not False:
+        raise SystemExit(1)
 PY
   else
     die "either jq or python3 is required to validate policy JSON before launch"
@@ -363,13 +365,13 @@ main() {
 
   # Ensure isolated headless Sway is live BEFORE exec'ing robotgo-mcp so
   # agent.NewSession captures the isolated Wayland backend in its startup catalog.
-  # Keep stdout completely untouched for MCP stdio JSON-RPC frames.
-  if ! ROBOTGO_SANDBOX_RUNTIME_DIR="$sandbox_runtime_dir" "$sandbox_bin" status >/dev/null 2>&1; then
+  # Close stdin (</dev/null) and keep stdout untouched for MCP stdio JSON-RPC frames.
+  if ! ROBOTGO_SANDBOX_RUNTIME_DIR="$sandbox_runtime_dir" "$sandbox_bin" status </dev/null >/dev/null 2>&1; then
     local -a start_args=(start)
     if [[ -n "$mode_override" ]]; then
       start_args+=("--mode=$mode_override")
     fi
-    ROBOTGO_SANDBOX_RUNTIME_DIR="$sandbox_runtime_dir" "$sandbox_bin" "${start_args[@]}" >&2 \
+    ROBOTGO_SANDBOX_RUNTIME_DIR="$sandbox_runtime_dir" "$sandbox_bin" "${start_args[@]}" </dev/null >&2 \
       || die "failed to start isolated headless Sway sandbox"
   fi
 
