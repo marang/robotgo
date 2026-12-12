@@ -69,6 +69,67 @@ func TestPolicyFileIsStrictAndBounded(t *testing.T) {
 	}
 }
 
+func TestPolicyFileSupportsAppIdentityMatchersAndUnscopedFocus(t *testing.T) {
+	appPolicyJSON := `{
+		"allowed_operations":["keyboard.chord"],
+		"allowed_keys":["s"],
+		"allowed_modifiers":["control"],
+		"allowed_windows":[
+			{"kind":"app","app_id":"org.freecad.FreeCAD","expected_title":"FreeCAD","title_match":"contains"}
+		],
+		"max_actions":5,
+		"max_chord_keys":2,
+		"min_action_interval_ms":10,
+		"session_timeout_ms":10000
+	}`
+	appPolicy, err := policyFromFile(writePolicy(t, appPolicyJSON))
+	if err != nil {
+		t.Fatalf("decode app-identity policy: %v", err)
+	}
+	if err := agent.ValidatePolicy(appPolicy); err != nil {
+		t.Fatalf("validate app-identity policy: %v", err)
+	}
+
+	unscopedJSON := `{
+		"allowed_operations":["keyboard.chord"],
+		"allowed_keys":["s"],
+		"allowed_modifiers":["control"],
+		"allow_unscoped_focus":true,
+		"max_actions":5,
+		"max_chord_keys":2,
+		"min_action_interval_ms":10,
+		"session_timeout_ms":10000
+	}`
+	unscopedPolicy, err := policyFromFile(writePolicy(t, unscopedJSON))
+	if err != nil {
+		t.Fatalf("decode unscoped policy: %v", err)
+	}
+	if !unscopedPolicy.AllowUnscopedFocus {
+		t.Fatal("allow_unscoped_focus was not decoded")
+	}
+	if err := agent.ValidatePolicy(unscopedPolicy); err != nil {
+		t.Fatalf("validate unscoped policy: %v", err)
+	}
+
+	conflictingJSON := `{
+		"allowed_operations":["keyboard.chord"],
+		"allowed_keys":["s"],
+		"allowed_windows":[{"app_id":"blender"}],
+		"allow_unscoped_focus":true,
+		"max_actions":5,
+		"max_chord_keys":2,
+		"min_action_interval_ms":10,
+		"session_timeout_ms":10000
+	}`
+	conflictingPolicy, err := policyFromFile(writePolicy(t, conflictingJSON))
+	if err != nil {
+		t.Fatalf("decode conflicting policy: %v", err)
+	}
+	if err := agent.ValidatePolicy(conflictingPolicy); err == nil {
+		t.Fatal("conflicting allow_unscoped_focus + app_id policy unexpectedly validated")
+	}
+}
+
 func TestPolicyNeverReadsStdin(t *testing.T) {
 	if _, err := policyFromFile(policyStdinPath); err == nil || !strings.Contains(err.Error(), "not stdin") {
 		t.Fatalf("stdin policy error = %v", err)

@@ -24,6 +24,8 @@ type inputDriver interface {
 	ToggleKeyImmediate(key string, modifiers []KeyModifier, targetPID int, down bool) error
 	ResolveWindow(target int, kind WindowTargetKind) (int, error)
 	WindowTitle(target int, kind WindowTargetKind) (string, error)
+	ActiveWindowAppID() (string, error)
+	ActiveWindowTitle() (string, error)
 	ActivateWindow(target int, kind WindowTargetKind) error
 	RuntimeCapabilities() robotgo.RuntimeCapabilities
 	Capture(context.Context, CaptureRegion) (image.Image, error)
@@ -64,7 +66,9 @@ func (robotGoDriver) ToggleKeyImmediate(
 	if !down {
 		args = append([]interface{}{"up"}, args...)
 	}
-	args = append(args, targetPID)
+	if targetPID > 0 {
+		args = append(args, targetPID)
+	}
 	return robotgo.KeyToggleImmediate(key, args...)
 }
 func (robotGoDriver) ResolveWindow(target int, kind WindowTargetKind) (int, error) {
@@ -81,6 +85,12 @@ func (robotGoDriver) WindowTitle(target int, kind WindowTargetKind) (string, err
 		return "", fmt.Errorf("%w: native macOS window handles are not serializable activation targets", robotgo.ErrNotSupported)
 	}
 	return robotgo.GetTitleTargetE(target, kind == WindowTargetHandle)
+}
+func (robotGoDriver) ActiveWindowAppID() (string, error) {
+	return robotgo.GetActiveAppIDE()
+}
+func (robotGoDriver) ActiveWindowTitle() (string, error) {
+	return robotgo.GetTitleE()
 }
 func (robotGoDriver) ActivateWindow(target int, kind WindowTargetKind) error {
 	if kind == WindowTargetHandle {
@@ -614,20 +624,47 @@ func (s *Session) capability(operation Operation) (OperationCapability, bool) {
 }
 
 func validateBackendRequest(request ActionRequest, capability OperationCapability) error {
-	if request.Operation != OperationScroll || request.Scroll == nil ||
-		request.Scroll.DeltaX == 0 {
-		return nil
-	}
-	for _, axis := range capability.ScrollAxes {
-		if axis == ScrollAxisHorizontal {
+	switch request.Operation {
+	case OperationScroll:
+		if request.Scroll == nil || request.Scroll.DeltaX == 0 {
 			return nil
 		}
+		for _, axis := range capability.ScrollAxes {
+			if axis == ScrollAxisHorizontal {
+				return nil
+			}
+		}
+		return fmt.Errorf(
+			"%w: backend %q does not support horizontal scrolling",
+			robotgo.ErrNotSupported,
+			capability.Backend,
+		)
+	case OperationKeyChord:
+		if request.KeyChord == nil {
+			return nil
+		}
+		if request.KeyChord.TargetPID > 0 {
+			if !hasFocusScopeMode(capability.FocusScopeModes, FocusScopeProcess) {
+				return fmt.Errorf(
+					"%w: backend %q does not support process-targeted keyboard chords",
+					robotgo.ErrNotSupported,
+					capability.Backend,
+				)
+			}
+			return nil
+		}
+		if !hasFocusScopeMode(capability.FocusScopeModes, FocusScopeAppID) &&
+			!hasFocusScopeMode(capability.FocusScopeModes, FocusScopeUnscoped) {
+			return fmt.Errorf(
+				"%w: backend %q does not support active-window app-identity or unscoped keyboard chords",
+				robotgo.ErrNotSupported,
+				capability.Backend,
+			)
+		}
+		return nil
+	default:
+		return nil
 	}
-	return fmt.Errorf(
-		"%w: backend %q does not support horizontal scrolling",
-		robotgo.ErrNotSupported,
-		capability.Backend,
-	)
 }
 
 func (s *Session) authorize(request ActionRequest) error {
@@ -681,11 +718,8 @@ func (s *Session) authorize(request ActionRequest) error {
 				return ErrPolicyDenied
 			}
 		}
-		identity := windowTargetIdentity{
-			target: request.KeyChord.TargetPID, kind: WindowTargetProcess,
-		}
-		if _, allowed := s.policy.allowWindow[identity]; !allowed {
-			return ErrPolicyDenied
+		if err := s.authorizeFocusTarget(request.KeyChord.TargetPID); err != nil {
+			return err
 		}
 	}
 	if request.Activate != nil {
@@ -775,8 +809,8 @@ func validateRequest(request ActionRequest) error {
 		}
 	case OperationKeyChord:
 		if request.KeyChord == nil || !validChordKey(request.KeyChord.Key) ||
-			request.KeyChord.TargetPID <= 0 {
-			return errors.New("keyboard chord requires one canonical supported key and positive target PID")
+			request.KeyChord.TargetPID < 0 {
+			return errors.New("keyboard chord requires one canonical supported key and non-negative target PID")
 		}
 		seen := make(map[KeyModifier]struct{}, len(request.KeyChord.Modifiers))
 		for _, modifier := range request.KeyChord.Modifiers {

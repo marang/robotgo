@@ -839,14 +839,18 @@ terminated, inherited command I/O has a bounded cleanup window, and callers of
 error-returning APIs can inspect `context.DeadlineExceeded` or
 `exec.ErrWaitDelay` through `errors.Is`.
 
-Use `GetActiveE` and `GetPidE` when active-window identity matters. The legacy
-`GetActive` and `GetPid` wrappers remain source-compatible but return zero when
-identity is unavailable. On Sway and Hyprland, `GetPidE` validates the positive
-PID reported by the compositor. `GetActiveE` remains explicitly unsupported on
-Wayland because these compositors do not expose a stable, portable foreign
-window handle; RobotGo does not invent one. Wayland core and generic wlroots
-also return `ErrNotSupported` for active PID lookup without a trustworthy
-identity source.
+Use `GetActiveE`, `GetPidE`, and `GetActiveAppIDE` when active-window identity
+matters. The legacy `GetActive` and `GetPid` wrappers remain source-compatible
+but return zero when identity is unavailable. On Sway and Hyprland, `GetPidE`
+validates the positive PID reported by the compositor. `GetActiveAppIDE` returns
+the active window's application identifier on Sway (Wayland `app_id` or XWayland
+`window_properties.class`), Hyprland (`class`), and X11 (`WM_CLASS`) in both
+CGO and Pure-Go builds, and returns `ErrNotSupported` where unavailable (GNOME,
+KDE, `wlroots-generic`, macOS, Windows). `GetActiveE` remains explicitly
+unsupported on Wayland because these compositors do not expose a stable,
+portable foreign window handle; RobotGo does not invent one. Wayland core and
+generic wlroots also return `ErrNotSupported` for active PID lookup without a
+trustworthy identity source.
 `ResolveWindowHandleE(pid)` resolves and validates one exact native window;
 passing a second argument treats the first value as a handle and validates it.
 This is useful when title validation and a later mutation must address the same
@@ -1384,6 +1388,17 @@ Policy input is size-bounded, rejects unknown fields and trailing JSON, and is
 never read from stdin. MCP observation output includes sanitized diagnostics
 and optional geometry, but never pixels or internal capture digests. Session
 close zeroes any in-memory captures.
+
+For focus-gated actions such as `keyboard.chord`, `allowed_windows` defaults to
+strict exact numeric `target` (`process`/`handle`) + `expected_title` matching.
+Policies can also configure `title_match` (`"exact"`, `"prefix"`, or
+`"contains"`) or platform app-identity matchers (`"kind": "app"` with
+`"app_id"`, optional `"expected_title"` and `"title_match"`) verified against
+`GetActiveAppIDE` on Sway, Hyprland, and X11. For isolated single-purpose
+sessions (such as a headless Sway sandbox) or compositors without active-window
+queries, policies can explicitly set `"allow_unscoped_focus": true` (default
+`false`, mutually exclusive with app-identity matchers) to allow focus-gated
+chords without a numeric `target_pid`.
 
 Semantic inspection is separately deny-by-default. A policy must identify the
 exact allowed window title, roles, and properties and set every hard bound:

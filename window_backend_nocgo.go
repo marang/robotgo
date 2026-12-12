@@ -5,6 +5,7 @@ package robotgo
 import (
 	"errors"
 	"fmt"
+	"runtime"
 
 	"go.izoone.com/robotgo/internal/windowbackend"
 )
@@ -129,6 +130,9 @@ func pureGoWindowResolve(target int, isHandle bool) (windowbackend.Handle, error
 }
 
 func pureGoWindowTitle(args ...int) (string, error) {
+	if len(args) == 0 && runtime.GOOS == "linux" && DetectDisplayServer() == DisplayServerWayland {
+		return waylandActiveWindowTitle()
+	}
 	backend, err := pureGoWindowBackend()
 	if err != nil {
 		return "", err

@@ -10,7 +10,7 @@ import (
 )
 
 // CatalogSchemaVersion identifies the operation catalog JSON contract.
-const CatalogSchemaVersion = "16"
+const CatalogSchemaVersion = "17"
 
 // ActionProofSchemaVersion identifies the privacy-reduced semantic-action
 // proof contract. Proofs deliberately contain no request or desktop payload.
@@ -76,6 +76,9 @@ type OperationCapability struct {
 	CaptureFallback              bool                       `json:"capture_fallback,omitempty"`
 	CaptureBackend               string                     `json:"capture_backend,omitempty"`
 	ScrollAxes                   []ScrollAxis               `json:"scroll_axes,omitempty"`
+	FocusScopeModes              []FocusScopeMode           `json:"focus_scope_modes,omitempty"`
+	WindowTitleMatchModes        []WindowTitleMatchMode     `json:"window_title_match_modes,omitempty"`
+	UnscopedFocusAllowed         bool                       `json:"unscoped_focus_allowed,omitempty"`
 	ActionProofVersion           string                     `json:"action_proof_version,omitempty"`
 	UIConditionKinds             []UIElementConditionKind   `json:"ui_condition_kinds,omitempty"`
 	UIVerificationAttempts       uint32                     `json:"ui_verification_attempts,omitempty"`
@@ -191,22 +194,47 @@ const (
 	KeyModifierShift   KeyModifier = "shift"
 )
 
+// FocusScopeMode identifies how a focus-gated input operation verifies or
+// scopes the active window before dispatch.
+type FocusScopeMode string
+
+const (
+	FocusScopeProcess  FocusScopeMode = "process"
+	FocusScopeAppID    FocusScopeMode = "app-id"
+	FocusScopeUnscoped FocusScopeMode = "unscoped"
+)
+
+// WindowTitleMatchMode controls how WindowTarget.ExpectedTitle is matched
+// against a live window title. An empty mode defaults to exact matching.
+type WindowTitleMatchMode string
+
+const (
+	WindowTitleMatchExact    WindowTitleMatchMode = "exact"
+	WindowTitleMatchPrefix   WindowTitleMatchMode = "prefix"
+	WindowTitleMatchContains WindowTitleMatchMode = "contains"
+)
+
 // KeyChordAction presses one bounded key with zero or more canonical
-// modifiers after verifying that TargetPID is still the active, allow-listed
-// process. It is input, not text entry.
+// modifiers. When TargetPID is positive, the session verifies that the
+// allow-listed process window still matches before process-targeted dispatch.
+// When TargetPID is zero, the session either verifies an allow-listed active
+// app-identity matcher or requires explicit policy AllowUnscopedFocus. It is
+// input, not text entry.
 type KeyChordAction struct {
 	Key       string        `json:"key"`
 	Modifiers []KeyModifier `json:"modifiers,omitempty"`
-	TargetPID int           `json:"target_pid"`
+	TargetPID int           `json:"target_pid,omitempty"`
 }
 
-// WindowTargetKind identifies whether a window target is a process ID or a
-// native platform handle.
+// WindowTargetKind identifies whether a window target is a process ID, a
+// native platform handle, or a platform application identifier (Wayland
+// app_id / XWayland class / X11 WM_CLASS).
 type WindowTargetKind string
 
 const (
 	WindowTargetProcess WindowTargetKind = "process"
 	WindowTargetHandle  WindowTargetKind = "handle"
+	WindowTargetApp     WindowTargetKind = "app"
 )
 
 // ActivateWindowAction activates one immutable policy-approved process or

@@ -57,13 +57,17 @@ const (
 	maxAgentWaitTimeoutMS            = 300_000
 )
 
-// WindowTarget is one immutable activation allow-list entry. ExpectedTitle is
-// compared with the live title immediately before dispatch to reject stale or
-// reused native handles.
+// WindowTarget is one immutable window allow-list entry. Numeric targets
+// (Target > 0 with Kind "process" or "handle") require ExpectedTitle and match
+// it using TitleMatch (defaulting to "exact"). App-identity targets (AppID set
+// with Target == 0 and Kind "" or "app") match the active window's platform
+// app_id / WM_CLASS and optionally verify ExpectedTitle using TitleMatch.
 type WindowTarget struct {
-	Target        int              `json:"target"`
-	Kind          WindowTargetKind `json:"kind"`
-	ExpectedTitle string           `json:"expected_title"`
+	Target        int                  `json:"target,omitempty"`
+	Kind          WindowTargetKind     `json:"kind,omitempty"`
+	AppID         string               `json:"app_id,omitempty"`
+	ExpectedTitle string               `json:"expected_title,omitempty"`
+	TitleMatch    WindowTitleMatchMode `json:"title_match,omitempty"`
 }
 
 // Policy constrains every observation, query, and mutation performed by a Session.
@@ -76,6 +80,7 @@ type Policy struct {
 	AllowedKeys                    []string                 `json:"allowed_keys,omitempty"`
 	AllowedModifiers               []KeyModifier            `json:"allowed_modifiers,omitempty"`
 	AllowedWindows                 []WindowTarget           `json:"allowed_windows,omitempty"`
+	AllowUnscopedFocus             bool                     `json:"allow_unscoped_focus,omitempty"`
 	AllowedUIRoles                 []UIRole                 `json:"allowed_ui_roles,omitempty"`
 	AllowedUIProperties            []UIProperty             `json:"allowed_ui_properties,omitempty"`
 	AllowedUIActions               []UIAction               `json:"allowed_ui_actions,omitempty"`
@@ -156,6 +161,7 @@ type Policy struct {
 	allowKey                       map[string]struct{}
 	allowModifier                  map[KeyModifier]struct{}
 	allowWindow                    map[windowTargetIdentity]WindowTarget
+	allowAppWindow                 []WindowTarget
 	allowUIRole                    map[UIRole]struct{}
 	allowUIProperty                map[UIProperty]struct{}
 	allowUIAction                  map[UIAction]struct{}
@@ -370,6 +376,7 @@ func preparePolicy(input Policy) (Policy, error) {
 		AllowedKeys:                    append([]string(nil), input.AllowedKeys...),
 		AllowedModifiers:               append([]KeyModifier(nil), input.AllowedModifiers...),
 		AllowedWindows:                 append([]WindowTarget(nil), input.AllowedWindows...),
+		AllowUnscopedFocus:             input.AllowUnscopedFocus,
 		AllowedUIRoles:                 append([]UIRole(nil), input.AllowedUIRoles...),
 		AllowedUIProperties:            append([]UIProperty(nil), input.AllowedUIProperties...),
 		AllowedUIActions:               append([]UIAction(nil), input.AllowedUIActions...),
@@ -509,19 +516,75 @@ func preparePolicy(input Policy) (Policy, error) {
 		}
 		prepared.allowModifier[modifier] = struct{}{}
 	}
+	if len(prepared.AllowedWindows) > maxAgentAllowedWindows {
+		return Policy{}, fmt.Errorf("agent: allowed window count exceeds hard limit %d", maxAgentAllowedWindows)
+	}
+	seenAppWindows := make(map[appWindowTargetIdentity]struct{})
 	for _, window := range prepared.AllowedWindows {
-		if window.Target <= 0 || !validWindowTargetKind(window.Kind) {
+		if window.Target < 0 {
+			return Policy{}, fmt.Errorf("agent: allowed window target must be non-negative")
+		}
+		if window.Target > 0 && window.AppID != "" {
+			return Policy{}, fmt.Errorf("agent: allowed window cannot combine a numeric target with app_id")
+		}
+		if window.Target == 0 && window.AppID == "" {
+			return Policy{}, fmt.Errorf("agent: allowed window requires either a positive target or app_id")
+		}
+		if window.AppID != "" {
+			if window.Kind != "" && window.Kind != WindowTargetApp {
+				return Policy{}, fmt.Errorf("agent: app-identity allowed window requires kind %q or empty", WindowTargetApp)
+			}
+			if !validWindowAppID(window.AppID) {
+				return Policy{}, fmt.Errorf("agent: allowed window requires a bounded valid UTF-8 app_id without control characters or surrounding whitespace")
+			}
+			if window.ExpectedTitle == "" {
+				if window.TitleMatch != "" {
+					return Policy{}, fmt.Errorf("agent: allowed window title_match requires a non-empty expected_title")
+				}
+			} else {
+				if !utf8.ValidString(window.ExpectedTitle) ||
+					utf8.RuneCountInString(window.ExpectedTitle) > maxAgentWindowTitleRunes {
+					return Policy{}, fmt.Errorf("agent: allowed window requires a bounded valid UTF-8 expected title")
+				}
+				if window.TitleMatch != "" && !validWindowTitleMatchMode(window.TitleMatch) {
+					return Policy{}, fmt.Errorf("agent: unsupported allowed window title_match %q", window.TitleMatch)
+				}
+			}
+			normalized := window
+			normalized.Kind = WindowTargetApp
+			normalized.TitleMatch = window.effectiveTitleMatch()
+			identity := appWindowTargetIdentity{
+				appID:         normalized.AppID,
+				expectedTitle: normalized.ExpectedTitle,
+				titleMatch:    normalized.TitleMatch,
+			}
+			if _, exists := seenAppWindows[identity]; exists {
+				return Policy{}, fmt.Errorf("agent: duplicate allowed app window matcher for %q", normalized.AppID)
+			}
+			seenAppWindows[identity] = struct{}{}
+			prepared.allowAppWindow = append(prepared.allowAppWindow, normalized)
+			continue
+		}
+		if !validWindowTargetKind(window.Kind) {
 			return Policy{}, fmt.Errorf("agent: allowed window requires a positive target and valid kind")
 		}
 		if window.ExpectedTitle == "" || !utf8.ValidString(window.ExpectedTitle) ||
 			utf8.RuneCountInString(window.ExpectedTitle) > maxAgentWindowTitleRunes {
 			return Policy{}, fmt.Errorf("agent: allowed window requires a bounded non-empty valid UTF-8 expected title")
 		}
+		if window.TitleMatch != "" && !validWindowTitleMatchMode(window.TitleMatch) {
+			return Policy{}, fmt.Errorf("agent: unsupported allowed window title_match %q", window.TitleMatch)
+		}
+		normalized := window
+		normalized.TitleMatch = window.effectiveTitleMatch()
 		identity := windowTargetIdentity{target: window.Target, kind: window.Kind}
 		if _, exists := prepared.allowWindow[identity]; exists {
 			return Policy{}, fmt.Errorf("agent: duplicate allowed window target %d (%s)", window.Target, window.Kind)
 		}
-		prepared.allowWindow[identity] = window
+		prepared.allowWindow[identity] = normalized
+	}
+	if prepared.AllowUnscopedFocus && len(prepared.allowAppWindow) > 0 {
+		return Policy{}, fmt.Errorf("agent: allow_unscoped_focus cannot be combined with app-identity allowed windows")
 	}
 	for _, role := range prepared.AllowedUIRoles {
 		if !validUIRole(role) {
@@ -695,22 +758,15 @@ func preparePolicy(input Policy) (Policy, error) {
 		}
 	}
 	if _, allowed := prepared.allowOperation[OperationKeyChord]; allowed {
-		hasProcessTarget := false
-		for identity := range prepared.allowWindow {
-			if identity.kind == WindowTargetProcess {
-				hasProcessTarget = true
-				break
-			}
-		}
-		if len(prepared.allowKey) == 0 || prepared.MaxChordKeys == 0 || !hasProcessTarget {
-			return Policy{}, fmt.Errorf("agent: keyboard.chord requires allowed keys, process windows, and a bounded chord length")
+		if len(prepared.allowKey) == 0 || prepared.MaxChordKeys == 0 || !policySupportsFocusGate(prepared) {
+			return Policy{}, fmt.Errorf("agent: keyboard.chord requires allowed keys, a bounded chord length, and either allowed process/app windows or allow_unscoped_focus")
 		}
 	}
 	if _, allowed := prepared.allowOperation[OperationActivate]; allowed && len(prepared.allowWindow) == 0 {
 		return Policy{}, fmt.Errorf("agent: window.activate requires allowed window identities")
 	}
 	if _, allowed := prepared.allowOperation[OperationInspectUI]; allowed {
-		if len(prepared.allowWindow) == 0 || len(prepared.allowUIRole) == 0 ||
+		if !hasExactNumericAllowedWindow(prepared) || len(prepared.allowUIRole) == 0 ||
 			len(prepared.allowUIProperty) == 0 || prepared.MaxQueries == 0 ||
 			prepared.MaxObservations == 0 || prepared.MaxUIElements == 0 ||
 			prepared.MaxUITreeDepth == 0 || prepared.MaxUIStringBytes == 0 ||

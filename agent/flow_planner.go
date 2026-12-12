@@ -425,7 +425,8 @@ func (s *Session) planVerifiedFlowStep(
 	policyWindow, windowAllowed := s.policy.allowWindow[windowTargetIdentity{
 		target: step.Target.Window.Target, kind: step.Target.Window.Kind,
 	}]
-	if !windowAllowed || policyWindow.ExpectedTitle != step.Target.Window.ExpectedTitle {
+	if !windowAllowed || policyWindow.effectiveTitleMatch() != WindowTitleMatchExact ||
+		policyWindow.ExpectedTitle != step.Target.Window.ExpectedTitle {
 		addFlowIssue(&report, FlowPolicyDenied, FlowBlockerWindowDenied, FlowRemediationAllowWindow)
 	}
 	if targetSpecExceedsPolicyBounds(step.Target, s.policy) {

@@ -399,7 +399,8 @@ func (s *Session) authorizeUIInspection(request InspectUIRequest) error {
 		return uiError(ErrorPolicyDenied, "agent policy requires UI inspection confirmation", ErrPolicyDenied)
 	}
 	identity := windowTargetIdentity{target: request.Target, kind: request.Kind}
-	if _, allowed := s.policy.allowWindow[identity]; !allowed {
+	policyTarget, allowed := s.policy.allowWindow[identity]
+	if !allowed || policyTarget.effectiveTitleMatch() != WindowTitleMatchExact {
 		return uiError(ErrorPolicyDenied, "agent policy denied the UI inspection target", ErrPolicyDenied)
 	}
 	return nil

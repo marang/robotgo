@@ -3,6 +3,7 @@
 package x11window
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
@@ -214,6 +215,60 @@ func (system *nativeSystem) WindowText(handle windowbackend.Handle) (string, err
 		)
 	}
 	return value, nil
+}
+
+func (system *nativeSystem) WindowAppID(handle windowbackend.Handle) (string, error) {
+	window, ok := x11Window(handle)
+	if !ok {
+		return "", fmt.Errorf("%w: XID %#x", ErrInvalidWindow, uintptr(handle))
+	}
+	xu, err := system.open()
+	if err != nil {
+		return "", err
+	}
+	defer xu.Conn().Close()
+
+	reply, err := xproto.GetProperty(
+		xu.Conn(),
+		false,
+		window,
+		xproto.AtomWmClass,
+		xproto.AtomString,
+		0,
+		maxPropertyBytes/4,
+	).Reply()
+	if err != nil {
+		return "", err
+	}
+	if reply == nil || reply.Type != xproto.AtomString || reply.Format != 8 ||
+		reply.ValueLen != uint32(len(reply.Value)) || reply.BytesAfter != 0 {
+		return "", fmt.Errorf("%w: X11 property WM_CLASS is unavailable or malformed", ErrWindowNotFound)
+	}
+	return parseWMClass(reply.Value)
+}
+
+// parseWMClass decodes an ICCCM WM_CLASS property ("<instance>\x00<class>\x00"),
+// preferring the class component and falling back to instance when class is absent.
+func parseWMClass(raw []byte) (string, error) {
+	if len(raw) == 0 {
+		return "", fmt.Errorf("%w: X11 property WM_CLASS is empty", ErrWindowNotFound)
+	}
+	parts := bytes.Split(raw, []byte{0})
+	var instance, class string
+	if len(parts) >= 1 {
+		instance = strings.TrimSpace(string(parts[0]))
+	}
+	if len(parts) >= 2 {
+		class = strings.TrimSpace(string(parts[1]))
+	}
+	chosen := class
+	if chosen == "" {
+		chosen = instance
+	}
+	if chosen == "" || !utf8.ValidString(chosen) {
+		return "", fmt.Errorf("%w: X11 property WM_CLASS has no valid UTF-8 app identity", ErrWindowNotFound)
+	}
+	return chosen, nil
 }
 
 func (system *nativeSystem) WindowRect(handle windowbackend.Handle) (windowbackend.Rect, error) {
