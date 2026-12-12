@@ -1845,7 +1845,10 @@ func TestHoldLeaseAcquireFollowUpReleaseAndDisconnectCleanupOverMCP(t *testing.T
 		t.Fatalf("client Close: %v", err)
 	}
 	select {
-	case <-serverDone:
+	case err := <-serverDone:
+		if err != nil {
+			t.Fatalf("server.Run after client disconnect: %v", err)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("server did not exit on client disconnect")
 	}
