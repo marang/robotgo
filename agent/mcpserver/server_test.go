@@ -334,6 +334,19 @@ func TestProtocolInitializesAndListsFocusedTools(t *testing.T) {
 				}
 			}
 		}
+		if tool.Name == ToolCapabilities {
+			schema, marshalErr := json.Marshal(tool.OutputSchema)
+			if marshalErr != nil {
+				t.Fatalf("marshal capabilities schema: %v", marshalErr)
+			}
+			for _, field := range []string{
+				"focus_scope_modes", "window_title_match_modes", "unscoped_focus_allowed",
+			} {
+				if !strings.Contains(string(schema), `"`+field+`"`) {
+					t.Errorf("robotgo_capabilities schema omitted %q: %s", field, schema)
+				}
+			}
+		}
 		if tool.Name == ToolElementAct {
 			schema, marshalErr := json.Marshal(tool.InputSchema)
 			if marshalErr != nil {
@@ -1542,5 +1555,56 @@ func TestNewRejectsNilSession(t *testing.T) {
 	var typedNil *fakeSession
 	if _, err := New(typedNil); err == nil {
 		t.Fatal("New(typed nil) unexpectedly succeeded")
+	}
+}
+
+func TestActAcceptsKeyChordWithoutTargetPIDOverMCP(t *testing.T) {
+	var received agent.ActionRequest
+	fake := &fakeSession{
+		catalog: agent.OperationCatalog{
+			SchemaVersion: agent.CatalogSchemaVersion,
+			Operations: []agent.OperationCapability{{
+				Operation:             agent.OperationKeyChord,
+				Available:             true,
+				PolicyAllowed:         true,
+				FocusScopeModes:       []agent.FocusScopeMode{agent.FocusScopeAppID},
+				WindowTitleMatchModes: []agent.WindowTitleMatchMode{agent.WindowTitleMatchExact, agent.WindowTitleMatchPrefix, agent.WindowTitleMatchContains},
+			}},
+		},
+		executeFunc: func(_ context.Context, request agent.ActionRequest) (agent.ActionResult, error) {
+			received = request
+			return agent.ActionResult{
+				ActionID: "action-1", Operation: request.Operation, Status: agent.ActionSucceeded,
+			}, nil
+		},
+	}
+	client := connectProtocol(t, newProtocolServer(t, fake))
+
+	capResult := callTool(t, client, ToolCapabilities, map[string]any{})
+	capOutput := decodeOutput[CapabilitiesOutput](t, capResult)
+	if capResult.IsError || capOutput.Catalog.SchemaVersion != agent.CatalogSchemaVersion ||
+		len(capOutput.Catalog.Operations) != 1 ||
+		len(capOutput.Catalog.Operations[0].FocusScopeModes) != 1 ||
+		capOutput.Catalog.Operations[0].FocusScopeModes[0] != agent.FocusScopeAppID {
+		t.Fatalf("capabilities output = %+v", capOutput)
+	}
+
+	actResult := callTool(t, client, ToolAct, map[string]any{
+		"mode": "execute",
+		"request": map[string]any{
+			"operation": "keyboard.chord",
+			"confirmed": true,
+			"key_chord": map[string]any{
+				"key":       "c",
+				"modifiers": []string{"control"},
+			},
+		},
+	})
+	actOutput := decodeOutput[ActOutput](t, actResult)
+	if actResult.IsError || actOutput.Result == nil || actOutput.Result.Status != agent.ActionSucceeded {
+		t.Fatalf("untargeted key_chord MCP result = %+v (raw=%s)", actOutput, serializedResult(t, actResult))
+	}
+	if received.KeyChord == nil || received.KeyChord.Key != "c" || received.KeyChord.TargetPID != 0 {
+		t.Fatalf("received key_chord request = %+v", received)
 	}
 }

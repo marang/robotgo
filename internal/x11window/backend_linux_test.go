@@ -16,6 +16,7 @@ type fakeSystem struct {
 	byPID         map[uint32]windowbackend.Handle
 	pids          map[windowbackend.Handle]uint32
 	titles        map[windowbackend.Handle]string
+	appIDs        map[windowbackend.Handle]string
 	windowRects   map[windowbackend.Handle]windowbackend.Rect
 	clientRects   map[windowbackend.Handle]windowbackend.Rect
 	states        map[windowbackend.Handle]map[windowbackend.State]bool
@@ -48,6 +49,9 @@ func (system *fakeSystem) WindowProcessID(handle windowbackend.Handle) (uint32, 
 }
 func (system *fakeSystem) WindowText(handle windowbackend.Handle) (string, error) {
 	return system.titles[handle], system.err
+}
+func (system *fakeSystem) WindowAppID(handle windowbackend.Handle) (string, error) {
+	return system.appIDs[handle], system.err
 }
 func (system *fakeSystem) WindowRect(handle windowbackend.Handle) (windowbackend.Rect, error) {
 	return system.windowRects[handle], system.err
@@ -86,6 +90,7 @@ func newFakeBackend() (*Backend, *fakeSystem) {
 		byPID:       map[uint32]windowbackend.Handle{1234: handle},
 		pids:        map[windowbackend.Handle]uint32{handle: 1234},
 		titles:      map[windowbackend.Handle]string{handle: "RobotGo X11"},
+		appIDs:      map[windowbackend.Handle]string{handle: "RobotGoClass"},
 		windowRects: map[windowbackend.Handle]windowbackend.Rect{handle: {X: 8, Y: 9, Width: 640, Height: 480}},
 		clientRects: map[windowbackend.Handle]windowbackend.Rect{handle: {X: 12, Y: 30, Width: 620, Height: 450}},
 		states: map[windowbackend.Handle]map[windowbackend.State]bool{
@@ -118,6 +123,9 @@ func TestBackendIntrospectionContract(t *testing.T) {
 	if pid, err := backend.PID(handle); err != nil || pid != 1234 {
 		t.Fatalf("PID() = %d, %v", pid, err)
 	}
+	if appID, err := backend.AppID(handle); err != nil || appID != "RobotGoClass" {
+		t.Fatalf("AppID() = %q, %v", appID, err)
+	}
 	if title, err := backend.Title(handle); err != nil || title != "RobotGo X11" {
 		t.Fatalf("Title() = %q, %v", title, err)
 	}
@@ -137,6 +145,50 @@ func TestBackendIntrospectionContract(t *testing.T) {
 	}
 	if state, err := backend.TopMost(handle); err != nil || !state {
 		t.Fatalf("TopMost() = %v, %v", state, err)
+	}
+}
+
+func TestParseWMClass(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     []byte
+		want    string
+		wantErr bool
+	}{
+		{name: "instance and class", raw: []byte("blender\x00Blender\x00"), want: "Blender"},
+		{name: "reverse dns class", raw: []byte("navigator\x00org.mozilla.firefox\x00"), want: "org.mozilla.firefox"},
+		{name: "instance fallback without class", raw: []byte("xterm\x00"), want: "xterm"},
+		{name: "instance fallback with empty class", raw: []byte("xterm\x00\x00"), want: "xterm"},
+		{name: "class with empty instance", raw: []byte("\x00FreeCAD\x00"), want: "FreeCAD"},
+		{name: "empty property", raw: nil, wantErr: true},
+		{name: "null only", raw: []byte("\x00\x00"), wantErr: true},
+		{name: "whitespace only", raw: []byte("  \x00\t\x00"), wantErr: true},
+		{name: "invalid utf8", raw: []byte("\xff\xfe\x00\xff\xfe\x00"), wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseWMClass(tc.raw)
+			if tc.wantErr {
+				if !errors.Is(err, ErrWindowNotFound) || got != "" {
+					t.Fatalf("parseWMClass(%q) = %q, %v; want ErrWindowNotFound", tc.raw, got, err)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("parseWMClass(%q) = %q, %v; want %q, nil", tc.raw, got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestBackendAppIDRejectsMissingAndInvalid(t *testing.T) {
+	backend, system := newFakeBackend()
+	system.appIDs[system.active] = ""
+	if appID, err := backend.AppID(system.active); !errors.Is(err, ErrWindowNotFound) || appID != "" {
+		t.Fatalf("AppID(empty) = %q, %v; want ErrWindowNotFound", appID, err)
+	}
+	if appID, err := backend.AppID(0); !errors.Is(err, ErrInvalidWindow) || appID != "" {
+		t.Fatalf("AppID(0) = %q, %v; want ErrInvalidWindow", appID, err)
 	}
 }
 

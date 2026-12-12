@@ -4,6 +4,8 @@ package robotgo
 
 import (
 	"errors"
+	"fmt"
+	"runtime"
 
 	"go.izoone.com/robotgo/internal/darwinwindow"
 	"go.izoone.com/robotgo/internal/windowbackend"
@@ -17,6 +19,10 @@ func platformPureGoWindowBackend() windowbackend.Backend {
 
 func closePureGoPlatformWindow() error {
 	return translatePureGoWindowError(pureGoDarwinWindowBackend.CloseSystem())
+}
+
+func pureGoActiveWindowAppID() (string, error) {
+	return "", fmt.Errorf("%w: get active window app id on %s", ErrNotSupported, runtime.GOOS)
 }
 
 func platformPureGoWindowCapability() FeatureCapability {

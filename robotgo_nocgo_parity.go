@@ -111,6 +111,13 @@ func GetHWNDByPid(pid int) int {
 func GetMousePos() (int, int)               { return Location() }
 func GetTitleE(args ...int) (string, error) { return pureGoWindowTitle(args...) }
 
+// GetActiveAppIDE returns the active window's platform application identifier
+// where the compositor or windowing system provides one (Wayland app_id or
+// XWayland window_properties.class on Sway, class on Hyprland, WM_CLASS on
+// X11). Platforms or compositors without a trustworthy active app-identity
+// query return an error wrapping ErrNotSupported.
+func GetActiveAppIDE() (string, error) { return pureGoActiveWindowAppID() }
+
 // GetTitleTargetE gets the title of an explicit process or window handle.
 // Unlike GetTitleE, isHandle does not inherit the legacy TreatAsHandle setting.
 func GetTitleTargetE(target int, isHandle bool) (string, error) {

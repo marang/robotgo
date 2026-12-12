@@ -38,25 +38,31 @@ func run() (returnErr error) {
 	modifiers := flag.String("modifiers", "control", "comma-separated alt,control,meta,shift modifiers")
 	windowTarget := flag.Int("window-target", 0, "positive process ID or native handle")
 	windowKind := flag.String("window-kind", "process", "process or handle")
-	windowTitle := flag.String("window-title", "", "exact expected live title for activation")
+	windowAppID := flag.String("window-app-id", "", "Wayland app_id / XWayland class / X11 WM_CLASS for active-window chord scoping")
+	windowTitle := flag.String("window-title", "", "expected live window title (optional for app-id chord scoping)")
+	titleMatch := flag.String("title-match", "", "title match mode: exact (default), prefix, or contains")
+	allowUnscopedFocus := flag.Bool("allow-unscoped-focus", false, "explicitly allow focus-gated chords without a window matcher")
 	flag.Parse()
 
 	operation, request, policy, err := actionConfiguration(actionFlags{
-		operationName: *operationName,
-		displayID:     *displayID,
-		x:             *x,
-		y:             *y,
-		endX:          *endX,
-		endY:          *endY,
-		deltaX:        *deltaX,
-		deltaY:        *deltaY,
-		events:        *events,
-		duration:      *duration,
-		key:           *key,
-		modifiers:     *modifiers,
-		windowTarget:  *windowTarget,
-		windowKind:    *windowKind,
-		windowTitle:   *windowTitle,
+		operationName:      *operationName,
+		displayID:          *displayID,
+		x:                  *x,
+		y:                  *y,
+		endX:               *endX,
+		endY:               *endY,
+		deltaX:             *deltaX,
+		deltaY:             *deltaY,
+		events:             *events,
+		duration:           *duration,
+		key:                *key,
+		modifiers:          *modifiers,
+		windowTarget:       *windowTarget,
+		windowKind:         *windowKind,
+		windowAppID:        *windowAppID,
+		windowTitle:        *windowTitle,
+		titleMatch:         *titleMatch,
+		allowUnscopedFocus: *allowUnscopedFocus,
 	})
 	if err != nil {
 		return err
@@ -89,21 +95,24 @@ func run() (returnErr error) {
 }
 
 type actionFlags struct {
-	operationName string
-	displayID     int
-	x             int
-	y             int
-	endX          int
-	endY          int
-	deltaX        int
-	deltaY        int
-	events        uint
-	duration      int
-	key           string
-	modifiers     string
-	windowTarget  int
-	windowKind    string
-	windowTitle   string
+	operationName      string
+	displayID          int
+	x                  int
+	y                  int
+	endX               int
+	endY               int
+	deltaX             int
+	deltaY             int
+	events             uint
+	duration           int
+	key                string
+	modifiers          string
+	windowTarget       int
+	windowKind         string
+	windowAppID        string
+	windowTitle        string
+	titleMatch         string
+	allowUnscopedFocus bool
 }
 
 func actionConfiguration(flags actionFlags) (
@@ -153,14 +162,32 @@ func actionConfiguration(flags actionFlags) (
 		if err != nil {
 			return "", agent.ActionRequest{}, agent.Policy{}, err
 		}
+		matchMode, err := parseTitleMatch(flags.titleMatch)
+		if err != nil {
+			return "", agent.ActionRequest{}, agent.Policy{}, err
+		}
 		policy.AllowedOperations = []agent.Operation{agent.OperationKeyChord}
 		policy.AllowedKeys = []string{flags.key}
 		policy.AllowedModifiers = append([]agent.KeyModifier(nil), chordModifiers...)
-		policy.AllowedWindows = []agent.WindowTarget{{
-			Target: flags.windowTarget, Kind: agent.WindowTargetProcess,
-			ExpectedTitle: flags.windowTitle,
-		}}
 		policy.MaxChordKeys = uint32(len(chordModifiers) + 1)
+		switch {
+		case flags.allowUnscopedFocus:
+			policy.AllowUnscopedFocus = true
+		case flags.windowAppID != "":
+			policy.AllowedWindows = []agent.WindowTarget{{
+				Kind:          agent.WindowTargetApp,
+				AppID:         flags.windowAppID,
+				ExpectedTitle: flags.windowTitle,
+				TitleMatch:    matchMode,
+			}}
+		default:
+			policy.AllowedWindows = []agent.WindowTarget{{
+				Target:        flags.windowTarget,
+				Kind:          agent.WindowTargetProcess,
+				ExpectedTitle: flags.windowTitle,
+				TitleMatch:    matchMode,
+			}}
+		}
 		return agent.OperationKeyChord, agent.ActionRequest{
 			KeyChord: &agent.KeyChordAction{
 				Key: flags.key, Modifiers: chordModifiers, TargetPID: flags.windowTarget,
@@ -171,9 +198,14 @@ func actionConfiguration(flags actionFlags) (
 		if err != nil {
 			return "", agent.ActionRequest{}, agent.Policy{}, err
 		}
+		matchMode, err := parseTitleMatch(flags.titleMatch)
+		if err != nil {
+			return "", agent.ActionRequest{}, agent.Policy{}, err
+		}
 		policy.AllowedOperations = []agent.Operation{agent.OperationActivate}
 		policy.AllowedWindows = []agent.WindowTarget{{
-			Target: flags.windowTarget, Kind: kind, ExpectedTitle: flags.windowTitle,
+			Target: flags.windowTarget, Kind: kind,
+			ExpectedTitle: flags.windowTitle, TitleMatch: matchMode,
 		}}
 		return agent.OperationActivate, agent.ActionRequest{
 			Activate: &agent.ActivateWindowAction{Target: flags.windowTarget, Kind: kind},
@@ -210,5 +242,18 @@ func parseWindowKind(value string) (agent.WindowTargetKind, error) {
 		return kind, nil
 	default:
 		return "", fmt.Errorf("unsupported window target kind %q", value)
+	}
+}
+
+func parseTitleMatch(value string) (agent.WindowTitleMatchMode, error) {
+	if value == "" {
+		return "", nil
+	}
+	mode := agent.WindowTitleMatchMode(value)
+	switch mode {
+	case agent.WindowTitleMatchExact, agent.WindowTitleMatchPrefix, agent.WindowTitleMatchContains:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("unsupported title match mode %q", value)
 	}
 }

@@ -48,7 +48,7 @@ func resolveUICapability(policy Policy, capabilities robotgo.RuntimeCapabilities
 	_, confirmationRequired := policy.requireConfirmation[OperationResolveUI]
 	_, operationAllowed := policy.allowOperation[OperationResolveUI]
 	_, inspectAllowed := policy.allowOperation[OperationInspectUI]
-	policyAllowed := operationAllowed && inspectAllowed && len(policy.allowWindow) > 0 &&
+	policyAllowed := operationAllowed && inspectAllowed && hasExactNumericAllowedWindow(policy) &&
 		len(policy.allowUIRole) > 0
 	for _, property := range []UIProperty{
 		UIPropertyRole, UIPropertyName, UIPropertyState, UIPropertyBounds, UIPropertyActions,
@@ -97,7 +97,7 @@ func elementActCapability(
 	_, operationAllowed := policy.allowOperation[OperationElementAct]
 	_, inspectAllowed := policy.allowOperation[OperationInspectUI]
 	_, resolveAllowed := policy.allowOperation[OperationResolveUI]
-	policyAllowed := operationAllowed && inspectAllowed && len(policy.allowWindow) > 0 &&
+	policyAllowed := operationAllowed && inspectAllowed && hasExactNumericAllowedWindow(policy) &&
 		len(policy.allowUIAction) > 0 && policy.MaxActions > 0 &&
 		policy.MinActionIntervalMillis > 0 && policy.UIActionTimeoutMillis > 0 &&
 		policy.SessionTimeoutMillis > 0 && (!policy.RequireCapabilityLease || resolveAllowed)
@@ -201,7 +201,7 @@ func viewCapability(policy Policy, capabilities robotgo.RuntimeCapabilities) Ope
 func inspectUICapability(policy Policy, capabilities robotgo.RuntimeCapabilities) OperationCapability {
 	_, confirmationRequired := policy.requireConfirmation[OperationInspectUI]
 	_, operationAllowed := policy.allowOperation[OperationInspectUI]
-	policyAllowed := operationAllowed && len(policy.allowWindow) > 0 &&
+	policyAllowed := operationAllowed && hasExactNumericAllowedWindow(policy) &&
 		len(policy.allowUIRole) > 0 && len(policy.allowUIProperty) > 0 &&
 		policy.MaxQueries > 0 && policy.MaxObservations > 0 &&
 		policy.MaxUIElements > 0 && policy.MaxUITreeDepth > 0 && policy.MaxUIStringBytes > 0 &&
@@ -225,8 +225,34 @@ func inspectUICapability(policy Policy, capabilities robotgo.RuntimeCapabilities
 }
 
 func keyChordCapability(policy Policy, capabilities robotgo.RuntimeCapabilities) OperationCapability {
-	feature := keyChordFeature(capabilities)
-	return elevatedCooperativeOperationCapability(OperationKeyChord, policy, feature)
+	feature, modes := keyChordFeatureForPolicy(policy, capabilities)
+	capability := elevatedCooperativeOperationCapability(OperationKeyChord, policy, feature)
+	capability.FocusScopeModes = modes
+	capability.WindowTitleMatchModes = append([]WindowTitleMatchMode(nil), allWindowTitleMatchModes...)
+	capability.UnscopedFocusAllowed = policy.AllowUnscopedFocus
+	return capability
+}
+
+func keyChordFeatureForPolicy(
+	policy Policy,
+	capabilities robotgo.RuntimeCapabilities,
+) (robotgo.FeatureCapability, []FocusScopeMode) {
+	if !capabilities.Keyboard.Available {
+		return capabilities.Keyboard, nil
+	}
+	modes := focusScopeModesForPolicy(policy, capabilities)
+	if len(modes) > 0 {
+		return capabilities.Keyboard, modes
+	}
+	if len(policy.allowAppWindow) > 0 && !policy.AllowUnscopedFocus && !hasAllowedProcessWindow(policy) {
+		feature := capabilities.Keyboard
+		feature.Available = false
+		feature.Reason = robotgo.ErrNotSupported.Error() +
+			": active-window app-identity verification is unavailable on the selected backend"
+		feature.Notes = "use Sway, Hyprland, or X11 for active-window app_id/WM_CLASS matching, or opt in to allow_unscoped_focus in an isolated session"
+		return feature, nil
+	}
+	return keyChordFeature(capabilities), nil
 }
 
 func keyChordFeature(capabilities robotgo.RuntimeCapabilities) robotgo.FeatureCapability {
@@ -293,6 +319,7 @@ func activationFeature(policy Policy, capabilities robotgo.RuntimeCapabilities) 
 func activationCapability(policy Policy, capabilities robotgo.RuntimeCapabilities) OperationCapability {
 	feature := activationFeature(policy, capabilities)
 	capability := elevatedOperationCapability(OperationActivate, policy, feature)
+	capability.WindowTitleMatchModes = append([]WindowTitleMatchMode(nil), allWindowTitleMatchModes...)
 	if !feature.Available &&
 		(capabilities.Runtime.GOOS == goOSLinux &&
 			capabilities.Runtime.DisplayServer == robotgo.DisplayServerWayland ||
@@ -462,6 +489,14 @@ func cloneCatalog(source OperationCatalog) OperationCatalog {
 		cloned.Operations[index].ScrollAxes = append(
 			[]ScrollAxis(nil),
 			cloned.Operations[index].ScrollAxes...,
+		)
+		cloned.Operations[index].FocusScopeModes = append(
+			[]FocusScopeMode(nil),
+			cloned.Operations[index].FocusScopeModes...,
+		)
+		cloned.Operations[index].WindowTitleMatchModes = append(
+			[]WindowTitleMatchMode(nil),
+			cloned.Operations[index].WindowTitleMatchModes...,
 		)
 		cloned.Operations[index].UIConditionKinds = append(
 			[]UIElementConditionKind(nil),

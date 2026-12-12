@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"runtime"
 	"time"
 
@@ -26,11 +25,6 @@ func nativeWaylandProtocolVersions() nativeWaylandProtocolInfo {
 	info.VirtualPointer = nativeMouseProtocolVersion()
 	unlockMouse()
 	return info
-}
-
-func hasCommand(name string) bool {
-	_, err := exec.LookPath(name)
-	return err == nil
 }
 
 var (

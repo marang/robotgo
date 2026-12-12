@@ -1119,6 +1119,9 @@ func validatePureGoActiveWindow(
 // GetPidE gets the active window process ID or returns an explicit backend
 // error.
 func GetPidE() (int, error) {
+	if runtime.GOOS == "linux" && DetectDisplayServer() == DisplayServerWayland {
+		return waylandActiveWindowPID()
+	}
 	backend, err := pureGoWindowBackend()
 	if err != nil {
 		return 0, err

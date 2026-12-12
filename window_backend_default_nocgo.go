@@ -2,7 +2,12 @@
 
 package robotgo
 
-import "go.izoone.com/robotgo/internal/windowbackend"
+import (
+	"fmt"
+	"runtime"
+
+	"go.izoone.com/robotgo/internal/windowbackend"
+)
 
 func platformPureGoWindowBackend() windowbackend.Backend {
 	return nil
@@ -16,3 +21,7 @@ func platformPureGoWindowCapability() FeatureCapability {
 }
 
 func closePureGoPlatformWindow() error { return nil }
+
+func pureGoActiveWindowAppID() (string, error) {
+	return "", fmt.Errorf("%w: get active window app id on %s", ErrNotSupported, runtime.GOOS)
+}

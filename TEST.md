@@ -392,7 +392,10 @@ redaction, observation-bound element-action validation, offered-action and
 value/timeout policy, target-relative state/focus/value conditions,
 already-satisfied no-dispatch behavior, separate semantic-verification quotas,
 Action Proof v1 outcomes and counts, native-reference/value zeroing,
-no-match/timeout cleanup, payload-free terminal audit events, and the documented
+no-match/timeout cleanup, payload-free terminal audit events, active-window
+app-identity (`app_id` / `WM_CLASS`) and `exact`/`prefix`/`contains` title
+matchers, `allow_unscoped_focus` default-deny vs. opt-in focus-gate behavior
+across Sway/Hyprland/X11/unsupported compositors, and the documented
 input and capture cancellation boundaries.
 
 Semantic Recorder and generated-flow coverage is part of the default agent

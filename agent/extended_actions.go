@@ -231,16 +231,7 @@ func (s *Session) executeKeyChord(ctx context.Context, action KeyChordAction) (r
 }
 
 func (s *Session) validateActiveWindow(action KeyChordAction) error {
-	identity := windowTargetIdentity{target: action.TargetPID, kind: WindowTargetProcess}
-	target := s.policy.allowWindow[identity]
-	title, err := s.driver.WindowTitle(action.TargetPID, WindowTargetProcess)
-	if err != nil {
-		return err
-	}
-	if title != target.ExpectedTitle {
-		return ErrStaleTarget
-	}
-	return nil
+	return s.verifyFocusGate(action.TargetPID)
 }
 
 func (s *Session) executeActivate(ctx context.Context, action ActivateWindowAction) error {
@@ -270,7 +261,7 @@ func (s *Session) resolveValidatedWindow(action ActivateWindowAction) (int, erro
 	if err != nil {
 		return 0, err
 	}
-	if title != target.ExpectedTitle {
+	if !target.matchesTitle(title) {
 		return 0, ErrStaleTarget
 	}
 	return handle, nil

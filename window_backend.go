@@ -3,37 +3,21 @@
 package robotgo
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime"
 	"strings"
-	"time"
-
-	commandpkg "go.izoone.com/robotgo/internal/command"
 )
 
 const (
-	windowBackendSway              = "sway"
-	windowBackendHypr              = "hyprland"
-	windowBackendWlroots           = "wlroots-generic"
-	windowBackendCore              = "wayland-core"
 	reasonWaylandGlobalUnsupported = "global foreign-window operations are not universally available in Wayland core protocols"
 	notesWlrootsBackend            = "wlroots generic backend selected; operation support to be implemented via wlroots-compatible paths"
 	reasonCompositorSpecific       = "compositor-specific backend selected with partial operation support"
-	notesSwayPartialSupport        = "supports active-window title/PID, compositor-node/client geometry, and close; stable active handles remain unsupported; active minimize/maximize available when wlrctl is present"
-	notesHyprPartialSupport        = "supports active-window title/PID, compositor-reported window geometry, close, and reliable maximize query/set/restore across Hyprland hyprlang/Lua config providers; stable active handles remain unsupported; active minimize requires wlrctl"
-	cmdSwayMsg                     = "swaymsg"
-	cmdHyprCtl                     = "hyprctl"
-	cmdWlrCtl                      = "wlrctl"
-	argJSON                        = "-j"
-	argRawJSON                     = "-r"
-	argType                        = "-t"
-	argGetTree                     = "get_tree"
-	argStatus                      = "status"
-	argActiveWindow                = "activewindow"
+	notesSwayPartialSupport        = "supports active-window title/PID/app-id, compositor-node/client geometry, and close; stable active handles remain unsupported; active minimize/maximize available when wlrctl is present"
+	notesHyprPartialSupport        = "supports active-window title/PID/app-id, compositor-reported window geometry, close, and reliable maximize query/set/restore across Hyprland hyprlang/Lua config providers; stable active handles remain unsupported; active minimize requires wlrctl"
 	argWindow                      = "window"
+	argStatus                      = "status"
 	argMinimize                    = "minimize"
 	argMaximize                    = "maximize"
 	argStateActive                 = "state:active"
@@ -49,7 +33,6 @@ const (
 	hyprlandLuaCloseActive         = `hl.dsp.window.close({})`
 	hyprlandLuaMaximizeActive      = `hl.dsp.window.fullscreen_state({ internal = 1, client = 1, action = "set" })`
 	hyprlandLuaRestoreActive       = `hl.dsp.window.fullscreen_state({ internal = 0, client = 0, action = "set" })`
-	windowCommandTimeout           = 2 * time.Second
 	hyprlandFullscreenNone         = 0
 	hyprlandFullscreenMaximized    = 1
 	hyprlandFullscreenFull         = 2
@@ -57,47 +40,18 @@ const (
 )
 
 var (
-	errWindowTitleUnavailable    = errors.New("window title unavailable from compositor backend")
 	errWindowGeometryUnavailable = errors.New("window geometry unavailable from compositor backend")
-	errWindowIdentityUnavailable = errors.New("window identity unavailable from selected backend")
 	errWindowStateUnavailable    = errors.New("window state unavailable from compositor backend")
 	errWindowOperationFailed     = errors.New("window operation failed for compositor backend")
 	errHyprlandStatusUnavailable = errors.New("hyprland status request unavailable")
-	errInvalidWindowCommandBound = errors.New("invalid window command timeout")
-	runWindowCommand             = func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		return commandpkg.Output(ctx, name, args...)
-	}
 )
-
-func runBoundedWindowCommand(name string, args ...string) ([]byte, error) {
-	return runWindowCommandWithin(windowCommandTimeout, name, args...)
-}
-
-func runWindowCommandWithin(
-	timeout time.Duration,
-	name string,
-	args ...string,
-) ([]byte, error) {
-	if timeout <= 0 {
-		return nil, fmt.Errorf("%w: %s", errInvalidWindowCommandBound, timeout)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	output, err := runWindowCommand(ctx, name, args...)
-	if err == nil {
-		return output, nil
-	}
-	if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
-		err = errors.Join(err, ctxErr)
-	}
-	return output, err
-}
 
 type windowBackend interface {
 	Name() string
 	Capability() FeatureCapability
 	Active() (Handle, error)
 	PID() (int, error)
+	AppID() (string, error)
 	SetActive(win Handle) error
 	Minimize(pid int, state bool, isPid bool) error
 	Maximize(pid int, state bool, isPid bool) error
@@ -183,6 +137,10 @@ func (nativeWindowBackend) PID() (int, error) {
 		)
 	}
 	return pid, nil
+}
+
+func (nativeWindowBackend) AppID() (string, error) {
+	return nativeActiveWindowAppID()
 }
 
 func (nativeWindowBackend) SetActive(win Handle) error {
@@ -325,6 +283,10 @@ func (b waylandCoreWindowBackend) PID() (int, error) {
 	return 0, b.unsupported("get active window pid")
 }
 
+func (b waylandCoreWindowBackend) AppID() (string, error) {
+	return "", b.unsupported("get active window app id")
+}
+
 func (b waylandCoreWindowBackend) SetActive(win Handle) error {
 	_ = win
 	return b.unsupported("set active window")
@@ -396,20 +358,10 @@ func (swayWindowBackend) Active() (Handle, error) {
 	)
 }
 func (swayWindowBackend) PID() (int, error) {
-	if !hasCommand(cmdSwayMsg) {
-		return 0, waylandWindowNotSupported("get active window pid (swaymsg unavailable)")
-	}
-	node, err := getSwayActiveWindow()
-	if err != nil {
-		return 0, fmt.Errorf("%w: %w", errWindowIdentityUnavailable, err)
-	}
-	if node.PID == nil || *node.PID <= 0 {
-		return 0, fmt.Errorf(
-			"%w: sway response omitted a valid active-window pid",
-			errWindowIdentityUnavailable,
-		)
-	}
-	return *node.PID, nil
+	return getSwayActiveWindowPID()
+}
+func (swayWindowBackend) AppID() (string, error) {
+	return getSwayActiveWindowAppID()
 }
 func (swayWindowBackend) SetActive(win Handle) error {
 	_ = win
@@ -506,20 +458,10 @@ func (hyprlandWindowBackend) Active() (Handle, error) {
 	)
 }
 func (hyprlandWindowBackend) PID() (int, error) {
-	if !hasCommand(cmdHyprCtl) {
-		return 0, waylandWindowNotSupported("get active window pid (hyprctl unavailable)")
-	}
-	info, err := getHyprlandActiveWindow()
-	if err != nil {
-		return 0, fmt.Errorf("%w: %w", errWindowIdentityUnavailable, err)
-	}
-	if info.PID == nil || *info.PID <= 0 {
-		return 0, fmt.Errorf(
-			"%w: hyprland response omitted a valid active-window pid",
-			errWindowIdentityUnavailable,
-		)
-	}
-	return *info.PID, nil
+	return getHyprlandActiveWindowPID()
+}
+func (hyprlandWindowBackend) AppID() (string, error) {
+	return getHyprlandActiveWindowAppID()
 }
 func (hyprlandWindowBackend) SetActive(win Handle) error {
 	_ = win
@@ -697,6 +639,10 @@ func (wlrootsGenericWindowBackend) PID() (int, error) {
 	return 0, waylandWindowNotSupported("get active window pid")
 }
 
+func (wlrootsGenericWindowBackend) AppID() (string, error) {
+	return "", waylandWindowNotSupported("get active window app id")
+}
+
 func (wlrootsGenericWindowBackend) SetActive(win Handle) error {
 	_ = win
 	return waylandWindowNotSupported("set active window")
@@ -813,29 +759,6 @@ func validHyprlandFullscreenMode(mode int) bool {
 
 func hyprlandFullscreenModeIsMaximized(mode int) bool {
 	return mode == hyprlandFullscreenMaximized || mode == hyprlandFullscreenMaxAndFull
-}
-
-func getHyprlandActiveWindow() (hyprlandActiveWindow, error) {
-	out, err := runBoundedWindowCommand(cmdHyprCtl, argActiveWindow, argJSON)
-	if err != nil {
-		return hyprlandActiveWindow{}, err
-	}
-	var info hyprlandActiveWindow
-	if err := json.Unmarshal(out, &info); err != nil {
-		return hyprlandActiveWindow{}, fmt.Errorf("invalid hyprland json: %w", err)
-	}
-	return info, nil
-}
-
-func getHyprlandActiveWindowTitle() (string, error) {
-	info, err := getHyprlandActiveWindow()
-	if err != nil {
-		return "", fmt.Errorf("%w: %w", errWindowTitleUnavailable, err)
-	}
-	if strings.TrimSpace(info.Title) == "" {
-		return "", errWindowTitleUnavailable
-	}
-	return info.Title, nil
 }
 
 var specificWindowBackends = map[string]func() windowBackend{

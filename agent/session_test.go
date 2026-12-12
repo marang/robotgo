@@ -54,6 +54,14 @@ type fakeDriver struct {
 	windowTitle      string
 	windowTitles     []string
 	windowTitleCalls int
+	activeAppID      string
+	activeAppIDs     []string
+	activeAppIDCalls int
+	activeAppIDErr   error
+	activeTitle      string
+	activeTitles     []string
+	activeTitleCalls int
+	activeTitleErr   error
 	resolvedHandle   int
 	callHook         func(driverCall)
 	callError        func(driverCall) error
@@ -183,6 +191,51 @@ func (d *fakeDriver) WindowTitle(target int, kind WindowTargetKind) (string, err
 		return "", err
 	}
 	return d.nextWindowTitle(), nil
+}
+
+func (d *fakeDriver) ActiveWindowAppID() (string, error) {
+	call := driverCall{operation: OperationKeyChord, text: "active-app-id"}
+	if err := d.record(call); err != nil {
+		return "", err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.activeAppIDErr != nil {
+		return "", d.activeAppIDErr
+	}
+	if len(d.activeAppIDs) > 0 {
+		index := d.activeAppIDCalls
+		d.activeAppIDCalls++
+		if index >= len(d.activeAppIDs) {
+			index = len(d.activeAppIDs) - 1
+		}
+		return d.activeAppIDs[index], nil
+	}
+	return d.activeAppID, nil
+}
+
+func (d *fakeDriver) ActiveWindowTitle() (string, error) {
+	call := driverCall{operation: OperationKeyChord, text: "active-title"}
+	if err := d.record(call); err != nil {
+		return "", err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.activeTitleErr != nil {
+		return "", d.activeTitleErr
+	}
+	if len(d.activeTitles) > 0 {
+		index := d.activeTitleCalls
+		d.activeTitleCalls++
+		if index >= len(d.activeTitles) {
+			index = len(d.activeTitles) - 1
+		}
+		return d.activeTitles[index], nil
+	}
+	if d.activeTitle != "" {
+		return d.activeTitle, nil
+	}
+	return d.windowTitle, nil
 }
 
 func (d *fakeDriver) nextWindowTitle() string {

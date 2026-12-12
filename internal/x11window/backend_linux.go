@@ -27,6 +27,7 @@ type System interface {
 	FindWindowByPID(uint32) (windowbackend.Handle, error)
 	WindowProcessID(windowbackend.Handle) (uint32, error)
 	WindowText(windowbackend.Handle) (string, error)
+	WindowAppID(windowbackend.Handle) (string, error)
 	WindowRect(windowbackend.Handle) (windowbackend.Rect, error)
 	ClientRect(windowbackend.Handle) (windowbackend.Rect, error)
 	ActivateWindow(windowbackend.Handle) error
@@ -140,6 +141,21 @@ func (backend *Backend) Title(handle windowbackend.Handle) (string, error) {
 		return "", fmt.Errorf("%w: XID %#x has no title", ErrWindowNotFound, uintptr(handle))
 	}
 	return title, nil
+}
+
+// AppID returns the non-empty ICCCM WM_CLASS application identifier.
+func (backend *Backend) AppID(handle windowbackend.Handle) (string, error) {
+	if err := backend.validate(handle); err != nil {
+		return "", err
+	}
+	appID, err := backend.system.WindowAppID(handle)
+	if err != nil {
+		return "", fmt.Errorf("%w: get app id for XID %#x: %w", ErrOperation, uintptr(handle), err)
+	}
+	if appID == "" {
+		return "", fmt.Errorf("%w: XID %#x has no WM_CLASS", ErrWindowNotFound, uintptr(handle))
+	}
+	return appID, nil
 }
 
 // Bounds returns outer or client geometry in root coordinates.

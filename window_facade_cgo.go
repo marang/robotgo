@@ -8,10 +8,6 @@ import (
 	"time"
 )
 
-func waylandWindowNotSupported(op string) error {
-	return fmt.Errorf("%w: %s on Wayland", ErrNotSupported, op)
-}
-
 func linuxWindowStateNotSupported(op string) error {
 	if isWaylandSession() {
 		return waylandWindowNotSupported(op)
@@ -314,6 +310,15 @@ func GetPid() int {
 // error.
 func GetPidE() (int, error) {
 	return resolveWindowBackend().PID()
+}
+
+// GetActiveAppIDE returns the active window's platform application identifier
+// where the compositor or windowing system provides one (Wayland app_id or
+// XWayland window_properties.class on Sway, class on Hyprland, WM_CLASS on
+// X11). Platforms or compositors without a trustworthy active app-identity
+// query return an error wrapping ErrNotSupported.
+func GetActiveAppIDE() (string, error) {
+	return resolveWindowBackend().AppID()
 }
 
 // internalGetBounds get the window bounds
