@@ -1,0 +1,33 @@
+{
+  "allowed_operations": [
+    "desktop.observe",
+    "desktop.view",
+    "pointer.move",
+    "pointer.click",
+    "pointer.scroll",
+    "pointer.drag",
+    "keyboard.type-text"
+  ],
+  "allowed_display_ids": [0],
+  "allowed_mouse_buttons": ["left", "center", "right"],
+  "allow_double_click": true,
+  "allow_full_display_view": true,
+  "max_actions": 500,
+  "max_text_runes": 2000,
+  "max_scroll_events": 25,
+  "max_scroll_distance": 5000,
+  "max_drag_distance": 4000,
+  "max_drag_duration_ms": 5000,
+  "min_action_interval_ms": 25,
+  "max_observations": 500,
+  "max_capture_pixels": 8294400,
+  "max_view_source_pixels": 8294400,
+  "max_view_encoded_bytes": 8388608,
+  "max_view_width": 3840,
+  "max_view_height": 2160,
+  "max_views": 500,
+  "max_concurrent_views": 1,
+  "min_view_interval_ms": 100,
+  "view_timeout_ms": 5000,
+  "session_timeout_ms": 3600000
+}

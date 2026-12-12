@@ -55,6 +55,9 @@ Use the following documents as the primary entry points:
   for bounded compositor commands, error-cause fidelity, and descendant
   cleanup evidence.
 - [Wayland status](wayland-tasks.md) for backend support and open Wayland work.
+- [Isolated headless Sway sandbox](wayland-sandbox.md) and the portable
+  [`robotgo-sandbox` skill](../skills/robotgo-sandbox/SKILL.md) for running
+  `robotgo-mcp` on Linux/Wayland without sharing host `seat0` or real `$HOME`.
 - [Upstream compatibility audit](compatibility/upstream-master.md) for
   selectively adopted and intentionally rejected upstream changes.
 

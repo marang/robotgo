@@ -1,0 +1,1142 @@
+#!/usr/bin/env bash
+# Portable isolated headless Sway + bubblewrap (bwrap) sandbox manager for robotgo-mcp.
+#
+# Manages a private WLR_BACKENDS=headless Sway compositor under
+# $XDG_RUNTIME_DIR/robotgo-sandbox/ (mode 0700), launches GUI apps inside bwrap
+# (or Flatpak with --nofilesystem=home) without exposing real $HOME, and opens a
+# read-only viewer (wf-recorder -> mpv) without affecting host seat0 or outputs.
+
+set -euo pipefail
+
+readonly PROG_NAME="robotgo-sandbox"
+readonly WAYLAND_SOCKET_NAME="wayland-sandbox"
+readonly DEFAULT_MODE="1920x1080@60"
+readonly DEFAULT_REFRESH="60"
+readonly STARTUP_TIMEOUT_TENTHS=100 # 10 seconds
+
+# Global trap state (kept outside local scopes so traps stay safe under set -u).
+EPHEMERAL_PROFILE_DIR=""
+VIEWER_FIFO_DIR=""
+VIEWER_RECORDER_PID=""
+VIEWER_MPV_PID=""
+STARTUP_SWAY_PID=""
+
+terminate_pid_bounded() {
+  local pid="$1"
+  local max_tenths="${2:-10}"
+  [[ -n "$pid" && "$pid" =~ ^[0-9]+$ ]] || return 0
+  kill -0 "$pid" 2>/dev/null || return 0
+
+  kill -TERM "$pid" 2>/dev/null || true
+  local waited=0
+  while kill -0 "$pid" 2>/dev/null && (( waited < max_tenths )); do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -KILL "$pid" 2>/dev/null || true
+  fi
+  wait "$pid" 2>/dev/null || true
+}
+
+cleanup_ephemeral_profile() {
+  if [[ -n "${EPHEMERAL_PROFILE_DIR:-}" ]]; then
+    rm -rf -- "$EPHEMERAL_PROFILE_DIR"
+    EPHEMERAL_PROFILE_DIR=""
+  fi
+}
+
+cleanup_startup() {
+  if [[ -n "${STARTUP_SWAY_PID:-}" ]]; then
+    terminate_pid_bounded "$STARTUP_SWAY_PID" 10
+    STARTUP_SWAY_PID=""
+    cleanup_stale_runtime_files
+  fi
+}
+
+cleanup_viewer() {
+  if [[ -n "${VIEWER_MPV_PID:-}" ]]; then
+    terminate_pid_bounded "$VIEWER_MPV_PID" 10
+    VIEWER_MPV_PID=""
+  fi
+  if [[ -n "${VIEWER_RECORDER_PID:-}" ]]; then
+    terminate_pid_bounded "$VIEWER_RECORDER_PID" 10
+    VIEWER_RECORDER_PID=""
+  fi
+  if [[ -n "${VIEWER_FIFO_DIR:-}" ]]; then
+    rm -rf -- "$VIEWER_FIFO_DIR"
+    VIEWER_FIFO_DIR=""
+  fi
+}
+
+die() {
+  printf '%s: error: %s\n' "$PROG_NAME" "$*" >&2
+  exit 1
+}
+
+warn() {
+  printf '%s: warning: %s\n' "$PROG_NAME" "$*" >&2
+}
+
+info() {
+  printf '%s: %s\n' "$PROG_NAME" "$*" >&2
+}
+
+require_cmd() {
+  command -v "$1" >/dev/null 2>&1 || die "required command not found in PATH: $1"
+}
+
+usage() {
+  cat <<'EOF'
+Usage:
+  robotgo-sandbox start [--mode=WxH[@Hz]] [--xwayland]
+  robotgo-sandbox stop
+  robotgo-sandbox status
+  robotgo-sandbox resize WxH[@Hz]
+  robotgo-sandbox run [--profile <name> | --ephemeral] [--share-dir <path>]... [--ro-dir <path>]... [--mute] [--flatpak] -- <cmd> [args...]
+  robotgo-sandbox view [--backend wf-recorder|wayvnc]
+  robotgo-sandbox --help
+
+Environment overrides:
+  ROBOTGO_SANDBOX_RUNTIME_DIR   Private runtime dir (default: $XDG_RUNTIME_DIR/robotgo-sandbox)
+  ROBOTGO_SANDBOX_DATA_DIR      Persistent profiles dir (default: ${XDG_DATA_HOME:-$HOME/.local/share}/robotgo-sandbox)
+  ROBOTGO_SANDBOX_VIEWER        Viewer backend: wf-recorder (default) or wayvnc
+  ROBOTGO_SANDBOX_VIEW_FPS      Viewer stream FPS for wf-recorder (default: 30, integer 1..240)
+  ROBOTGO_SANDBOX_VIEW_CODEC    Viewer codec for wf-recorder (default: libx264)
+  ROBOTGO_SANDBOX_WAYVNC_PORT   Loopback port for wayvnc backend (default: 5910)
+  ROBOTGO_SANDBOX_XWAYLAND      Set to 1 to enable sandbox-scoped XWayland (default: 0)
+  ROBOTGO_SANDBOX_WLR_RENDERER  Optional WLR_RENDERER override for headless Sway (e.g. pixman)
+EOF
+}
+
+init_paths() {
+  [[ -n "${XDG_RUNTIME_DIR:-}" ]] || die "XDG_RUNTIME_DIR is unset"
+  [[ -d "$XDG_RUNTIME_DIR" ]] || die "XDG_RUNTIME_DIR does not exist: $XDG_RUNTIME_DIR"
+
+  SANDBOX_RUNTIME_DIR="${ROBOTGO_SANDBOX_RUNTIME_DIR:-$XDG_RUNTIME_DIR/robotgo-sandbox}"
+  if [[ "$SANDBOX_RUNTIME_DIR" == *$'\n'* || "$SANDBOX_RUNTIME_DIR" == *$'\r'* ]]; then
+    die "runtime directory path must not contain newlines"
+  fi
+  SANDBOX_DATA_DIR="${ROBOTGO_SANDBOX_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/robotgo-sandbox}"
+
+  WAYLAND_LINK="$SANDBOX_RUNTIME_DIR/$WAYLAND_SOCKET_NAME"
+  SWAY_SOCK_LINK="$SANDBOX_RUNTIME_DIR/sway.sock"
+  SWAY_PID_FILE="$SANDBOX_RUNTIME_DIR/sway.pid"
+  SWAY_CONFIG_FILE="$SANDBOX_RUNTIME_DIR/sway.conf"
+  SWAY_READY_FILE="$SANDBOX_RUNTIME_DIR/sway.ready"
+  SWAY_LOG_FILE="$SANDBOX_RUNTIME_DIR/sway.log"
+  SWAY_HOME_DIR="$SANDBOX_RUNTIME_DIR/sway-home"
+}
+
+ensure_private_runtime_dir() {
+  if [[ -L "$SANDBOX_RUNTIME_DIR" ]]; then
+    die "refusing symlink as runtime directory: $SANDBOX_RUNTIME_DIR"
+  fi
+  mkdir -p -m 0700 "$SANDBOX_RUNTIME_DIR"
+  chmod 0700 "$SANDBOX_RUNTIME_DIR"
+  [[ -d "$SANDBOX_RUNTIME_DIR" && -O "$SANDBOX_RUNTIME_DIR" ]] || \
+    die "runtime directory is not an owned directory: $SANDBOX_RUNTIME_DIR"
+}
+
+parse_mode() {
+  local spec="$1"
+  local regex='^([1-9][0-9]{2,4})x([1-9][0-9]{2,4})(@([1-9][0-9]{0,2}(\.[0-9]+)?)(Hz)?)?$'
+  [[ "$spec" =~ $regex ]] || die "invalid mode specification '$spec' (expected WxH or WxH@Hz with no leading zeros)"
+
+  PARSED_WIDTH="${BASH_REMATCH[1]}"
+  PARSED_HEIGHT="${BASH_REMATCH[2]}"
+  PARSED_REFRESH="${BASH_REMATCH[4]:-$DEFAULT_REFRESH}"
+
+  local w=$((10#$PARSED_WIDTH))
+  local h=$((10#$PARSED_HEIGHT))
+  if (( w < 320 || w > 7680 )); then
+    die "mode width out of bounds (320..7680): $PARSED_WIDTH"
+  fi
+  if (( h < 240 || h > 4320 )); then
+    die "mode height out of bounds (240..4320): $PARSED_HEIGHT"
+  fi
+}
+
+detect_host_focused_logical_mode() {
+  # Query the currently focused host Sway output logical size (rect.width x rect.height)
+  # before stripping host display environment variables.
+  if [[ -z "${SWAYSOCK:-}" || ! -S "${SWAYSOCK:-}" ]]; then
+    printf '%s\n' "$DEFAULT_MODE"
+    return 0
+  fi
+  if ! command -v swaymsg >/dev/null 2>&1; then
+    printf '%s\n' "$DEFAULT_MODE"
+    return 0
+  fi
+
+  local outputs_json=""
+  outputs_json="$(swaymsg -s "$SWAYSOCK" -t get_outputs 2>/dev/null || true)"
+  if [[ -z "$outputs_json" ]]; then
+    printf '%s\n' "$DEFAULT_MODE"
+    return 0
+  fi
+
+  local detected=""
+  if command -v jq >/dev/null 2>&1; then
+    detected="$(printf '%s' "$outputs_json" | jq -r '
+      (map(select(.focused == true and .active == true))[0] //
+       map(select(.active == true))[0] //
+       .[0]) as $o |
+      if $o and ($o.rect.width // 0) > 0 and ($o.rect.height // 0) > 0 then
+        "\($o.rect.width)x\($o.rect.height)"
+      else
+        empty
+      end
+    ' 2>/dev/null || true)"
+  elif command -v python3 >/dev/null 2>&1; then
+    detected="$(printf '%s' "$outputs_json" | python3 -c '
+import json, sys
+try:
+    outputs = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+if not isinstance(outputs, list) or not outputs:
+    sys.exit(0)
+picked = next((o for o in outputs if o.get("focused") and o.get("active")), None)
+if picked is None:
+    picked = next((o for o in outputs if o.get("active")), outputs[0])
+rect = (picked or {}).get("rect") or {}
+w, h = int(rect.get("width") or 0), int(rect.get("height") or 0)
+if w > 0 and h > 0:
+    print(f"{w}x{h}")
+' 2>/dev/null || true)"
+  fi
+
+  if [[ "$detected" =~ ^([1-9][0-9]{2,4})x([1-9][0-9]{2,4})$ ]]; then
+    local dw=$((10#${BASH_REMATCH[1]}))
+    local dh=$((10#${BASH_REMATCH[2]}))
+    if (( dw >= 320 && dw <= 7680 && dh >= 240 && dh <= 4320 )); then
+      printf '%s@%s\n' "$detected" "$DEFAULT_REFRESH"
+      return 0
+    fi
+  fi
+
+  printf '%s\n' "$DEFAULT_MODE"
+}
+
+pid_matches_sandbox_sway() {
+  local pid="$1"
+  if [[ ! -r "/proc/$pid/cmdline" ]]; then
+    return 1
+  fi
+  local cmdline_lines=""
+  cmdline_lines="$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+  [[ -n "$cmdline_lines" ]] || return 1
+
+  # Require both the sway binary/script name and our exact generated SWAY_CONFIG_FILE
+  # so a recycled PID owned by the same user can never be signaled by mistake.
+  local has_sway=0
+  local has_cfg=0
+  local arg=""
+  while IFS= read -r arg; do
+    if [[ "$(basename -- "$arg")" == "sway" ]]; then
+      has_sway=1
+    fi
+    if [[ "$arg" == "$SWAY_CONFIG_FILE" ]]; then
+      has_cfg=1
+    fi
+  done <<< "$cmdline_lines"
+
+  (( has_sway == 1 && has_cfg == 1 ))
+}
+
+sandbox_pid() {
+  [[ -f "$SWAY_PID_FILE" ]] || return 1
+  local pid=""
+  IFS= read -r pid < "$SWAY_PID_FILE" || true
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  pid_matches_sandbox_sway "$pid" || return 1
+  printf '%s\n' "$pid"
+}
+
+is_sandbox_running() {
+  local pid=""
+  pid="$(sandbox_pid)" || return 1
+  [[ -S "$WAYLAND_LINK" && -S "$SWAY_SOCK_LINK" ]] || return 1
+  if command -v swaymsg >/dev/null 2>&1; then
+    swaymsg -s "$SWAY_SOCK_LINK" -t get_outputs >/dev/null 2>&1 || return 1
+  fi
+  return 0
+}
+
+query_sandbox_output_summary() {
+  if ! command -v swaymsg >/dev/null 2>&1; then
+    printf 'unknown\n'
+    return 0
+  fi
+  local outputs_json=""
+  outputs_json="$(swaymsg -s "$SWAY_SOCK_LINK" -t get_outputs 2>/dev/null || true)"
+  [[ -n "$outputs_json" ]] || { printf 'unknown\n'; return 0; }
+
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s' "$outputs_json" | jq -r '
+      (map(select(.name == "HEADLESS-1"))[0] // .[0]) as $o |
+      if $o then
+        "\($o.name // "HEADLESS-1") \($o.rect.width // 0)x\($o.rect.height // 0) scale=\($o.scale // 1)"
+      else
+        "unknown"
+      end
+    ' 2>/dev/null || printf 'unknown\n'
+  elif command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$outputs_json" | python3 -c '
+import json, sys
+try:
+    outputs = json.load(sys.stdin)
+    o = next((x for x in outputs if x.get("name") == "HEADLESS-1"), outputs[0])
+    r = o.get("rect") or {}
+    print(f"{o.get(\"name\", \"HEADLESS-1\")} {r.get(\"width\", 0)}x{r.get(\"height\", 0)} scale={o.get(\"scale\", 1)}")
+except Exception:
+    print("unknown")
+' 2>/dev/null || printf 'unknown\n'
+  else
+    printf 'active\n'
+  fi
+}
+
+cleanup_stale_runtime_files() {
+  rm -f "$WAYLAND_LINK" "$SWAY_SOCK_LINK" "$SWAY_PID_FILE" "$SWAY_READY_FILE" "$SWAY_CONFIG_FILE"
+  if [[ -d "$SANDBOX_RUNTIME_DIR" && ! -L "$SANDBOX_RUNTIME_DIR" ]]; then
+    rm -f "$SANDBOX_RUNTIME_DIR"/wayland-* "$SANDBOX_RUNTIME_DIR"/sway-ipc.*.sock
+  fi
+}
+
+cmd_start() {
+  local mode_override=""
+  local enable_xwayland="${ROBOTGO_SANDBOX_XWAYLAND:-0}"
+
+  while (( $# > 0 )); do
+    case "$1" in
+      --mode=*)
+        mode_override="${1#--mode=}"
+        ;;
+      --mode)
+        shift
+        (( $# > 0 )) || die "--mode requires a value"
+        mode_override="$1"
+        ;;
+      --xwayland)
+        enable_xwayland="1"
+        ;;
+      -h|--help)
+        usage
+        return 0
+        ;;
+      *)
+        die "unknown start option: $1"
+        ;;
+    esac
+    shift
+  done
+
+  require_cmd sway
+  require_cmd swaymsg
+  ensure_private_runtime_dir
+
+  if is_sandbox_running; then
+    local existing_pid=""
+    existing_pid="$(sandbox_pid)"
+    info "already running (pid=$existing_pid, runtime=$SANDBOX_RUNTIME_DIR)"
+    return 0
+  fi
+
+  cleanup_stale_runtime_files
+
+  local chosen_mode=""
+  if [[ -n "$mode_override" ]]; then
+    chosen_mode="$mode_override"
+  else
+    chosen_mode="$(detect_host_focused_logical_mode)"
+  fi
+  parse_mode "$chosen_mode"
+
+  local xwayland_directive="disable"
+  if [[ "$enable_xwayland" == "1" ]]; then
+    xwayland_directive="enable"
+  fi
+
+  # Private empty home directory for headless Sway itself (avoids exposing real $HOME).
+  mkdir -p -m 0700 "$SWAY_HOME_DIR"
+  chmod 0700 "$SWAY_HOME_DIR"
+
+  # Write minimal isolated Sway config with no host includes, bindings, or bars.
+  local ready_escaped="${SWAY_READY_FILE//\'/\'\\\'\'}"
+  (
+    umask 077
+    cat > "$SWAY_CONFIG_FILE" <<EOF
+# Auto-generated by $PROG_NAME; do not edit by hand.
+xwayland $xwayland_directive
+default_border none
+default_floating_border pixel 1
+focus_follows_mouse no
+output HEADLESS-1 mode ${PARSED_WIDTH}x${PARSED_HEIGHT}@${PARSED_REFRESH}Hz scale 1
+exec sh -c 'printf "%s\n%s\n" "\$WAYLAND_DISPLAY" "\$SWAYSOCK" > "\$1.tmp" && mv -f "\$1.tmp" "\$1"' _ '$ready_escaped'
+EOF
+  )
+  chmod 0600 "$SWAY_CONFIG_FILE"
+
+  local -a sway_env=(
+    "PATH=$PATH"
+    "HOME=$SWAY_HOME_DIR"
+    "USER=sandbox"
+    "XDG_RUNTIME_DIR=$SANDBOX_RUNTIME_DIR"
+    "WLR_BACKENDS=headless"
+    "WLR_LIBINPUT_NO_DEVICES=1"
+    "XDG_CURRENT_DESKTOP=sway"
+    "XDG_SESSION_TYPE=wayland"
+  )
+  if [[ -n "${ROBOTGO_SANDBOX_WLR_RENDERER:-}" ]]; then
+    sway_env+=("WLR_RENDERER=$ROBOTGO_SANDBOX_WLR_RENDERER")
+  fi
+  if [[ -n "${LANG:-}" ]]; then
+    sway_env+=("LANG=$LANG")
+  fi
+
+  # Create private log file with 0600 before redirecting Sway output.
+  ( umask 077 && : > "$SWAY_LOG_FILE" )
+  chmod 0600 "$SWAY_LOG_FILE"
+
+  # Launch headless Sway with a scrubbed environment (host WAYLAND_DISPLAY,
+  # WAYLAND_SOCKET, DISPLAY, SWAYSOCK, I3SOCK, HYPRLAND_INSTANCE_SIGNATURE stripped).
+  nohup env -i "${sway_env[@]}" sway -c "$SWAY_CONFIG_FILE" >"$SWAY_LOG_FILE" 2>&1 </dev/null &
+  local sway_pid=$!
+  STARTUP_SWAY_PID="$sway_pid"
+  trap 'cleanup_startup; exit 130' INT
+  trap 'cleanup_startup; exit 143' TERM
+  trap cleanup_startup EXIT
+
+  ( umask 077 && printf '%s\n' "$sway_pid" > "$SWAY_PID_FILE" )
+  chmod 0600 "$SWAY_PID_FILE"
+
+  local attempt=0
+  while (( attempt < STARTUP_TIMEOUT_TENTHS )); do
+    if [[ -f "$SWAY_READY_FILE" ]]; then
+      break
+    fi
+    if ! kill -0 "$sway_pid" 2>/dev/null; then
+      STARTUP_SWAY_PID=""
+      cleanup_stale_runtime_files
+      if [[ -f "$SWAY_LOG_FILE" ]]; then
+        tail -n 20 "$SWAY_LOG_FILE" >&2 || true
+      fi
+      die "headless Sway exited prematurely during startup"
+    fi
+    sleep 0.1
+    attempt=$((attempt + 1))
+  done
+
+  if [[ ! -f "$SWAY_READY_FILE" ]]; then
+    cleanup_startup
+    die "timed out waiting for headless Sway sockets in $SANDBOX_RUNTIME_DIR"
+  fi
+
+  local real_wayland_name=""
+  local real_swaysock=""
+  {
+    IFS= read -r real_wayland_name || true
+    IFS= read -r real_swaysock || true
+  } < "$SWAY_READY_FILE"
+
+  [[ -n "$real_wayland_name" && -n "$real_swaysock" ]] || {
+    cleanup_startup
+    die "headless Sway readiness file is incomplete: $SWAY_READY_FILE"
+  }
+
+  local real_wayland_path="$real_wayland_name"
+  if [[ "$real_wayland_path" != /* ]]; then
+    real_wayland_path="$SANDBOX_RUNTIME_DIR/$real_wayland_name"
+  fi
+
+  [[ -S "$real_wayland_path" ]] || {
+    cleanup_startup
+    die "headless Sway did not expose a Wayland socket at $real_wayland_path"
+  }
+  [[ -S "$real_swaysock" ]] || {
+    cleanup_startup
+    die "headless Sway did not expose an IPC socket at $real_swaysock"
+  }
+
+  ln -sfn "$real_wayland_path" "$WAYLAND_LINK"
+  ln -sfn "$real_swaysock" "$SWAY_SOCK_LINK"
+
+  # Explicitly enforce clean scale=1 mode after startup in case headless output came up late.
+  swaymsg -s "$SWAY_SOCK_LINK" -- output HEADLESS-1 mode "${PARSED_WIDTH}x${PARSED_HEIGHT}@${PARSED_REFRESH}Hz" scale 1 >/dev/null 2>&1 || true
+
+  if ! is_sandbox_running; then
+    cleanup_startup
+    die "headless Sway failed post-start IPC health check"
+  fi
+
+  # Startup succeeded; disarm startup cleanup trap.
+  STARTUP_SWAY_PID=""
+  trap - EXIT INT TERM
+
+  local summary=""
+  summary="$(query_sandbox_output_summary)"
+  info "started (pid=$sway_pid, output=$summary, socket=$WAYLAND_LINK)"
+}
+
+cmd_stop() {
+  if (( $# > 0 )); then
+    case "$1" in
+      -h|--help) usage; return 0 ;;
+      *) die "unknown stop argument: $1" ;;
+    esac
+  fi
+
+  local pid=""
+  if pid="$(sandbox_pid 2>/dev/null)"; then
+    if [[ -S "$SWAY_SOCK_LINK" ]] && command -v swaymsg >/dev/null 2>&1; then
+      swaymsg -s "$SWAY_SOCK_LINK" exit >/dev/null 2>&1 || true
+    fi
+    local waited=0
+    while kill -0 "$pid" 2>/dev/null && (( waited < 30 )); do
+      sleep 0.1
+      waited=$((waited + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null && pid_matches_sandbox_sway "$pid"; then
+      terminate_pid_bounded "$pid" 5
+    fi
+    info "stopped (pid=$pid)"
+  else
+    info "already stopped"
+  fi
+
+  cleanup_stale_runtime_files
+}
+
+cmd_status() {
+  if (( $# > 0 )); then
+    case "$1" in
+      -h|--help) usage; return 0 ;;
+      *) die "unknown status argument: $1" ;;
+    esac
+  fi
+
+  if is_sandbox_running; then
+    local pid=""
+    local summary=""
+    pid="$(sandbox_pid)"
+    summary="$(query_sandbox_output_summary)"
+    printf 'status=running\n'
+    printf 'pid=%s\n' "$pid"
+    printf 'runtime_dir=%s\n' "$SANDBOX_RUNTIME_DIR"
+    printf 'wayland_display=%s\n' "$WAYLAND_SOCKET_NAME"
+    printf 'swaysock=%s\n' "$SWAY_SOCK_LINK"
+    printf 'output=%s\n' "$summary"
+    return 0
+  fi
+
+  printf 'status=stopped\n'
+  printf 'runtime_dir=%s\n' "$SANDBOX_RUNTIME_DIR"
+  return 1
+}
+
+cmd_resize() {
+  (( $# == 1 )) || die "usage: $PROG_NAME resize WxH[@Hz]"
+  case "$1" in
+    -h|--help) usage; return 0 ;;
+  esac
+
+  require_cmd swaymsg
+  is_sandbox_running || die "sandbox is not running; run '$PROG_NAME start' first"
+
+  parse_mode "$1"
+  swaymsg -s "$SWAY_SOCK_LINK" -- output HEADLESS-1 mode "${PARSED_WIDTH}x${PARSED_HEIGHT}@${PARSED_REFRESH}Hz" scale 1 >/dev/null \
+    || die "failed to resize HEADLESS-1 to ${PARSED_WIDTH}x${PARSED_HEIGHT}@${PARSED_REFRESH}Hz"
+
+  local summary=""
+  summary="$(query_sandbox_output_summary)"
+  info "resized ($summary)"
+}
+
+validate_profile_name() {
+  local name="$1"
+  [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] \
+    || die "invalid profile name '$name' (allowed: [A-Za-z0-9._-], max 64 chars)"
+}
+
+path_overlaps_blocked() {
+  local candidate="$1"
+  local blocked="$2"
+  # Reject exact match, any subpath inside blocked, OR any ancestor directory that
+  # would transitively expose blocked (e.g., mounting $HOME/.config exposes chrome/gcloud).
+  [[ "$candidate" == "$blocked" || "$candidate" == "$blocked/"* || "$blocked" == "$candidate/"* ]]
+}
+
+validate_mount_dir() {
+  local raw_path="$1"
+  local canon_path=""
+  canon_path="$(realpath -e "$raw_path" 2>/dev/null)" || die "shared path does not exist: $raw_path"
+  [[ -d "$canon_path" ]] || die "shared path must be a directory: $raw_path"
+
+  # Reject root, sensitive system trees (and all subpaths), and reserved container paths.
+  case "$canon_path" in
+    /|/home|/home/sandbox|/home/sandbox/*|/run|/run/*|/root|/root/*|/etc|/etc/*|/var|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*)
+      die "refusing to mount sensitive host/container system path: $canon_path"
+      ;;
+  esac
+
+  # Reject runtime and sandbox data roots (and their ancestors/descendants).
+  local -a protected_paths=()
+  local p=""
+  for p in "${XDG_RUNTIME_DIR:-}" "${SANDBOX_RUNTIME_DIR:-}" "${SANDBOX_DATA_DIR:-}"; do
+    if [[ -n "$p" ]]; then
+      local canon_p=""
+      canon_p="$(realpath -m "$p" 2>/dev/null || printf '%s' "$p")"
+      protected_paths+=("$canon_p")
+    fi
+  done
+
+  local real_home=""
+  if [[ -n "${HOME:-}" && -d "$HOME" ]]; then
+    real_home="$(realpath -e "$HOME")"
+    if [[ "$canon_path" == "$real_home" ]]; then
+      die "refusing to mount real \$HOME ($real_home); use --profile/--ephemeral and mount only a dedicated subdirectory"
+    fi
+
+    # Primary browser profiles, credential stores, keyrings, and sandbox config under $HOME.
+    local -a forbidden_subpaths=(
+      ".ssh"
+      ".gnupg"
+      ".aws"
+      ".kube"
+      ".config/gcloud"
+      ".config/robotgo-sandbox"
+      ".local/share/keyrings"
+      ".mozilla"
+      ".librewolf"
+      ".zen"
+      ".config/google-chrome"
+      ".config/chromium"
+      ".config/BraveSoftware"
+      ".config/vivaldi"
+      ".config/microsoft-edge"
+      ".config/opera"
+      ".var/app"
+    )
+    local sub=""
+    for sub in "${forbidden_subpaths[@]}"; do
+      protected_paths+=("$real_home/$sub")
+    done
+  fi
+
+  # Also protect custom $XDG_CONFIG_HOME (which may hold browser/cloud/sandbox configs).
+  if [[ -n "${XDG_CONFIG_HOME:-}" ]]; then
+    local canon_cfg=""
+    canon_cfg="$(realpath -m "$XDG_CONFIG_HOME" 2>/dev/null || printf '%s' "$XDG_CONFIG_HOME")"
+    protected_paths+=("$canon_cfg/robotgo-sandbox" "$canon_cfg/gcloud" "$canon_cfg/google-chrome" "$canon_cfg/chromium" "$canon_cfg/BraveSoftware")
+  fi
+
+  local blocked=""
+  for blocked in "${protected_paths[@]}"; do
+    if path_overlaps_blocked "$canon_path" "$blocked"; then
+      die "refusing to mount path overlapping protected directory ($blocked): $canon_path"
+    fi
+  done
+
+  printf '%s\n' "$canon_path"
+}
+
+prepare_profile_home() {
+  local dir="$1"
+  if [[ -L "$dir" ]]; then
+    die "refusing symlink as profile directory: $dir"
+  fi
+  mkdir -p -m 0700 "$dir" "$dir/.config" "$dir/.cache" "$dir/.local/share" "$dir/.local/state"
+  chmod 0700 "$dir"
+}
+
+run_in_flatpak() {
+  local profile_home="$1"
+  local mute="$2"
+  shift 2
+
+  local -a share_dirs=()
+  local -a ro_dirs=()
+  while (( $# > 0 )); do
+    case "$1" in
+      --__share) shift; share_dirs+=("$1") ;;
+      --__ro) shift; ro_dirs+=("$1") ;;
+      --) shift; break ;;
+    esac
+    shift
+  done
+
+  require_cmd flatpak
+
+  # Normalize either "--flatpak -- <app-id> [args...]" or "-- flatpak run <app-id> [args...]".
+  if [[ "${1:-}" == "flatpak" ]]; then
+    shift
+    [[ "${1:-}" == "run" ]] || die "only 'flatpak run <app-id> ...' is supported in sandbox mode"
+    shift
+  fi
+  (( $# > 0 )) || die "missing Flatpak application ID"
+
+  # Do NOT force --env=WAYLAND_DISPLAY inside the Flatpak sandbox: on Sway 1.9+
+  # (wp_security_context_manager_v1), Flatpak creates /run/flatpak/wayland-0 and
+  # sets the matching inner WAYLAND_DISPLAY automatically from the outer env.
+  local -a flatpak_args=(
+    run
+    --nofilesystem=home
+    --nofilesystem=host
+    --nosocket=x11
+    --nosocket=fallback-x11
+    --socket=wayland
+    "--filesystem=$profile_home"
+    "--env=HOME=$profile_home"
+    "--env=XDG_CONFIG_HOME=$profile_home/.config"
+    "--env=XDG_CACHE_HOME=$profile_home/.cache"
+    "--env=XDG_DATA_HOME=$profile_home/.local/share"
+    "--env=XDG_STATE_HOME=$profile_home/.local/state"
+    "--env=XDG_SESSION_TYPE=wayland"
+  )
+
+  if [[ "$mute" == "1" ]]; then
+    flatpak_args+=(--nosocket=pulseaudio --nofilesystem=xdg-run/pipewire-0)
+  fi
+
+  local d=""
+  for d in "${share_dirs[@]}"; do
+    flatpak_args+=("--filesystem=$d")
+  done
+  for d in "${ro_dirs[@]}"; do
+    flatpak_args+=("--filesystem=$d:ro")
+  done
+
+  local -a clean_env=(
+    "PATH=$PATH"
+    "HOME=$profile_home"
+    "XDG_RUNTIME_DIR=$SANDBOX_RUNTIME_DIR"
+    "WAYLAND_DISPLAY=$WAYLAND_SOCKET_NAME"
+    "XDG_SESSION_TYPE=wayland"
+    "TERM=${TERM:-xterm-256color}"
+  )
+  # Allow outer flatpak CLI to resolve user-installed runtimes/apps while keeping
+  # real $HOME completely hidden inside the app (--nofilesystem=home --nofilesystem=host).
+  local host_flatpak_user_dir="${FLATPAK_USER_DIR:-${XDG_DATA_HOME:-${HOME:-}/.local/share}/flatpak}"
+  if [[ -n "$host_flatpak_user_dir" && -d "$host_flatpak_user_dir" ]]; then
+    clean_env+=("FLATPAK_USER_DIR=$host_flatpak_user_dir")
+  fi
+  if [[ -n "${LANG:-}" ]]; then
+    clean_env+=("LANG=$LANG")
+  fi
+
+  env -i "${clean_env[@]}" flatpak "${flatpak_args[@]}" "$@"
+}
+
+run_in_bwrap() {
+  local profile_home="$1"
+  local mute="$2"
+  shift 2
+
+  local -a share_dirs=()
+  local -a ro_dirs=()
+  while (( $# > 0 )); do
+    case "$1" in
+      --__share) shift; share_dirs+=("$1") ;;
+      --__ro) shift; ro_dirs+=("$1") ;;
+      --) shift; break ;;
+    esac
+    shift
+  done
+
+  require_cmd bwrap
+
+  local real_wayland_sock=""
+  real_wayland_sock="$(realpath -e "$WAYLAND_LINK")" || die "sandbox Wayland socket unavailable: $WAYLAND_LINK"
+
+  local -a bwrap_args=(
+    --unshare-pid
+    --unshare-ipc
+    --unshare-uts
+    --hostname robotgo-sandbox
+    --die-with-parent
+    --new-session
+    --clearenv
+    --proc /proc
+    --dev /dev
+    --tmpfs /tmp
+    --ro-bind /usr /usr
+    --ro-bind /etc /etc
+  )
+
+  # Preserve DNS resolution on systemd-resolved hosts where /etc/resolv.conf
+  # symlinks into /run/systemd/resolve/... (without exposing /run).
+  if [[ -L /etc/resolv.conf ]]; then
+    local real_resolv=""
+    real_resolv="$(realpath -e /etc/resolv.conf 2>/dev/null || true)"
+    if [[ -n "$real_resolv" && -f "$real_resolv" && "$real_resolv" == /run/* ]]; then
+      bwrap_args+=(--ro-bind "$real_resolv" /etc/resolv.conf)
+    fi
+  fi
+
+  # Preserve distro /bin, /sbin, /lib, /lib64 layout (symlinked on usrmerge distros, directories otherwise).
+  local top=""
+  for top in /bin /sbin /lib /lib64; do
+    if [[ -L "$top" ]]; then
+      bwrap_args+=(--symlink "$(readlink "$top")" "$top")
+    elif [[ -d "$top" ]]; then
+      bwrap_args+=(--ro-bind "$top" "$top")
+    fi
+  done
+
+  # Optional DRI GPU acceleration.
+  if [[ -d /dev/dri ]]; then
+    bwrap_args+=(--dev-bind /dev/dri /dev/dri)
+    [[ -d /sys/dev/char ]] && bwrap_args+=(--ro-bind /sys/dev/char /sys/dev/char)
+    [[ -d /sys/devices ]] && bwrap_args+=(--ro-bind /sys/devices /sys/devices)
+  fi
+
+  # Isolated synthetic home and runtime directory inside container.
+  bwrap_args+=(
+    --dir /home
+    --bind "$profile_home" /home/sandbox
+    --dir /run
+    --dir /run/sandbox
+    --bind "$real_wayland_sock" "/run/sandbox/$WAYLAND_SOCKET_NAME"
+    --chdir /home/sandbox
+    --setenv PATH "/usr/local/bin:/usr/bin:/bin"
+    --setenv HOME "/home/sandbox"
+    --setenv USER "sandbox"
+    --setenv LOGNAME "sandbox"
+    --setenv TERM "${TERM:-xterm-256color}"
+    --setenv XDG_RUNTIME_DIR "/run/sandbox"
+    --setenv XDG_CONFIG_HOME "/home/sandbox/.config"
+    --setenv XDG_CACHE_HOME "/home/sandbox/.cache"
+    --setenv XDG_DATA_HOME "/home/sandbox/.local/share"
+    --setenv XDG_STATE_HOME "/home/sandbox/.local/state"
+    --setenv XDG_SESSION_TYPE "wayland"
+    --setenv WAYLAND_DISPLAY "$WAYLAND_SOCKET_NAME"
+    --setenv MOZ_ENABLE_WAYLAND "1"
+    --setenv QT_QPA_PLATFORM "wayland"
+    --setenv GDK_BACKEND "wayland"
+    --setenv ELECTRON_OZONE_PLATFORM_HINT "wayland"
+    --setenv SDL_VIDEODRIVER "wayland"
+  )
+
+  if [[ -n "${LANG:-}" ]]; then
+    bwrap_args+=(--setenv LANG "$LANG")
+  fi
+  if [[ -n "${LC_ALL:-}" ]]; then
+    bwrap_args+=(--setenv LC_ALL "$LC_ALL")
+  fi
+
+  # Optional PipeWire / PulseAudio socket unless --mute is set.
+  if [[ "$mute" != "1" ]]; then
+    if [[ -S "$XDG_RUNTIME_DIR/pipewire-0" ]]; then
+      bwrap_args+=(--bind "$XDG_RUNTIME_DIR/pipewire-0" /run/sandbox/pipewire-0)
+    fi
+    if [[ -S "$XDG_RUNTIME_DIR/pulse/native" ]]; then
+      bwrap_args+=(
+        --dir /run/sandbox/pulse
+        --bind "$XDG_RUNTIME_DIR/pulse/native" /run/sandbox/pulse/native
+        --setenv PULSE_SERVER "unix:/run/sandbox/pulse/native"
+      )
+    fi
+  fi
+
+  local d=""
+  for d in "${share_dirs[@]}"; do
+    bwrap_args+=(--bind "$d" "$d")
+  done
+  for d in "${ro_dirs[@]}"; do
+    bwrap_args+=(--ro-bind "$d" "$d")
+  done
+
+  bwrap "${bwrap_args[@]}" -- "$@"
+}
+
+cmd_run() {
+  local profile_name=""
+  local ephemeral=0
+  local mute=0
+  local use_flatpak=0
+  local -a share_dirs=()
+  local -a ro_dirs=()
+
+  while (( $# > 0 )); do
+    case "$1" in
+      --profile)
+        shift
+        (( $# > 0 )) || die "--profile requires a name"
+        profile_name="$1"
+        ;;
+      --profile=*)
+        profile_name="${1#--profile=}"
+        ;;
+      --ephemeral)
+        ephemeral=1
+        ;;
+      --share-dir)
+        shift
+        (( $# > 0 )) || die "--share-dir requires a path"
+        share_dirs+=("$(validate_mount_dir "$1")")
+        ;;
+      --share-dir=*)
+        share_dirs+=("$(validate_mount_dir "${1#--share-dir=}")")
+        ;;
+      --ro-dir)
+        shift
+        (( $# > 0 )) || die "--ro-dir requires a path"
+        ro_dirs+=("$(validate_mount_dir "$1")")
+        ;;
+      --ro-dir=*)
+        ro_dirs+=("$(validate_mount_dir "${1#--ro-dir=}")")
+        ;;
+      --mute)
+        mute=1
+        ;;
+      --flatpak)
+        use_flatpak=1
+        ;;
+      --)
+        shift
+        break
+        ;;
+      -h|--help)
+        usage
+        return 0
+        ;;
+      -*)
+        die "unknown run option: $1"
+        ;;
+      *)
+        break
+        ;;
+    esac
+    shift
+  done
+
+  (( $# > 0 )) || die "missing command to run (use: $PROG_NAME run [options] -- <cmd> [args...])"
+
+  if [[ -n "$profile_name" && "$ephemeral" == "1" ]]; then
+    die "cannot combine --profile and --ephemeral"
+  fi
+  if [[ -z "$profile_name" ]]; then
+    ephemeral=1
+  fi
+
+  if [[ "$1" == "flatpak" ]]; then
+    use_flatpak=1
+  fi
+
+  if ! is_sandbox_running; then
+    die "sandbox is not running; run '$PROG_NAME start' first"
+  fi
+
+  local profile_home=""
+  if [[ "$ephemeral" == "1" ]]; then
+    EPHEMERAL_PROFILE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/robotgo-sandbox-ephemeral.XXXXXX")"
+    profile_home="$EPHEMERAL_PROFILE_DIR"
+    trap 'cleanup_ephemeral_profile; exit 130' INT
+    trap 'cleanup_ephemeral_profile; exit 143' TERM
+    trap cleanup_ephemeral_profile EXIT
+  else
+    validate_profile_name "$profile_name"
+    profile_home="$SANDBOX_DATA_DIR/profiles/$profile_name"
+  fi
+  prepare_profile_home "$profile_home"
+
+  local -a forward_mounts=()
+  local d=""
+  for d in "${share_dirs[@]}"; do
+    forward_mounts+=(--__share "$d")
+  done
+  for d in "${ro_dirs[@]}"; do
+    forward_mounts+=(--__ro "$d")
+  done
+
+  local rc=0
+  if [[ "$use_flatpak" == "1" ]]; then
+    run_in_flatpak "$profile_home" "$mute" "${forward_mounts[@]}" -- "$@" || rc=$?
+  else
+    run_in_bwrap "$profile_home" "$mute" "${forward_mounts[@]}" -- "$@" || rc=$?
+  fi
+
+  if [[ "$ephemeral" == "1" ]]; then
+    cleanup_ephemeral_profile
+    trap - EXIT INT TERM
+  fi
+
+  return "$rc"
+}
+
+view_with_wf_recorder() {
+  require_cmd wf-recorder
+  require_cmd mpv
+
+  local fps="${ROBOTGO_SANDBOX_VIEW_FPS:-30}"
+  [[ "$fps" =~ ^[1-9][0-9]{0,2}$ ]] && (( 10#$fps >= 1 && 10#$fps <= 240 )) \
+    || die "invalid ROBOTGO_SANDBOX_VIEW_FPS: '$fps' (expected integer 1..240)"
+
+  local codec="${ROBOTGO_SANDBOX_VIEW_CODEC:-libx264}"
+  VIEWER_FIFO_DIR="$(mktemp -d "$SANDBOX_RUNTIME_DIR/viewer.XXXXXX")"
+  chmod 0700 "$VIEWER_FIFO_DIR"
+  local fifo="$VIEWER_FIFO_DIR/stream.mkv"
+  local wf_log="$VIEWER_FIFO_DIR/wf-recorder.log"
+  mkfifo -m 0600 "$fifo"
+  ( umask 077 && : > "$wf_log" )
+
+  VIEWER_RECORDER_PID=""
+  VIEWER_MPV_PID=""
+  trap 'cleanup_viewer; exit 130' INT
+  trap 'cleanup_viewer; exit 143' TERM
+  trap cleanup_viewer EXIT
+
+  local -a wf_args=(
+    -o HEADLESS-1
+    -D
+    -r "$fps"
+    -m matroska
+    -c "$codec"
+    -y
+    -f "$fifo"
+  )
+  if [[ "$codec" == "libx264" ]]; then
+    wf_args+=(
+      -x yuv420p
+      -F "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+      -p preset=ultrafast
+      -p tune=zerolatency
+      -p crf=20
+    )
+  fi
+
+  # Capture strictly from the sandbox compositor; mpv renders on the host display.
+  env \
+    -u DISPLAY \
+    -u WAYLAND_SOCKET \
+    -u SWAYSOCK \
+    -u I3SOCK \
+    -u HYPRLAND_INSTANCE_SIGNATURE \
+    XDG_RUNTIME_DIR="$SANDBOX_RUNTIME_DIR" \
+    WAYLAND_DISPLAY="$WAYLAND_SOCKET_NAME" \
+    wf-recorder "${wf_args[@]}" >/dev/null 2>"$wf_log" &
+  VIEWER_RECORDER_PID=$!
+
+  mpv \
+    --profile=low-latency \
+    --untimed \
+    --no-cache \
+    --no-audio \
+    --keep-open=no \
+    --title="robotgo-sandbox (read-only)" \
+    "$fifo" &
+  VIEWER_MPV_PID=$!
+
+  # Return as soon as EITHER mpv closes OR wf-recorder crashes early, avoiding FIFO deadlocks.
+  local first_rc=0
+  wait -n "$VIEWER_RECORDER_PID" "$VIEWER_MPV_PID" || first_rc=$?
+
+  local recorder_died_first=0
+  if ! kill -0 "$VIEWER_RECORDER_PID" 2>/dev/null && kill -0 "$VIEWER_MPV_PID" 2>/dev/null; then
+    recorder_died_first=1
+    if [[ -s "$wf_log" ]]; then
+      tail -n 20 "$wf_log" >&2 || true
+    fi
+  fi
+
+  cleanup_viewer
+  trap - EXIT INT TERM
+
+  if (( recorder_died_first == 1 )); then
+    return "${first_rc:-1}"
+  fi
+  return "$first_rc"
+}
+
+view_with_wayvnc() {
+  require_cmd wayvnc
+  local port="${ROBOTGO_SANDBOX_WAYVNC_PORT:-5910}"
+  [[ "$port" =~ ^[1-9][0-9]{3,4}$ ]] && (( 10#$port >= 1024 && 10#$port <= 65535 )) \
+    || die "invalid wayvnc port: $port (expected integer 1024..65535 with no leading zeros)"
+
+  warn "wayvnc exposes interactive input on 127.0.0.1:$port (unlike the default read-only wf-recorder viewer)"
+  env \
+    -u DISPLAY \
+    -u WAYLAND_SOCKET \
+    -u SWAYSOCK \
+    -u I3SOCK \
+    -u HYPRLAND_INSTANCE_SIGNATURE \
+    XDG_RUNTIME_DIR="$SANDBOX_RUNTIME_DIR" \
+    WAYLAND_DISPLAY="$WAYLAND_SOCKET_NAME" \
+    wayvnc 127.0.0.1 "$port"
+}
+
+cmd_view() {
+  local backend="${ROBOTGO_SANDBOX_VIEWER:-wf-recorder}"
+
+  while (( $# > 0 )); do
+    case "$1" in
+      --backend)
+        shift
+        (( $# > 0 )) || die "--backend requires a value"
+        backend="$1"
+        ;;
+      --backend=*)
+        backend="${1#--backend=}"
+        ;;
+      -h|--help)
+        usage
+        return 0
+        ;;
+      *)
+        die "unknown view option: $1"
+        ;;
+    esac
+    shift
+  done
+
+  is_sandbox_running || die "sandbox is not running; run '$PROG_NAME start' first"
+
+  case "$backend" in
+    wf-recorder)
+      view_with_wf_recorder
+      ;;
+    wayvnc)
+      view_with_wayvnc
+      ;;
+    *)
+      die "unsupported viewer backend '$backend' (expected wf-recorder or wayvnc)"
+      ;;
+  esac
+}
+
+main() {
+  if (( $# == 0 )); then
+    usage >&2
+    exit 2
+  fi
+
+  case "$1" in
+    -h|--help|help)
+      usage
+      exit 0
+      ;;
+  esac
+
+  init_paths
+
+  local subcmd="$1"
+  shift
+
+  case "$subcmd" in
+    start)  cmd_start "$@" ;;
+    stop)   cmd_stop "$@" ;;
+    status) cmd_status "$@" ;;
+    resize) cmd_resize "$@" ;;
+    run)    cmd_run "$@" ;;
+    view)   cmd_view "$@" ;;
+    *)
+      die "unknown subcommand: $subcmd (run '$PROG_NAME --help')"
+      ;;
+  esac
+}
+
+main "$@"
