@@ -107,17 +107,22 @@ require_cmd() {
 usage() {
   cat <<'EOF'
 Usage:
-  robotgo-sandbox start [--mode=WxH[@Hz]]
+  robotgo-sandbox start [--mode=WxH[@Hz]] [--xwayland]
   robotgo-sandbox stop
   robotgo-sandbox status
   robotgo-sandbox resize WxH[@Hz]
-  robotgo-sandbox run [--profile <name> | --ephemeral] [--share-dir <path>]... [--ro-dir <path>]... [--audio | --mute] [--flatpak] -- <cmd> [args...]
+  robotgo-sandbox run [--profile <name> | --ephemeral] [--share-dir <path>]... [--ro-dir <path>]... [--audio | --mute] [--flatpak [--flatpak-portal]] -- <cmd> [args...]
   robotgo-sandbox view [--backend wf-recorder|wayvnc]
   robotgo-sandbox --help
 
 Notes:
   Audio (PipeWire/PulseAudio) is muted by default; pass --audio to opt in
   (--mute is accepted as a backwards-compatible no-op).
+  XWayland is disabled by default; pass 'start --xwayland' to enable an
+  isolated sandbox-owned XWayland socket (never the host DISPLAY).
+  Flatpak session D-Bus is disabled by default (--no-session-bus); pass
+  '--flatpak --flatpak-portal' only when a Flatpak app requires
+  flatpak-spawn --sandbox (for example GNOME 48+ / libglycin apps).
 
 Environment overrides:
   ROBOTGO_SANDBOX_RUNTIME_DIR   Private runtime dir (default: $XDG_RUNTIME_DIR/robotgo-sandbox)
@@ -140,11 +145,17 @@ init_paths() {
   fi
   SANDBOX_DATA_DIR="${ROBOTGO_SANDBOX_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/robotgo-sandbox}"
 
+  X11_SOCKET_DIR="${ROBOTGO_SANDBOX_X11_SOCKET_DIR:-/tmp/.X11-unix}"
+  if [[ "$X11_SOCKET_DIR" == *$'\n'* || "$X11_SOCKET_DIR" == *$'\r'* || "$X11_SOCKET_DIR" != /* ]]; then
+    die "invalid X11 socket directory: $X11_SOCKET_DIR"
+  fi
+
   WAYLAND_LINK="$SANDBOX_RUNTIME_DIR/$WAYLAND_SOCKET_NAME"
   SWAY_SOCK_LINK="$SANDBOX_RUNTIME_DIR/sway.sock"
   SWAY_PID_FILE="$SANDBOX_RUNTIME_DIR/sway.pid"
   SWAY_CONFIG_FILE="$SANDBOX_RUNTIME_DIR/sway.conf"
   SWAY_READY_FILE="$SANDBOX_RUNTIME_DIR/sway.ready"
+  SWAY_DISPLAY_FILE="$SANDBOX_RUNTIME_DIR/xwayland.display"
   SWAY_LOG_FILE="$SANDBOX_RUNTIME_DIR/sway.log"
   SWAY_HOME_DIR="$SANDBOX_RUNTIME_DIR/sway-home"
   LIFECYCLE_LOCK_FILE="$SANDBOX_RUNTIME_DIR/.lifecycle.lock"
@@ -321,8 +332,44 @@ except Exception:
   fi
 }
 
+validate_sandbox_x11_display() {
+  local disp="$1"
+  [[ "$disp" =~ ^:(0|[1-9][0-9]{0,4})$ ]] || return 1
+  local num="${BASH_REMATCH[1]}"
+  if (( 10#$num > 65535 )); then
+    return 1
+  fi
+  if [[ -n "${DISPLAY:-}" ]]; then
+    local host_disp="${DISPLAY%%.*}"
+    host_disp="${host_disp#local/unix}"
+    host_disp="${host_disp#unix}"
+    if [[ "$host_disp" =~ ^:([0-9]+)$ ]] && (( 10#${BASH_REMATCH[1]} == 10#$num )); then
+      return 2
+    fi
+  fi
+  if [[ "$X11_SOCKET_DIR" == */ || "$X11_SOCKET_DIR" == *..* || -L "$X11_SOCKET_DIR" || ! -d "$X11_SOCKET_DIR" ]]; then
+    return 3
+  fi
+  local canon_dir=""
+  canon_dir="$(realpath -e "$X11_SOCKET_DIR" 2>/dev/null)" || return 3
+  [[ "$canon_dir" == "$X11_SOCKET_DIR" ]] || return 3
+  local sock="$canon_dir/X${num}"
+  [[ -S "$sock" && ! -L "$sock" && -O "$sock" ]] || return 3
+  return 0
+}
+
+sandbox_xwayland_display() {
+  [[ -f "$SWAY_DISPLAY_FILE" && ! -L "$SWAY_DISPLAY_FILE" && -O "$SWAY_DISPLAY_FILE" ]] || return 1
+  local disp=""
+  IFS= read -r disp < "$SWAY_DISPLAY_FILE" || true
+  local rc=0
+  validate_sandbox_x11_display "$disp" || rc=$?
+  (( rc == 0 )) || return "$rc"
+  printf '%s\n' "$disp"
+}
+
 cleanup_stale_runtime_files() {
-  rm -f "$WAYLAND_LINK" "$SWAY_SOCK_LINK" "$SWAY_PID_FILE" "$SWAY_READY_FILE" "$SWAY_CONFIG_FILE"
+  rm -f "$WAYLAND_LINK" "$SWAY_SOCK_LINK" "$SWAY_PID_FILE" "$SWAY_READY_FILE" "$SWAY_DISPLAY_FILE" "$SWAY_CONFIG_FILE"
   if [[ -d "$SANDBOX_RUNTIME_DIR" && ! -L "$SANDBOX_RUNTIME_DIR" ]]; then
     rm -f "$SANDBOX_RUNTIME_DIR"/wayland-* "$SANDBOX_RUNTIME_DIR"/sway-ipc.*.sock
   fi
@@ -330,6 +377,7 @@ cleanup_stale_runtime_files() {
 
 cmd_start() {
   local mode_override=""
+  local enable_xwayland=0
 
   while (( $# > 0 )); do
     case "$1" in
@@ -340,6 +388,9 @@ cmd_start() {
         shift
         (( $# > 0 )) || die "--mode requires a value"
         mode_override="$1"
+        ;;
+      --xwayland)
+        enable_xwayland=1
         ;;
       -h|--help)
         usage
@@ -365,6 +416,11 @@ cmd_start() {
   if is_sandbox_running; then
     local existing_pid=""
     existing_pid="$(sandbox_pid)"
+    if [[ "$enable_xwayland" == "1" ]] && ! sandbox_xwayland_display >/dev/null 2>&1; then
+      release_lifecycle_lock
+      trap - EXIT INT TERM
+      die "sandbox is already running without XWayland (pid=$existing_pid); run '$PROG_NAME stop' then '$PROG_NAME start --xwayland'"
+    fi
     release_lifecycle_lock
     trap - EXIT INT TERM
     info "already running (pid=$existing_pid, runtime=$SANDBOX_RUNTIME_DIR)"
@@ -385,18 +441,25 @@ cmd_start() {
   mkdir -p -m 0700 "$SWAY_HOME_DIR"
   chmod 0700 "$SWAY_HOME_DIR"
 
-  # Write minimal isolated Sway config with no host includes, bindings, bars, or XWayland.
+  local xwayland_directive="xwayland disable"
+  local ready_exec='exec sh -c '\''printf "%s\n%s\n" "$WAYLAND_DISPLAY" "$SWAYSOCK" > "$XDG_RUNTIME_DIR/sway.ready.tmp" && mv -f "$XDG_RUNTIME_DIR/sway.ready.tmp" "$XDG_RUNTIME_DIR/sway.ready"'\'''
+  if [[ "$enable_xwayland" == "1" ]]; then
+    xwayland_directive="xwayland enable"
+    ready_exec='exec sh -c '\''printf "%s\n%s\n%s\n" "$WAYLAND_DISPLAY" "$SWAYSOCK" "${DISPLAY:-}" > "$XDG_RUNTIME_DIR/sway.ready.tmp" && mv -f "$XDG_RUNTIME_DIR/sway.ready.tmp" "$XDG_RUNTIME_DIR/sway.ready"'\'''
+  fi
+
+  # Write minimal isolated Sway config with no host includes, bindings, or bars.
   # Reference $XDG_RUNTIME_DIR/sway.ready inside single quotes so no host path is interpolated.
   (
     umask 077
     cat > "$SWAY_CONFIG_FILE" <<EOF
 # Auto-generated by $PROG_NAME; do not edit by hand.
-xwayland disable
+${xwayland_directive}
 default_border none
 default_floating_border pixel 1
 focus_follows_mouse no
 output HEADLESS-1 mode ${PARSED_WIDTH}x${PARSED_HEIGHT}@${PARSED_REFRESH}Hz scale 1
-exec sh -c 'printf "%s\n%s\n" "\$WAYLAND_DISPLAY" "\$SWAYSOCK" > "\$XDG_RUNTIME_DIR/sway.ready.tmp" && mv -f "\$XDG_RUNTIME_DIR/sway.ready.tmp" "\$XDG_RUNTIME_DIR/sway.ready"'
+${ready_exec}
 EOF
   )
   chmod 0600 "$SWAY_CONFIG_FILE"
@@ -458,9 +521,11 @@ EOF
 
   local real_wayland_name=""
   local real_swaysock=""
+  local real_x11_display=""
   {
     IFS= read -r real_wayland_name || true
     IFS= read -r real_swaysock || true
+    IFS= read -r real_x11_display || true
   } < "$SWAY_READY_FILE"
 
   [[ -n "$real_wayland_name" && -n "$real_swaysock" ]] || {
@@ -468,6 +533,21 @@ EOF
     trap - EXIT INT TERM
     die "headless Sway readiness file is incomplete: $SWAY_READY_FILE"
   }
+
+  if [[ "$enable_xwayland" == "1" ]]; then
+    local x11_rc=0
+    validate_sandbox_x11_display "$real_x11_display" || x11_rc=$?
+    if (( x11_rc != 0 )); then
+      cleanup_startup
+      trap - EXIT INT TERM
+      if (( x11_rc == 2 )); then
+        die "refusing sandbox XWayland display matching host DISPLAY ($real_x11_display)"
+      fi
+      die "headless Sway with --xwayland did not expose a valid isolated X11 socket (DISPLAY='$real_x11_display')"
+    fi
+    ( umask 077 && printf '%s\n' "$real_x11_display" > "$SWAY_DISPLAY_FILE" )
+    chmod 0600 "$SWAY_DISPLAY_FILE"
+  fi
 
   local real_wayland_path="$real_wayland_name"
   if [[ "$real_wayland_path" != /* ]]; then
@@ -556,6 +636,7 @@ cmd_status() {
   if is_sandbox_running; then
     local pid=""
     local summary=""
+    local x11_disp=""
     pid="$(sandbox_pid)"
     summary="$(query_sandbox_output_summary)"
     printf 'status=running\n'
@@ -564,6 +645,14 @@ cmd_status() {
     printf 'wayland_display=%s\n' "$WAYLAND_SOCKET_NAME"
     printf 'swaysock=%s\n' "$SWAY_SOCK_LINK"
     printf 'output=%s\n' "$summary"
+    if x11_disp="$(sandbox_xwayland_display 2>/dev/null)"; then
+      printf 'xwayland=enabled\n'
+      printf 'display=%s\n' "$x11_disp"
+    elif [[ -e "$SWAY_DISPLAY_FILE" || -L "$SWAY_DISPLAY_FILE" ]]; then
+      printf 'xwayland=invalid\n'
+    else
+      printf 'xwayland=disabled\n'
+    fi
     return 0
   fi
 
@@ -703,7 +792,9 @@ prepare_profile_home() {
 run_in_flatpak() {
   local profile_home="$1"
   local enable_audio="$2"
-  shift 2
+  local enable_flatpak_portal="$3"
+  local sandbox_display="$4"
+  shift 4
 
   local -a share_dirs=()
   local -a ro_dirs=()
@@ -737,18 +828,48 @@ run_in_flatpak() {
     --nofilesystem=host
     --nofilesystem=host-os
     --nofilesystem=host-etc
-    --nosocket=x11
-    --nosocket=fallback-x11
     --nosocket=system-bus
     --nosocket=ssh-auth
     --nosocket=gpg-agent
     --nosocket=pcsc
     --nosocket=cups
-    --no-session-bus
-    --no-a11y-bus
-    --no-documents-portal
+  )
+  if [[ -n "$sandbox_display" ]]; then
+    # Flatpak --socket=x11 binds only the single /tmp/.X11-unix/X<N> socket
+    # matching outer DISPLAY (verified: host X0 is not exposed). Keep XAUTHORITY unset.
+    flatpak_args+=(
+      --socket=x11
+      --nosocket=fallback-x11
+    )
+  else
+    flatpak_args+=(
+      --nosocket=x11
+      --nosocket=fallback-x11
+    )
+  fi
+  if [[ "$enable_flatpak_portal" == "1" ]]; then
+    # Opt-in for GNOME 48+ / libglycin Flatpaks that spawn sub-sandboxes via
+    # flatpak-spawn --sandbox. --sandbox drops non-portal host D-Bus names while
+    # allowing org.freedesktop.portal.Flatpak (note: Flatpak's xdg-dbus-proxy
+    # also exposes org.freedesktop.portal.Desktop when --session-bus is enabled).
+    flatpak_args+=(
+      --sandbox
+      --session-bus
+      --talk-name=org.freedesktop.portal.Flatpak
+      --no-a11y-bus
+      --no-documents-portal
+    )
+  else
+    flatpak_args+=(
+      --no-session-bus
+      --no-a11y-bus
+      --no-documents-portal
+    )
+  fi
+  flatpak_args+=(
     --socket=wayland
     --unset-env=FLATPAK_USER_DIR
+    --unset-env=XAUTHORITY
     "--filesystem=$profile_home"
     "--env=HOME=$profile_home"
     "--env=XDG_CONFIG_HOME=$profile_home/.config"
@@ -766,6 +887,17 @@ run_in_flatpak() {
     "XDG_SESSION_TYPE=wayland"
     "TERM=${TERM:-xterm-256color}"
   )
+  if [[ "$enable_flatpak_portal" == "1" ]]; then
+    local dbus_addr="${DBUS_SESSION_BUS_ADDRESS:-}"
+    if [[ -z "$dbus_addr" && -S "$XDG_RUNTIME_DIR/bus" && ! -L "$XDG_RUNTIME_DIR/bus" && -O "$XDG_RUNTIME_DIR/bus" ]]; then
+      dbus_addr="unix:path=$XDG_RUNTIME_DIR/bus"
+    fi
+    [[ -n "$dbus_addr" ]] || die "--flatpak-portal requires DBUS_SESSION_BUS_ADDRESS or an owned $XDG_RUNTIME_DIR/bus socket"
+    clean_env+=("DBUS_SESSION_BUS_ADDRESS=$dbus_addr")
+  fi
+  if [[ -n "$sandbox_display" ]]; then
+    clean_env+=("DISPLAY=$sandbox_display")
+  fi
 
   if [[ "$enable_audio" != "1" ]]; then
     flatpak_args+=(--nosocket=pulseaudio --nofilesystem=xdg-run/pipewire-0)
@@ -810,7 +942,8 @@ run_in_flatpak() {
 run_in_bwrap() {
   local profile_home="$1"
   local enable_audio="$2"
-  shift 2
+  local sandbox_display="$3"
+  shift 3
 
   local -a share_dirs=()
   local -a ro_dirs=()
@@ -881,11 +1014,26 @@ run_in_bwrap() {
     --setenv XDG_SESSION_TYPE "wayland"
     --setenv WAYLAND_DISPLAY "$WAYLAND_SOCKET_NAME"
     --setenv MOZ_ENABLE_WAYLAND "1"
-    --setenv QT_QPA_PLATFORM "wayland"
-    --setenv GDK_BACKEND "wayland"
     --setenv ELECTRON_OZONE_PLATFORM_HINT "wayland"
-    --setenv SDL_VIDEODRIVER "wayland"
   )
+  if [[ -n "$sandbox_display" ]]; then
+    local disp_num="${sandbox_display#:}"
+    local x11_sock="$X11_SOCKET_DIR/X${disp_num}"
+    bwrap_args+=(
+      --dir /tmp/.X11-unix
+      --bind "$x11_sock" "/tmp/.X11-unix/X${disp_num}"
+      --setenv DISPLAY "$sandbox_display"
+      --setenv QT_QPA_PLATFORM "wayland;xcb"
+      --setenv GDK_BACKEND "wayland,x11"
+      --setenv SDL_VIDEODRIVER "wayland,x11"
+    )
+  else
+    bwrap_args+=(
+      --setenv QT_QPA_PLATFORM "wayland"
+      --setenv GDK_BACKEND "wayland"
+      --setenv SDL_VIDEODRIVER "wayland"
+    )
+  fi
 
   # Preserve DNS resolution on systemd-resolved / NetworkManager hosts where /etc/resolv.conf
   # symlinks into /run/... (or /var/run/...) by binding the resolved target at its own path
@@ -941,6 +1089,7 @@ cmd_run() {
   local enable_audio=0
   local mute_seen=0
   local use_flatpak=0
+  local enable_flatpak_portal=0
   local -a share_dirs=()
   local -a ro_dirs=()
 
@@ -982,6 +1131,9 @@ cmd_run() {
       --flatpak)
         use_flatpak=1
         ;;
+      --flatpak-portal)
+        enable_flatpak_portal=1
+        ;;
       --)
         shift
         break
@@ -1015,9 +1167,24 @@ cmd_run() {
   if [[ "$1" == "flatpak" ]]; then
     use_flatpak=1
   fi
+  if [[ "$enable_flatpak_portal" == "1" && "$use_flatpak" != "1" ]]; then
+    die "--flatpak-portal requires --flatpak"
+  fi
 
   if ! is_sandbox_running; then
     die "sandbox is not running; run '$PROG_NAME start' first"
+  fi
+
+  local sandbox_display=""
+  if [[ -e "$SWAY_DISPLAY_FILE" || -L "$SWAY_DISPLAY_FILE" ]]; then
+    local x11_rc=0
+    sandbox_display="$(sandbox_xwayland_display)" || x11_rc=$?
+    if (( x11_rc != 0 )); then
+      if (( x11_rc == 2 )); then
+        die "refusing to forward sandbox XWayland display matching host DISPLAY"
+      fi
+      die "sandbox XWayland display state is invalid or socket missing ($SWAY_DISPLAY_FILE)"
+    fi
   fi
 
   local profile_home=""
@@ -1044,9 +1211,9 @@ cmd_run() {
 
   local rc=0
   if [[ "$use_flatpak" == "1" ]]; then
-    run_in_flatpak "$profile_home" "$enable_audio" "${forward_mounts[@]}" -- "$@" || rc=$?
+    run_in_flatpak "$profile_home" "$enable_audio" "$enable_flatpak_portal" "$sandbox_display" "${forward_mounts[@]}" -- "$@" || rc=$?
   else
-    run_in_bwrap "$profile_home" "$enable_audio" "${forward_mounts[@]}" -- "$@" || rc=$?
+    run_in_bwrap "$profile_home" "$enable_audio" "$sandbox_display" "${forward_mounts[@]}" -- "$@" || rc=$?
   fi
 
   if [[ "$ephemeral" == "1" ]]; then

@@ -78,7 +78,14 @@ To make future agent sessions discover the sandbox automatically:
   - **Explicit unscoped focus for isolated sandboxes:** set `"allow_unscoped_focus": true` to allow `keyboard.chord`, `pointer.move-relative`, and `hold.acquire` inside a single-purpose headless Sway sandbox without static PIDs or active-window matchers. Note: `agent/policy.go` forbids combining `"allow_unscoped_focus": true` with app-identity `allowed_windows` entries — choose one scoping mode or the other.
   - **Time-bounded input hold leases:** add `"hold.acquire"` and `"hold.release"` with `"max_hold_ms"` (e.g. `15000`, hard cap `60000`), `"max_concurrent_holds"` (e.g. `3`), and `allowed_mouse_buttons`/`allowed_modifiers`/`allowed_keys`, then pass `require_hold_id` on follow-up `pointer.move`, `pointer.move-relative`, and `desktop.view` calls.
 
-## 7. Runtime verification checklist (on a real Wayland/Sway host)
+## 7. Opt-in app compatibility overrides
+
+By default `robotgo-sandbox` disables XWayland (`xwayland disable`) and Flatpak session D-Bus (`--no-session-bus`). Two explicit opt-ins handle legacy-X11 and GNOME 48+ Flatpak apps without weakening those defaults:
+
+- **Sandbox-private XWayland (`robotgo-sandbox start --xwayland`):** starts XWayland inside headless Sway, records its isolated `DISPLAY` (`:<N>`), rejects any collision with host `DISPLAY`, and binds only `/tmp/.X11-unix/X<N>` into `bwrap` and Flatpak apps. `robotgo-mcp-sandbox` continues stripping `DISPLAY` unconditionally.
+- **Flatpak sub-sandbox portal (`robotgo-sandbox run --flatpak --flatpak-portal -- <app-id>`):** uses `--sandbox --session-bus --talk-name=org.freedesktop.portal.Flatpak --no-documents-portal` so `libglycin` / `flatpak-spawn --sandbox` apps (such as GIMP 3) run while blocking host `org.freedesktop.secrets`, `FileManager1`, and `org.freedesktop.Flatpak` (`--host`). Only enable when required: Flatpak's `xdg-dbus-proxy` exposes `org.freedesktop.portal.Desktop` (`OpenURI`, `FileChooser`, `Screenshot`/`ScreenCast`, `Notification`, `Secret`) alongside `--session-bus`, and `--sandbox` also drops non-CLI manifest permissions such as `--share=network` and `--device=dri`.
+
+## 8. Runtime verification checklist (on a real Wayland/Sway host)
 
 ```bash
 robotgo-sandbox start

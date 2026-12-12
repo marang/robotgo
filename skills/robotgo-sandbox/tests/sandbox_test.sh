@@ -100,14 +100,15 @@ FAKE_HOME="$TEST_ROOT/home"
 FAKE_RUNTIME="$TEST_ROOT/runtime"
 FAKE_LOG="$TEST_ROOT/logs"
 FAKE_TMP="$TEST_ROOT/tmp"
+FAKE_X11_DIR="$TEST_ROOT/x11-unix"
 mkdir -p "$FAKE_BIN" "$FAKE_HOME/.ssh" "$FAKE_HOME/.mozilla" "$FAKE_HOME/.config/google-chrome" \
   "$FAKE_HOME/.var/app" "$FAKE_HOME/.local/share/keyrings" \
   "$FAKE_HOME/projects/app" "$FAKE_HOME/readonly-data" "$FAKE_TMP/allowed-subdir" \
-  "$FAKE_RUNTIME/pulse" "$FAKE_LOG"
-chmod 0700 "$FAKE_RUNTIME" "$FAKE_HOME" "$FAKE_TMP"
+  "$FAKE_RUNTIME/pulse" "$FAKE_LOG" "$FAKE_X11_DIR"
+chmod 0700 "$FAKE_RUNTIME" "$FAKE_HOME" "$FAKE_TMP" "$FAKE_X11_DIR"
 
-# Create a fake host SWAYSOCK, PipeWire socket, and PulseAudio socket for detection tests.
-python3 - "$FAKE_RUNTIME/host-sway.sock" "$FAKE_RUNTIME/pipewire-0" "$FAKE_RUNTIME/pulse/native" <<'PY'
+# Create a fake host SWAYSOCK, PipeWire socket, PulseAudio socket, and host X11 socket (:99).
+python3 - "$FAKE_RUNTIME/host-sway.sock" "$FAKE_RUNTIME/pipewire-0" "$FAKE_RUNTIME/pulse/native" "$FAKE_X11_DIR/X99" <<'PY'
 import socket, sys
 for path in sys.argv[1:]:
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -147,7 +148,27 @@ for p in sys.argv[1:]:
 PY
 
 ready="\$XDG_RUNTIME_DIR/sway.ready"
-printf '%s\n%s\n' "wayland-1" "\$sway_sock" > "\$ready.tmp"
+if grep -q '^xwayland enable\$' "\$cfg"; then
+  fake_disp=":77"
+  if [[ -f "\$log_dir/fake_xwayland_display" ]]; then
+    IFS= read -r fake_disp < "\$log_dir/fake_xwayland_display" || true
+  fi
+  x11_dir="$FAKE_X11_DIR"
+  if [[ "\$fake_disp" =~ ^:([0-9]+)\$ ]]; then
+    x11_sock="\$x11_dir/X\${BASH_REMATCH[1]}"
+    if [[ ! -S "\$x11_sock" ]]; then
+      python3 - "\$x11_sock" <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind(sys.argv[1])
+s.close()
+PY
+    fi
+  fi
+  printf '%s\n%s\n%s\n' "wayland-1" "\$sway_sock" "\$fake_disp" > "\$ready.tmp"
+else
+  printf '%s\n%s\n' "wayland-1" "\$sway_sock" > "\$ready.tmp"
+fi
 mv -f "\$ready.tmp" "\$ready"
 
 trap 'exit 0' TERM INT
@@ -348,6 +369,7 @@ run_env() {
     ROBOTGO_WAYLAND_BACKEND="portal" \
     XDG_SESSION_DESKTOP="gnome" \
     XDG_CURRENT_DESKTOP="GNOME" \
+    ROBOTGO_SANDBOX_X11_SOCKET_DIR="$FAKE_X11_DIR" \
     TEST_LOG_DIR="$FAKE_LOG" \
     "$@"
 }
@@ -359,11 +381,11 @@ else
   pass "status reports stopped before start"
 fi
 
-# Removed --xwayland option must fail closed.
-if run_env "$SANDBOX_BIN" start --xwayland >/dev/null 2>&1; then
-  fail "start --xwayland should be rejected"
+# Unknown start option must fail closed.
+if run_env "$SANDBOX_BIN" start --bogus-flag >/dev/null 2>&1; then
+  fail "start --bogus-flag should be rejected"
 else
-  pass "start rejects removed --xwayland option"
+  pass "start rejects unknown flag"
 fi
 
 # Concurrent start calls must serialize via flock and spawn exactly one Sway process.
@@ -392,7 +414,7 @@ assert_eq "700" "$rt_mode" "runtime dir has mode 0700"
 
 sway_conf="$(cat "$FAKE_LOG/sway.conf.copy")"
 assert_contains "$sway_conf" "output HEADLESS-1 mode 2560x1440@60Hz scale 1" "start picks focused host logical size 2560x1440 at scale 1"
-assert_contains "$sway_conf" "xwayland disable" "xwayland disabled unconditionally"
+assert_contains "$sway_conf" "xwayland disable" "xwayland disabled by default"
 assert_contains "$sway_conf" '$XDG_RUNTIME_DIR/sway.ready' "sway.conf uses \$XDG_RUNTIME_DIR/sway.ready without path interpolation"
 
 sway_env="$(cat "$FAKE_LOG/sway.env")"
@@ -408,6 +430,14 @@ status_out="$(run_env "$SANDBOX_BIN" status)"
 assert_contains "$status_out" "status=running" "status reports running"
 assert_contains "$status_out" "wayland_display=wayland-sandbox" "status exposes deterministic wayland-sandbox socket"
 assert_contains "$status_out" "HEADLESS-1 2560x1440 scale=1" "status reports HEADLESS-1 geometry"
+assert_contains "$status_out" "xwayland=disabled" "status reports xwayland=disabled by default"
+
+# Starting with --xwayland while already running without XWayland must fail closed.
+if run_env "$SANDBOX_BIN" start --xwayland >/dev/null 2>&1; then
+  fail "start --xwayland should fail when sandbox is already running without XWayland"
+else
+  pass "start --xwayland rejects mismatch when sandbox runs without XWayland"
+fi
 
 run_env "$SANDBOX_BIN" resize 1920x1080
 status_after_resize="$(run_env "$SANDBOX_BIN" status)"
@@ -558,6 +588,7 @@ for expected_fp_flag in \
   "--no-documents-portal" \
   "--socket=wayland" \
   "--unset-env=FLATPAK_USER_DIR" \
+  "--unset-env=XAUTHORITY" \
   "--nosocket=pulseaudio" \
   "--nofilesystem=xdg-run/pipewire-0"; do
   assert_contains "$fp_args" "$expected_fp_flag" "flatpak includes hardening flag $expected_fp_flag"
@@ -566,6 +597,7 @@ assert_contains "$fp_args" $'--\norg.example.App\n--user-arg' "flatpak terminate
 assert_not_contains "$fp_args" "--env=WAYLAND_DISPLAY=" "flatpak does not override inner security-context WAYLAND_DISPLAY"
 assert_contains "$fp_env" "WAYLAND_DISPLAY=wayland-sandbox" "outer flatpak pinned to wayland-sandbox"
 assert_not_contains "$fp_env" "DISPLAY=:99" "flatpak strips host DISPLAY"
+assert_not_line_prefix "$fp_env" "DBUS_SESSION_BUS_ADDRESS=" "default flatpak strips host DBUS_SESSION_BUS_ADDRESS"
 
 # Flatpak with opt-in --audio forwards host PulseAudio and PipeWire sockets explicitly.
 run_env "$SANDBOX_BIN" run --profile fp-app --flatpak --audio -- org.example.App
@@ -576,6 +608,39 @@ assert_contains "$fp_audio_args" "--socket=pulseaudio" "flatpak --audio enables 
 assert_contains "$fp_audio_env" "PULSE_SERVER=unix:$FAKE_RUNTIME/pulse/native" "flatpak --audio sets PULSE_SERVER to host pulse socket"
 assert_contains "$fp_audio_args" "--filesystem=$FAKE_RUNTIME/pipewire-0" "flatpak --audio binds host pipewire-0 socket"
 assert_contains "$fp_audio_args" "--env=PIPEWIRE_REMOTE=$FAKE_RUNTIME/pipewire-0" "flatpak --audio sets PIPEWIRE_REMOTE to host pipewire-0 socket"
+
+# Flatpak with opt-in --flatpak-portal enables org.freedesktop.portal.Flatpak while
+# retaining --sandbox isolation; non-Flatpak runs must reject --flatpak-portal.
+if run_env "$SANDBOX_BIN" run --ephemeral --flatpak-portal -- /bin/true >/dev/null 2>&1; then
+  fail "--flatpak-portal without --flatpak should be rejected"
+else
+  pass "--flatpak-portal rejected for non-Flatpak run"
+fi
+run_env "$SANDBOX_BIN" run --profile fp-app --flatpak --flatpak-portal -- org.example.App
+fp_portal_args="$(cat "$FAKE_LOG/flatpak.args")"
+fp_portal_env="$(cat "$FAKE_LOG/flatpak.env")"
+assert_not_contains "$fp_portal_args" "--no-session-bus" "flatpak --flatpak-portal omits --no-session-bus"
+assert_contains "$fp_portal_args" "--sandbox" "flatpak --flatpak-portal includes --sandbox"
+assert_contains "$fp_portal_args" "--session-bus" "flatpak --flatpak-portal includes --session-bus"
+assert_contains "$fp_portal_args" "--talk-name=org.freedesktop.portal.Flatpak" "flatpak --flatpak-portal talks to org.freedesktop.portal.Flatpak"
+assert_contains "$fp_portal_args" "--no-documents-portal" "flatpak --flatpak-portal keeps --no-documents-portal"
+assert_contains "$fp_portal_args" "--no-a11y-bus" "flatpak --flatpak-portal keeps --no-a11y-bus"
+assert_contains "$fp_portal_env" "DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/fake-host-dbus" "flatpak --flatpak-portal forwards outer DBUS_SESSION_BUS_ADDRESS for xdg-dbus-proxy"
+
+# Flatpak --flatpak-portal combined with --audio and implicit 'flatpak run' form.
+run_env "$SANDBOX_BIN" run --profile fp-app --flatpak-portal --audio -- flatpak run org.example.App
+fp_portal_audio_args="$(cat "$FAKE_LOG/flatpak.args")"
+assert_contains "$fp_portal_audio_args" "--sandbox" "flatpak-portal + audio keeps --sandbox"
+assert_contains "$fp_portal_audio_args" "--talk-name=org.freedesktop.portal.Flatpak" "flatpak-portal + audio talks to Flatpak portal"
+assert_contains "$fp_portal_audio_args" "--socket=pulseaudio" "flatpak-portal + audio forwards PulseAudio"
+assert_contains "$fp_portal_audio_args" "--env=PIPEWIRE_REMOTE=$FAKE_RUNTIME/pipewire-0" "flatpak-portal + audio forwards PipeWire"
+
+# Flatpak --flatpak-portal fails closed when no session D-Bus is available.
+if run_env env -u DBUS_SESSION_BUS_ADDRESS "$SANDBOX_BIN" run --ephemeral --flatpak --flatpak-portal -- org.example.App >/dev/null 2>&1; then
+  fail "--flatpak-portal without DBUS_SESSION_BUS_ADDRESS or XDG_RUNTIME_DIR/bus should fail"
+else
+  pass "--flatpak-portal fails closed when no session D-Bus is available"
+fi
 
 # Flatpak option-injection negative tests.
 for bad_fp_cmd in \
@@ -842,6 +907,83 @@ mcp_args_noimg="$(cat "$FAKE_LOG/mcp.args")"
 assert_not_contains "$mcp_args_noimg" "-allow-image-content" "--no-image-content omits -allow-image-content"
 
 # Clean stop after auto-start.
+run_env "$SANDBOX_BIN" stop
+
+# --- 9. Opt-in isolated --xwayland lifecycle, single-socket binding, and host collision denial ---
+# Host DISPLAY collision variants (:99, :99.0, unix:99, unix:99.0) and leading-zero (:077) must fail closed.
+for bad_xwl_case in \
+  ":99|:99" \
+  ":99|:99.0" \
+  ":99|unix:99" \
+  ":99|unix:99.0" \
+  ":077|:99"; do
+  sandbox_d="${bad_xwl_case%%|*}"
+  host_d="${bad_xwl_case#*|}"
+  printf '%s\n' "$sandbox_d" > "$FAKE_LOG/fake_xwayland_display"
+  if run_env env DISPLAY="$host_d" "$SANDBOX_BIN" start --xwayland >/dev/null 2>&1; then
+    fail "start --xwayland should reject sandbox=$sandbox_d against host DISPLAY=$host_d"
+  else
+    pass "start --xwayland rejects sandbox=$sandbox_d against host DISPLAY=$host_d"
+  fi
+done
+rm -f "$FAKE_LOG/fake_xwayland_display"
+if [[ -e "$FAKE_RUNTIME/robotgo-sandbox/xwayland.display" ]]; then
+  fail "failed start --xwayland left stale xwayland.display behind"
+else
+  pass "failed start --xwayland cleans up runtime state"
+fi
+
+# Clean opt-in start --xwayland on isolated :77.
+run_env "$SANDBOX_BIN" start --xwayland
+xwl_conf="$(cat "$FAKE_LOG/sway.conf.copy")"
+assert_contains "$xwl_conf" "xwayland enable" "start --xwayland writes xwayland enable in sway.conf"
+xwl_status="$(run_env "$SANDBOX_BIN" status)"
+assert_contains "$xwl_status" "xwayland=enabled" "status reports xwayland=enabled"
+assert_contains "$xwl_status" "display=:77" "status reports isolated sandbox display :77"
+
+# Plain 'start' (as invoked by robotgo-mcp-sandbox) remains idempotent while --xwayland is active.
+if run_env "$SANDBOX_BIN" start >/dev/null 2>&1; then
+  pass "plain start remains idempotent when sandbox runs with --xwayland"
+else
+  fail "plain start should succeed when sandbox already runs with --xwayland"
+fi
+
+# bwrap binds ONLY the single sandbox X11 socket at fixed /tmp/.X11-unix/X77, never host X99.
+run_env "$SANDBOX_BIN" run --ephemeral -- /usr/bin/dummy-x11-app
+bwrap_xwl_args="$(cat "$FAKE_LOG/bwrap.args")"
+assert_contains "$bwrap_xwl_args" $'--bind\n'"$FAKE_X11_DIR/X77"$'\n/tmp/.X11-unix/X77' "bwrap binds single sandbox X11 socket to /tmp/.X11-unix/X77"
+assert_not_contains "$bwrap_xwl_args" "X99" "bwrap never exposes host X11 socket X99"
+assert_contains "$bwrap_xwl_args" $'--setenv\nDISPLAY\n:77' "bwrap sets sandbox DISPLAY=:77"
+assert_contains "$bwrap_xwl_args" $'--setenv\nQT_QPA_PLATFORM\nwayland;xcb' "bwrap enables Qt Wayland-first xcb fallback under --xwayland"
+
+# Flatpak enables --socket=x11 with outer DISPLAY=:77 (never host :99) and unsets XAUTHORITY.
+run_env "$SANDBOX_BIN" run --profile fp-xwl --flatpak -- org.example.X11App
+fp_xwl_args="$(cat "$FAKE_LOG/flatpak.args")"
+fp_xwl_env="$(cat "$FAKE_LOG/flatpak.env")"
+assert_contains "$fp_xwl_args" "--socket=x11" "flatpak enables --socket=x11 when sandbox runs with --xwayland"
+assert_contains "$fp_xwl_args" "--nosocket=fallback-x11" "flatpak keeps --nosocket=fallback-x11"
+assert_contains "$fp_xwl_args" "--unset-env=XAUTHORITY" "flatpak unsets XAUTHORITY"
+assert_contains "$fp_xwl_env" "DISPLAY=:77" "flatpak outer env pins DISPLAY=:77"
+assert_not_contains "$fp_xwl_env" "DISPLAY=:99" "flatpak outer env never leaks host DISPLAY=:99"
+
+# robotgo-mcp-sandbox MUST remain strictly Wayland-only even when --xwayland is active.
+printf '%s\n' "$mcp_req" | run_env "$MCP_WRAPPER_BIN" --policy "$POLICY_FILE" >/dev/null 2>&1
+mcp_xwl_env="$(cat "$FAKE_LOG/mcp.env")"
+assert_not_line_prefix "$mcp_xwl_env" "DISPLAY=" "robotgo-mcp-sandbox strips DISPLAY even when sandbox runs with --xwayland"
+
+# Tampered/symlinked X11 socket must fail closed on run and report xwayland=invalid in status.
+mv "$FAKE_X11_DIR/X77" "$FAKE_X11_DIR/X77.real"
+ln -s "$FAKE_X11_DIR/X99" "$FAKE_X11_DIR/X77"
+if run_env "$SANDBOX_BIN" run --ephemeral -- /usr/bin/dummy-x11-app >/dev/null 2>&1; then
+  fail "run should reject symlinked sandbox X11 socket X77 -> X99"
+else
+  pass "run rejects symlinked sandbox X11 socket X77 -> X99"
+fi
+invalid_status="$(run_env "$SANDBOX_BIN" status)"
+assert_contains "$invalid_status" "xwayland=invalid" "status reports xwayland=invalid when X11 socket is tampered"
+rm -f "$FAKE_X11_DIR/X77"
+mv "$FAKE_X11_DIR/X77.real" "$FAKE_X11_DIR/X77"
+
 run_env "$SANDBOX_BIN" stop
 
 printf '\nSummary: %d passed, %d failed\n' "$PASSES" "$FAILURES"

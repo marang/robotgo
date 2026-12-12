@@ -49,6 +49,7 @@ Start headless Sway (auto-matches the focused host Sway output's logical size at
 ```bash
 robotgo-sandbox start
 robotgo-sandbox start --mode=1920x1080@60
+robotgo-sandbox start --xwayland          # opt-in isolated sandbox XWayland (default: disabled)
 robotgo-sandbox resize 2560x1440
 robotgo-sandbox status
 ```
@@ -59,6 +60,9 @@ Launch GUI apps inside the sandbox:
 - **Stateful workflows (`--profile <name>`):** persists isolated app state under `${XDG_DATA_HOME:-$HOME/.local/share}/robotgo-sandbox/profiles/<name>/` (e.g. a dedicated CAD/editor workspace or test browser profile).
 - **Explicit data mounts and opt-in audio:** grant only narrow task directories with `--ro-dir <path>` (prefer read-only) or `--share-dir <path>` (read-write). Audio (PipeWire/PulseAudio) is **muted by default** because raw PipeWire also exposes capture streams; pass `--audio` only when audio playback is genuinely needed (`--mute` remains accepted as a backwards-compatible no-op).
 - **Flatpak apps:** Flatpak cannot nest inside outer `bwrap`. Use `--flatpak -- <app-id>` (or `-- flatpak run <app-id>`); the wrapper validates the app ref, terminates options with `--`, and invokes `flatpak run` with `--die-with-parent`, `--nofilesystem=home`, `--nofilesystem=host`, `--nofilesystem=host-os`, `--nofilesystem=host-etc`, `--no-session-bus`, `--no-a11y-bus`, `--no-documents-portal`, and `--socket=wayland` pinned strictly to the sandbox socket and profile home.
+- **Opt-in overrides (strict fail-closed defaults preserved):**
+  - `start --xwayland`: enables an isolated sandbox-owned XWayland server on `HEADLESS-1` (for X11-dependent apps such as native Boosteroid) and binds **only** that single sandbox X11 socket (`/tmp/.X11-unix/X<N>`, never host `DISPLAY`). `robotgo-mcp-sandbox` remains strictly Wayland-only.
+  - `run --flatpak --flatpak-portal`: replaces `--no-session-bus` with `--sandbox --session-bus --talk-name=org.freedesktop.portal.Flatpak --no-documents-portal` for GNOME 48+ / `libglycin` Flatpaks (such as GIMP 3) that invoke `flatpak-spawn --sandbox`. Host non-portal D-Bus services (`secrets`, `FileManager1`, `org.freedesktop.Flatpak` / `--host`) stay blocked. Trade-offs: Flatpak's `xdg-dbus-proxy` exposes `org.freedesktop.portal.Desktop` (`OpenURI`, `FileChooser`, `Screenshot`/`ScreenCast`, `Notification`, `Secret`) whenever `--session-bus` is active, and `--sandbox` drops non-CLI app manifest grants such as `--share=network` and `--device=dri` unless re-granted; keep this opt-in disabled by default.
 
 ```bash
 robotgo-sandbox run --ephemeral -- glxgears
