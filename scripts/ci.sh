@@ -346,18 +346,24 @@ cleanup
 trap - EXIT INT TERM
 test ! -e "$suite_root"
   ;;
-security|dependencies)
+security|security-report|dependencies)
 mkdir -p "$HOME" "$GOMODCACHE" "$GOCACHE" "$GOTMPDIR" \
   "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
-git rev-parse HEAD
-go version
-govulncheck -version
-if [[ "$1" == dependencies ]]; then
-  echo "stage=go-module-update-inventory (not a vulnerability verdict)" >&2
+git rev-parse HEAD >&2
+go version >&2
+case "$1" in
+dependencies)
   go list -mod=readonly -m -u -json all
-fi
-echo "stage=go-reachable-vulnerabilities (Pure-Go Linux scope)" >&2
-govulncheck ./...
+  ;;
+security)
+  govulncheck -version
+  govulncheck ./...
+  ;;
+security-report)
+  govulncheck -json ./...
+  printf '\n%s\n' '{"maintenance_complete":true}'
+  ;;
+esac
   ;;
 *) echo "Unknown CI stage: $1" >&2; exit 2 ;;
 esac

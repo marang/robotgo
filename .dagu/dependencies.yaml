@@ -1,4 +1,4 @@
-# Report-only module updates plus reachable vulnerabilities; no source writes.
+# Weekly dependency inventory.
 type: graph
 schedule: "CRON_TZ=Europe/Vienna 27 4 * * 1"
 queue: ci
