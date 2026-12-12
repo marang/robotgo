@@ -1,0 +1,412 @@
+#!/usr/bin/env bash
+# Portable fail-closed MCP wrapper for robotgo-mcp inside an isolated headless Sway sandbox.
+#
+# Guarantees:
+# - Unconditionally strips host WAYLAND_DISPLAY, WAYLAND_SOCKET, DISPLAY, SWAYSOCK,
+#   I3SOCK, HYPRLAND_INSTANCE_SIGNATURE, XAUTHORITY, DBUS_SESSION_BUS_ADDRESS,
+#   AT_SPI_BUS_ADDRESS, ROBOTGO_FORCE_PORTAL, ROBOTGO_WAYLAND_BACKEND, and
+#   XDG_SESSION_DESKTOP so robotgo-mcp can never touch the host desktop.
+# - Ensures the isolated headless Sway instance is running BEFORE exec'ing
+#   robotgo-mcp so agent.NewSession's immutable startup capability catalog sees
+#   a live sandbox backend.
+# - Validates a strict sandbox policy JSON file (regular file, single valid JSON
+#   object, not stdin, not symlink, allow_portal_view=false).
+# - Keeps stdout strictly clean for MCP JSON-RPC stdio frames (all wrapper logs go to stderr).
+
+set -euo pipefail
+
+readonly PROG_NAME="robotgo-mcp-sandbox"
+readonly WAYLAND_SOCKET_NAME="wayland-sandbox"
+
+TEMP_POLICY_FILE=""
+
+cleanup_temp_policy() {
+  if [[ -n "${TEMP_POLICY_FILE:-}" ]]; then
+    rm -f -- "$TEMP_POLICY_FILE"
+    TEMP_POLICY_FILE=""
+  fi
+}
+
+die() {
+  printf '%s: error: %s\n' "$PROG_NAME" "$*" >&2
+  exit 1
+}
+
+info() {
+  printf '%s: %s\n' "$PROG_NAME" "$*" >&2
+}
+
+usage() {
+  cat <<'EOF' >&2
+Usage:
+  robotgo-mcp-sandbox [--policy <path>] [--no-image-content] [--mode=WxH[@Hz]]
+  robotgo-mcp-sandbox --init-policy [--policy <path>] [--force]
+  robotgo-mcp-sandbox --validate-policy [--policy <path>]
+  robotgo-mcp-sandbox --build-mcp <robotgo-repo-dir> [--output <path>]
+  robotgo-mcp-sandbox --help
+
+Environment overrides:
+  ROBOTGO_MCP_BIN                  Path to CGO/Wayland robotgo-mcp binary (default: robotgo-mcp in PATH)
+  ROBOTGO_MCP_INSTALL_PATH         Default output path for --build-mcp (default: $HOME/.local/bin/robotgo-mcp)
+  ROBOTGO_SANDBOX_BIN              Path to robotgo-sandbox script (default: sibling script or PATH)
+  ROBOTGO_SANDBOX_RUNTIME_DIR      Private runtime dir (default: $XDG_RUNTIME_DIR/robotgo-sandbox)
+  ROBOTGO_SANDBOX_POLICY           Strict policy JSON path (default: ${XDG_CONFIG_HOME:-$HOME/.config}/robotgo-sandbox/policy.json)
+  ROBOTGO_SANDBOX_POLICY_TEMPLATE  Optional custom default policy template file
+  ROBOTGO_SANDBOX_AUTO_INIT_POLICY Set to 1 to create default policy file automatically when absent
+  ROBOTGO_SANDBOX_MODE             Optional WxH[@Hz] mode passed when auto-starting headless Sway
+EOF
+}
+
+script_dir() {
+  local src="${BASH_SOURCE[0]}"
+  while [[ -L "$src" ]]; do
+    local dir=""
+    dir="$(cd -P "$(dirname "$src")" && pwd)"
+    src="$(readlink "$src")"
+    [[ "$src" != /* ]] && src="$dir/$src"
+  done
+  cd -P "$(dirname "$src")" && pwd
+}
+
+resolve_sandbox_bin() {
+  if [[ -n "${ROBOTGO_SANDBOX_BIN:-}" ]]; then
+    [[ -x "$ROBOTGO_SANDBOX_BIN" ]] || die "ROBOTGO_SANDBOX_BIN is not executable: $ROBOTGO_SANDBOX_BIN"
+    printf '%s\n' "$ROBOTGO_SANDBOX_BIN"
+    return 0
+  fi
+
+  local sibling=""
+  sibling="$(script_dir)/robotgo-sandbox"
+  if [[ -x "$sibling" ]]; then
+    printf '%s\n' "$sibling"
+    return 0
+  fi
+
+  local in_path=""
+  in_path="$(command -v robotgo-sandbox 2>/dev/null || true)"
+  [[ -n "$in_path" ]] || die "robotgo-sandbox not found beside wrapper or in PATH"
+  printf '%s\n' "$in_path"
+}
+
+resolve_mcp_bin() {
+  if [[ -n "${ROBOTGO_MCP_BIN:-}" ]]; then
+    [[ -x "$ROBOTGO_MCP_BIN" ]] || die "ROBOTGO_MCP_BIN is not executable: $ROBOTGO_MCP_BIN"
+    printf '%s\n' "$ROBOTGO_MCP_BIN"
+    return 0
+  fi
+
+  local in_path=""
+  in_path="$(command -v robotgo-mcp 2>/dev/null || true)"
+  [[ -n "$in_path" ]] || die "robotgo-mcp binary not found in PATH (set ROBOTGO_MCP_BIN or run: $PROG_NAME --build-mcp <robotgo-repo-dir>)"
+  printf '%s\n' "$in_path"
+}
+
+default_policy_path() {
+  printf '%s\n' "${ROBOTGO_SANDBOX_POLICY:-${XDG_CONFIG_HOME:-$HOME/.config}/robotgo-sandbox/policy.json}"
+}
+
+write_default_policy() {
+  local target="$1"
+  local force="$2"
+
+  if [[ "$target" == "-" ]]; then
+    die "policy path cannot be stdin (-)"
+  fi
+  if [[ -d "$target" ]]; then
+    die "policy path is a directory: $target"
+  fi
+  if [[ -L "$target" ]]; then
+    die "refusing symlink as policy destination: $target"
+  fi
+  if [[ -e "$target" && "$force" != "1" ]]; then
+    die "policy already exists at $target (pass --force to overwrite)"
+  fi
+
+  local parent=""
+  parent="$(dirname "$target")"
+  # Only apply mode 0700 when creating a new directory; never mutate permissions
+  # on pre-existing shared directories like /tmp, $HOME, or $PWD.
+  if [[ ! -d "$parent" ]]; then
+    mkdir -p -m 0700 "$parent"
+  fi
+
+  local template="${ROBOTGO_SANDBOX_POLICY_TEMPLATE:-}"
+  if [[ -z "$template" ]]; then
+    local bundled=""
+    bundled="$(script_dir)/../references/sandbox-policy.json"
+    if [[ -f "$bundled" ]]; then
+      template="$bundled"
+    fi
+  fi
+
+  TEMP_POLICY_FILE="$(mktemp "$parent/.policy.tmp.XXXXXX")"
+  trap 'cleanup_temp_policy; exit 130' INT
+  trap 'cleanup_temp_policy; exit 143' TERM
+  trap cleanup_temp_policy EXIT
+
+  if [[ -n "$template" && -f "$template" ]]; then
+    cp "$template" "$TEMP_POLICY_FILE"
+  else
+    cat > "$TEMP_POLICY_FILE" <<'EOF'
+{
+  "allowed_operations": [
+    "desktop.observe",
+    "desktop.view",
+    "pointer.move",
+    "pointer.click",
+    "pointer.scroll",
+    "pointer.drag",
+    "keyboard.type-text"
+  ],
+  "allowed_display_ids": [0],
+  "allowed_mouse_buttons": ["left", "center", "right"],
+  "allow_double_click": true,
+  "allow_full_display_view": true,
+  "max_actions": 500,
+  "max_text_runes": 2000,
+  "max_scroll_events": 25,
+  "max_scroll_distance": 5000,
+  "max_drag_distance": 4000,
+  "max_drag_duration_ms": 5000,
+  "min_action_interval_ms": 25,
+  "max_observations": 500,
+  "max_capture_pixels": 8294400,
+  "max_view_source_pixels": 8294400,
+  "max_view_encoded_bytes": 8388608,
+  "max_view_width": 3840,
+  "max_view_height": 2160,
+  "max_views": 500,
+  "max_concurrent_views": 1,
+  "min_view_interval_ms": 100,
+  "view_timeout_ms": 5000,
+  "session_timeout_ms": 3600000
+}
+EOF
+  fi
+  chmod 0600 "$TEMP_POLICY_FILE"
+  mv -f "$TEMP_POLICY_FILE" "$target"
+  TEMP_POLICY_FILE=""
+  trap - EXIT INT TERM
+  info "wrote strict sandbox policy to $target"
+}
+
+validate_policy_file() {
+  local path="$1"
+
+  [[ -n "$path" ]] || die "policy path is empty"
+  [[ "$path" != "-" ]] || die "policy must be a regular file path, never stdin (-)"
+  [[ ! -L "$path" ]] || die "refusing symlink as policy file: $path"
+  [[ -f "$path" ]] || die "policy file not found: $path (create one with: $PROG_NAME --init-policy --policy '$path')"
+  [[ -r "$path" ]] || die "policy file is not readable: $path"
+
+  local size=""
+  size="$(wc -c < "$path")"
+  (( 10#$size > 0 && 10#$size <= 1048576 )) || die "policy file size out of bounds (1..1048576 bytes): $path"
+
+  if command -v jq >/dev/null 2>&1; then
+    # Use -s (slurp) to guarantee exactly one top-level JSON document (matching
+    # cmd/robotgo-mcp's requireJSONEOF check).
+    jq -se '
+      length == 1 and
+      (.[0] |
+        type == "object" and
+        (.allowed_operations | type == "array" and length > 0) and
+        ((.allow_portal_view // false) == false)
+      )
+    ' "$path" >/dev/null 2>&1 || die "policy validation failed (must be a single JSON object with non-empty allowed_operations and allow_portal_view=false): $path"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 - "$path" <<'PY' || die "policy validation failed: $path"
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    data = json.load(fh)
+if not isinstance(data, dict):
+    raise SystemExit(1)
+ops = data.get("allowed_operations")
+if not isinstance(ops, list) or not ops:
+    raise SystemExit(1)
+if data.get("allow_portal_view", False) is not False:
+    raise SystemExit(1)
+PY
+  else
+    die "either jq or python3 is required to validate policy JSON before launch"
+  fi
+}
+
+build_mcp_binary() {
+  local repo_dir="$1"
+  local output_path="$2"
+
+  [[ -d "$repo_dir" ]] || die "robotgo repository directory not found: $repo_dir"
+  [[ -f "$repo_dir/go.mod" ]] || die "go.mod not found in: $repo_dir"
+  command -v go >/dev/null 2>&1 || die "go toolchain not found in PATH"
+
+  # Resolve output_path to an absolute path BEFORE cd'ing into repo_dir.
+  local out_dir=""
+  out_dir="$(dirname "$output_path")"
+  mkdir -p "$out_dir"
+  local abs_out_dir=""
+  abs_out_dir="$(cd -P "$out_dir" && pwd)"
+  local abs_output="$abs_out_dir/$(basename "$output_path")"
+
+  info "building CGO/Wayland robotgo-mcp -> $abs_output"
+  (
+    cd "$repo_dir"
+    CGO_ENABLED=1 go build -tags wayland -o "$abs_output" ./cmd/robotgo-mcp
+  ) >&2
+  chmod 0755 "$abs_output"
+  info "built $abs_output"
+}
+
+main() {
+  local action="exec"
+  local policy_path=""
+  local policy_explicit=0
+  local force_init=0
+  local allow_image_content=1
+  local mode_override="${ROBOTGO_SANDBOX_MODE:-}"
+  local build_repo=""
+  local build_output="${ROBOTGO_MCP_INSTALL_PATH:-$HOME/.local/bin/robotgo-mcp}"
+
+  while (( $# > 0 )); do
+    case "$1" in
+      --policy)
+        shift
+        (( $# > 0 )) || die "--policy requires a path"
+        policy_path="$1"
+        policy_explicit=1
+        ;;
+      --policy=*)
+        policy_path="${1#--policy=}"
+        policy_explicit=1
+        ;;
+      --init-policy)
+        action="init-policy"
+        ;;
+      --validate-policy)
+        action="validate-policy"
+        ;;
+      --force)
+        force_init=1
+        ;;
+      --no-image-content)
+        allow_image_content=0
+        ;;
+      --mode)
+        shift
+        (( $# > 0 )) || die "--mode requires a value"
+        mode_override="$1"
+        ;;
+      --mode=*)
+        mode_override="${1#--mode=}"
+        ;;
+      --build-mcp)
+        shift
+        (( $# > 0 )) || die "--build-mcp requires a robotgo repository path"
+        action="build-mcp"
+        build_repo="$1"
+        ;;
+      --output)
+        shift
+        (( $# > 0 )) || die "--output requires a path"
+        build_output="$1"
+        ;;
+      --output=*)
+        build_output="${1#--output=}"
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        die "unknown option: $1"
+        ;;
+    esac
+    shift
+  done
+
+  if [[ -z "$policy_path" ]]; then
+    policy_path="$(default_policy_path)"
+  fi
+
+  case "$action" in
+    build-mcp)
+      build_mcp_binary "$build_repo" "$build_output"
+      exit 0
+      ;;
+    init-policy)
+      write_default_policy "$policy_path" "$force_init"
+      validate_policy_file "$policy_path"
+      exit 0
+      ;;
+    validate-policy)
+      validate_policy_file "$policy_path"
+      info "policy valid: $policy_path"
+      exit 0
+      ;;
+  esac
+
+  # Auto-initialize default policy only when explicitly requested via env var and
+  # no custom --policy path was specified.
+  if [[ ! -e "$policy_path" && "$policy_explicit" == "0" && "${ROBOTGO_SANDBOX_AUTO_INIT_POLICY:-0}" == "1" ]]; then
+    write_default_policy "$policy_path" 0
+  fi
+
+  validate_policy_file "$policy_path"
+
+  [[ -n "${XDG_RUNTIME_DIR:-}" && -d "$XDG_RUNTIME_DIR" ]] || die "XDG_RUNTIME_DIR is unset or missing"
+  local sandbox_runtime_dir="${ROBOTGO_SANDBOX_RUNTIME_DIR:-$XDG_RUNTIME_DIR/robotgo-sandbox}"
+
+  local sandbox_bin=""
+  sandbox_bin="$(resolve_sandbox_bin)"
+  local mcp_bin=""
+  mcp_bin="$(resolve_mcp_bin)"
+
+  # Ensure isolated headless Sway is live BEFORE exec'ing robotgo-mcp so
+  # agent.NewSession captures the isolated Wayland backend in its startup catalog.
+  # Keep stdout completely untouched for MCP stdio JSON-RPC frames.
+  if ! ROBOTGO_SANDBOX_RUNTIME_DIR="$sandbox_runtime_dir" "$sandbox_bin" status >/dev/null 2>&1; then
+    local -a start_args=(start)
+    if [[ -n "$mode_override" ]]; then
+      start_args+=("--mode=$mode_override")
+    fi
+    ROBOTGO_SANDBOX_RUNTIME_DIR="$sandbox_runtime_dir" "$sandbox_bin" "${start_args[@]}" >&2 \
+      || die "failed to start isolated headless Sway sandbox"
+  fi
+
+  local wayland_sock="$sandbox_runtime_dir/$WAYLAND_SOCKET_NAME"
+  local sway_sock="$sandbox_runtime_dir/sway.sock"
+  [[ -d "$sandbox_runtime_dir" && ! -L "$sandbox_runtime_dir" && -O "$sandbox_runtime_dir" ]] \
+    || die "sandbox runtime directory failed ownership check: $sandbox_runtime_dir"
+  [[ -S "$wayland_sock" ]] || die "sandbox Wayland socket missing (refusing host fallback): $wayland_sock"
+  [[ -S "$sway_sock" ]] || die "sandbox Sway IPC socket missing (refusing host fallback): $sway_sock"
+
+  local -a mcp_args=(-policy "$policy_path")
+  if [[ "$allow_image_content" == "1" ]]; then
+    mcp_args+=(-allow-image-content)
+  fi
+
+  # Strip every host display, bus, and portal override variable unconditionally
+  # and pin strictly to the isolated headless Sway sandbox sockets.
+  exec env \
+    -u DISPLAY \
+    -u WAYLAND_DISPLAY \
+    -u WAYLAND_SOCKET \
+    -u SWAYSOCK \
+    -u I3SOCK \
+    -u HYPRLAND_INSTANCE_SIGNATURE \
+    -u XAUTHORITY \
+    -u DBUS_SESSION_BUS_ADDRESS \
+    -u AT_SPI_BUS_ADDRESS \
+    -u ROBOTGO_FORCE_PORTAL \
+    -u ROBOTGO_WAYLAND_BACKEND \
+    -u XDG_SESSION_DESKTOP \
+    XDG_RUNTIME_DIR="$sandbox_runtime_dir" \
+    WAYLAND_DISPLAY="$WAYLAND_SOCKET_NAME" \
+    SWAYSOCK="$sway_sock" \
+    XDG_CURRENT_DESKTOP="sway" \
+    XDG_SESSION_TYPE="wayland" \
+    ROBOTGO_DISABLE_PORTAL="1" \
+    "$mcp_bin" "${mcp_args[@]}"
+}
+
+main "$@"

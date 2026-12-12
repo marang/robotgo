@@ -501,6 +501,15 @@ go test -race ./agent/mcpserver ./cmd/robotgo-mcp
 CGO_ENABLED=0 go test ./agent/mcpserver ./cmd/robotgo-mcp
 ```
 
+The portable Linux headless Sway + `bwrap` sandbox scripts and fail-closed MCP
+wrapper under `skills/robotgo-sandbox/` have a hermetic shell test suite that
+uses private temporary directories and fake compositor/launcher binaries (no
+host desktop capture, input, or persistent artifacts):
+
+```bash
+bash skills/robotgo-sandbox/tests/sandbox_test.sh
+```
+
 No MCP test starts stdio, opens portal consent, reads developer pixels, injects
 input, or persists protocol data. The explicit portal-start test uses only an
 in-memory lifecycle fake. Condition and image fixtures stay in memory, and

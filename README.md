@@ -1364,7 +1364,10 @@ robotgo-mcp
 
 An MCP-host entry can then use `robotgo-mcp` as its command without a network
 URL. Stdout is reserved for MCP frames; diagnostics and startup errors go to
-stderr.
+stderr. On Linux/Wayland workstations that should keep `robotgo-mcp` isolated
+from the host desktop `seat0` and real `$HOME`, see the
+[isolated headless Sway sandbox guide](docs/wayland-sandbox.md) and portable
+[`robotgo-sandbox` agent skill](skills/robotgo-sandbox/SKILL.md).
 
 To opt into more capability, pass a strict policy JSON file. This example
 allows bounded observations and pointer moves on display 0, requires explicit
