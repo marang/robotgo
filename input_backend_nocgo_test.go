@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -171,8 +172,12 @@ func TestNonCGOInputDispatchUsesSelectedPlatformBackend(t *testing.T) {
 	if err := MoveRelativeE(-3, 4); err != nil {
 		t.Fatalf("MoveRelativeE: %v", err)
 	}
-	if err := MoveRelativeImmediateE(-2, 5); err != nil {
-		t.Fatalf("MoveRelativeImmediateE: %v", err)
+	if runtime.GOOS == "linux" {
+		if err := MoveRelativeImmediateE(-2, 5); err != nil {
+			t.Fatalf("MoveRelativeImmediateE: %v", err)
+		}
+	} else if err := MoveRelativeImmediateE(-2, 5); !errors.Is(err, ErrNotSupported) {
+		t.Fatalf("MoveRelativeImmediateE on %s = %v, want ErrNotSupported", runtime.GOOS, err)
 	}
 	if !MoveSmooth(30, 40, 1.0, 2.0, 0) {
 		t.Fatal("MoveSmooth returned false")
@@ -215,7 +220,11 @@ func TestNonCGOInputDispatchUsesSelectedPlatformBackend(t *testing.T) {
 		"text:€:0:0",
 		"move:10:20:[2]",
 		"relative:-3:4",
-		"relative:-2:5",
+	}
+	if runtime.GOOS == "linux" {
+		want = append(want, "relative:-2:5")
+	}
+	want = append(want,
 		"smooth:30:40:false:1:2",
 		"smooth:3:-2:true:1:2",
 		"drag:50:60:1:2",
@@ -225,7 +234,7 @@ func TestNonCGOInputDispatchUsesSelectedPlatformBackend(t *testing.T) {
 		"scroll:1:-2",
 		"scroll:1:-2",
 		"location",
-	}
+	)
 	if !reflect.DeepEqual(backend.calls, want) {
 		t.Fatalf("backend calls = %#v, want %#v", backend.calls, want)
 	}
@@ -240,11 +249,21 @@ func TestNonCGOMoveRelativeImmediateSkipsMouseDelay(t *testing.T) {
 	t.Cleanup(func() { MouseSleep = previousSleep })
 
 	start := time.Now()
-	if err := MoveRelativeImmediateE(7, -9); err != nil {
-		t.Fatalf("MoveRelativeImmediateE: %v", err)
-	}
+	err := MoveRelativeImmediateE(7, -9)
 	if elapsed := time.Since(start); elapsed >= time.Second {
 		t.Fatalf("MoveRelativeImmediateE slept %v despite immediate contract", elapsed)
+	}
+	if runtime.GOOS != "linux" {
+		if !errors.Is(err, ErrNotSupported) {
+			t.Fatalf("MoveRelativeImmediateE on %s = %v, want ErrNotSupported", runtime.GOOS, err)
+		}
+		if len(backend.calls) != 0 {
+			t.Fatalf("MoveRelativeImmediateE on %s emitted backend calls %#v, want none", runtime.GOOS, backend.calls)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("MoveRelativeImmediateE: %v", err)
 	}
 	if !reflect.DeepEqual(backend.calls, []string{"relative:7:-9"}) {
 		t.Fatalf("backend calls = %#v, want [relative:7:-9]", backend.calls)
