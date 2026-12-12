@@ -17,6 +17,8 @@ const (
 	maxAgentRelativeDistance         = 100_000
 	maxAgentRelativeSteps            = 240
 	maxAgentRelativeDurationMS       = 60_000
+	maxAgentHoldMillis               = 60_000
+	maxAgentConcurrentHolds          = 8
 	maxAgentChordKeys                = 5
 	maxAgentActionIntervalMS         = 60_000
 	maxAgentUIQueryIntervalMS        = 60_000
@@ -103,6 +105,8 @@ type Policy struct {
 	MaxRelativeDistance            uint64                   `json:"max_relative_distance,omitempty"`
 	MaxRelativeSteps               uint32                   `json:"max_relative_steps,omitempty"`
 	MaxRelativeDurationMillis      int                      `json:"max_relative_duration_ms,omitempty"`
+	MaxHoldMillis                  int                      `json:"max_hold_ms,omitempty"`
+	MaxConcurrentHolds             uint32                   `json:"max_concurrent_holds,omitempty"`
 	MaxChordKeys                   uint32                   `json:"max_chord_keys,omitempty"`
 	MinActionIntervalMillis        int                      `json:"min_action_interval_ms,omitempty"`
 	MinUIQueryIntervalMillis       int                      `json:"min_ui_query_interval_ms,omitempty"`
@@ -344,6 +348,12 @@ func preparePolicy(input Policy) (Policy, error) {
 	if input.MaxRelativeDurationMillis < 0 || input.MaxRelativeDurationMillis > maxAgentRelativeDurationMS {
 		return Policy{}, fmt.Errorf("agent: max relative duration must be between 0 and %dms", maxAgentRelativeDurationMS)
 	}
+	if input.MaxHoldMillis < 0 || input.MaxHoldMillis > maxAgentHoldMillis {
+		return Policy{}, fmt.Errorf("agent: max hold duration must be between 0 and %dms", maxAgentHoldMillis)
+	}
+	if input.MaxConcurrentHolds > maxAgentConcurrentHolds {
+		return Policy{}, fmt.Errorf("agent: max concurrent holds exceeds hard limit %d", maxAgentConcurrentHolds)
+	}
 	if input.MaxChordKeys > maxAgentChordKeys {
 		return Policy{}, fmt.Errorf("agent: max chord keys exceeds hard limit %d", maxAgentChordKeys)
 	}
@@ -410,6 +420,8 @@ func preparePolicy(input Policy) (Policy, error) {
 		MaxRelativeDistance:          input.MaxRelativeDistance,
 		MaxRelativeSteps:             input.MaxRelativeSteps,
 		MaxRelativeDurationMillis:    input.MaxRelativeDurationMillis,
+		MaxHoldMillis:                input.MaxHoldMillis,
+		MaxConcurrentHolds:           input.MaxConcurrentHolds,
 		MaxChordKeys:                 input.MaxChordKeys,
 		MinActionIntervalMillis:      input.MinActionIntervalMillis,
 		MinUIQueryIntervalMillis:     input.MinUIQueryIntervalMillis,
@@ -786,6 +798,13 @@ func preparePolicy(input Policy) (Policy, error) {
 			return Policy{}, fmt.Errorf("agent: keyboard.chord requires allowed keys, a bounded chord length, and either allowed process/app windows or allow_unscoped_focus")
 		}
 	}
+	if _, allowed := prepared.allowOperation[OperationHoldAcquire]; allowed {
+		if prepared.MaxHoldMillis == 0 || prepared.MaxConcurrentHolds == 0 ||
+			(len(prepared.allowButton) == 0 && len(prepared.allowModifier) == 0 && len(prepared.allowKey) == 0) ||
+			!policySupportsActiveFocusGate(prepared) {
+			return Policy{}, fmt.Errorf("agent: hold.acquire requires bounded hold duration and concurrency, at least one allowed mouse button/modifier/key, and either app-identity allowed windows or allow_unscoped_focus")
+		}
+	}
 	if _, allowed := prepared.allowOperation[OperationActivate]; allowed && len(prepared.allowWindow) == 0 {
 		return Policy{}, fmt.Errorf("agent: window.activate requires allowed window identities")
 	}
@@ -947,7 +966,7 @@ func preparePolicy(input Policy) (Policy, error) {
 func allowsMutation(operations map[Operation]struct{}) bool {
 	for _, operation := range []Operation{
 		OperationMove, OperationMoveRelative, OperationClick, OperationScroll, OperationDrag,
-		OperationTypeText, OperationKeyChord, OperationActivate,
+		OperationTypeText, OperationKeyChord, OperationHoldAcquire, OperationHoldRelease, OperationActivate,
 		OperationElementAct,
 	} {
 		if _, allowed := operations[operation]; allowed {
@@ -959,7 +978,8 @@ func allowsMutation(operations map[Operation]struct{}) bool {
 
 func allowsExtendedMutation(operations map[Operation]struct{}) bool {
 	for _, operation := range []Operation{
-		OperationMoveRelative, OperationScroll, OperationDrag, OperationKeyChord, OperationActivate,
+		OperationMoveRelative, OperationScroll, OperationDrag, OperationKeyChord,
+		OperationHoldAcquire, OperationHoldRelease, OperationActivate,
 		OperationElementAct,
 	} {
 		if _, allowed := operations[operation]; allowed {
@@ -972,7 +992,7 @@ func allowsExtendedMutation(operations map[Operation]struct{}) bool {
 func knownOperation(operation Operation) bool {
 	switch operation {
 	case OperationMove, OperationMoveRelative, OperationClick, OperationScroll, OperationDrag,
-		OperationTypeText, OperationKeyChord, OperationActivate,
+		OperationTypeText, OperationKeyChord, OperationHoldAcquire, OperationHoldRelease, OperationActivate,
 		OperationObserve, OperationView, OperationOCR, OperationDetectElements,
 		OperationInspectUI, OperationResolveUI, OperationFindColor, OperationWaitColor:
 		return true
@@ -1035,7 +1055,7 @@ func validChordKey(key string) bool {
 
 func mandatoryConfirmation(operation Operation) bool {
 	switch operation {
-	case OperationMoveRelative, OperationDrag, OperationKeyChord, OperationActivate:
+	case OperationMoveRelative, OperationDrag, OperationKeyChord, OperationHoldAcquire, OperationActivate:
 		return true
 	default:
 		return false

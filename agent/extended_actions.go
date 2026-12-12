@@ -137,18 +137,44 @@ func (s *Session) executionError(ctx context.Context) error {
 }
 
 func (s *Session) waitForExecution(ctx context.Context, duration time.Duration) error {
+	s.expireDueHoldsLocked(s.now())
+	if s.inputTainted {
+		return ErrInputCleanup
+	}
 	if duration <= 0 {
 		return s.executionError(ctx)
 	}
-	timer := time.NewTimer(duration)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-s.ctx.Done():
-		return s.executionError(ctx)
-	case <-timer.C:
-		return nil
+	deadline := s.now().Add(duration)
+	for {
+		now := s.now()
+		s.expireDueHoldsLocked(now)
+		if s.inputTainted {
+			return ErrInputCleanup
+		}
+		remaining := deadline.Sub(now)
+		if remaining <= 0 {
+			return s.executionError(ctx)
+		}
+		stepWait := remaining
+		if nextExpiry, ok := s.earliestActiveHoldExpiryLocked(); ok {
+			untilExpiry := nextExpiry.Sub(now)
+			if untilExpiry <= 0 {
+				continue
+			}
+			if untilExpiry < stepWait {
+				stepWait = untilExpiry
+			}
+		}
+		timer := time.NewTimer(stepWait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-s.ctx.Done():
+			timer.Stop()
+			return s.executionError(ctx)
+		case <-timer.C:
+		}
 	}
 }
 
@@ -177,6 +203,12 @@ func (s *Session) executeMoveRelative(ctx context.Context, action MoveRelativeAc
 			err = s.waitForExecution(ctx, interval)
 		}
 		if err != nil {
+			if !dispatched {
+				return err
+			}
+			return errors.Join(errPartialAction, err)
+		}
+		if err := s.validateRequiredHoldLocked(action.RequireHoldID); err != nil {
 			if !dispatched {
 				return err
 			}
@@ -450,13 +482,9 @@ func sameModifiers(left, right []KeyModifier) bool {
 
 func (s *Session) releaseAllInputs() error {
 	var releaseErr error
-	for len(s.pressedInputs) > 0 {
-		before := len(s.pressedInputs)
-		pressed := s.pressedInputs[before-1]
+	for i := len(s.pressedInputs) - 1; i >= 0; i-- {
+		pressed := s.pressedInputs[i]
 		releaseErr = errors.Join(releaseErr, s.releasePressedInput(pressed))
-		if len(s.pressedInputs) == before {
-			break
-		}
 	}
 	return releaseErr
 }

@@ -1409,7 +1409,13 @@ chords without a numeric `target_pid` and unscoped relative pointer movement
 `max_relative_steps`, and `max_relative_duration_ms` bounds, plus either
 app-identity `allowed_windows` or `allow_unscoped_focus`) and supports direct
 single-step deltas as well as interpolated multi-step motion without rounding
-drift via `MoveRelativeImmediateE`.
+drift via `MoveRelativeImmediateE`. Time-bounded input hold leases
+(`hold.acquire` / `hold.release`) extend the session-owned pressed-input model
+for mouse buttons (with optional atomic `start_x`/`start_y`/`display_id`),
+canonical modifiers, and allow-listed keys, enforcing `max_hold_ms` (hard cap
+60 s), `max_concurrent_holds`, server-side TTL auto-release, LIFO cleanup on
+timeout/disconnect/`Session.Close`, and fail-closed `require_hold_id` binding
+on `pointer.move`, `pointer.move-relative`, `desktop.view`, and `hold.release`.
 
 Semantic inspection is separately deny-by-default. A policy must identify the
 exact allowed window title, roles, and properties and set every hard bound:

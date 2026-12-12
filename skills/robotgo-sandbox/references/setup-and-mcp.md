@@ -73,10 +73,10 @@ To make future agent sessions discover the sandbox automatically:
 
 `cmd/robotgo-mcp` decodes policy JSON with `DisallowUnknownFields()`, so only enable fields supported by your built `robotgo-mcp` binary:
 
-- **Available today (`keyboard.chord` & `pointer.move-relative`):**
+- **Available today (`keyboard.chord`, `pointer.move-relative`, and `hold.acquire`/`hold.release`):**
   - **App-identity window matchers:** configure `allowed_windows` entries with `"kind": "app"`, `"app_id": "<wayland-app-id-or-wm-class>"`, and optional `"expected_title"` + `"title_match"` (`"exact"`, `"prefix"`, or `"contains"`), alongside `allowed_keys`, `allowed_modifiers`, and `max_chord_keys` (or `max_relative_distance`, `max_relative_steps`, and `max_relative_duration_ms` for `pointer.move-relative`).
-  - **Explicit unscoped focus for isolated sandboxes:** set `"allow_unscoped_focus": true` to allow `keyboard.chord` and `pointer.move-relative` inside a single-purpose headless Sway sandbox without static PIDs or active-window matchers. Note: `agent/policy.go` forbids combining `"allow_unscoped_focus": true` with app-identity `allowed_windows` entries — choose one scoping mode or the other.
-- **Upcoming capabilities (once merged):** opt into time-bounded input hold leases (`hold.acquire`/`hold.release`) inside the same sandbox policy file for multi-step drag/inspect and 3D viewport orbiting.
+  - **Explicit unscoped focus for isolated sandboxes:** set `"allow_unscoped_focus": true` to allow `keyboard.chord`, `pointer.move-relative`, and `hold.acquire` inside a single-purpose headless Sway sandbox without static PIDs or active-window matchers. Note: `agent/policy.go` forbids combining `"allow_unscoped_focus": true` with app-identity `allowed_windows` entries — choose one scoping mode or the other.
+  - **Time-bounded input hold leases:** add `"hold.acquire"` and `"hold.release"` with `"max_hold_ms"` (e.g. `15000`, hard cap `60000`), `"max_concurrent_holds"` (e.g. `3`), and `allowed_mouse_buttons`/`allowed_modifiers`/`allowed_keys`, then pass `require_hold_id` on follow-up `pointer.move`, `pointer.move-relative`, and `desktop.view` calls.
 
 ## 7. Runtime verification checklist (on a real Wayland/Sway host)
 

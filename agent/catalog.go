@@ -43,6 +43,8 @@ func buildCatalogWithTraceExport(
 			elevatedCooperativeOperationCapability(OperationDrag, policy, capabilities.Mouse),
 			operationCapability(OperationTypeText, policy, capabilities.Keyboard),
 			keyChordCapability(policy, capabilities),
+			holdAcquireCapability(policy, capabilities),
+			holdReleaseCapability(policy, capabilities),
 			activationCapability(policy, capabilities),
 		},
 	}
@@ -545,6 +547,10 @@ func cloneCatalog(source OperationCatalog) OperationCatalog {
 		cloned.Operations[index].WindowTitleMatchModes = append(
 			[]WindowTitleMatchMode(nil),
 			cloned.Operations[index].WindowTitleMatchModes...,
+		)
+		cloned.Operations[index].HoldTargetKinds = append(
+			[]HoldTargetKind(nil),
+			cloned.Operations[index].HoldTargetKinds...,
 		)
 		cloned.Operations[index].UIConditionKinds = append(
 			[]UIElementConditionKind(nil),

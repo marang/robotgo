@@ -1668,3 +1668,189 @@ func TestActAcceptsMoveRelativeOverMCP(t *testing.T) {
 		t.Fatalf("received move_relative request = %+v", received)
 	}
 }
+
+func TestHoldLeaseAcquireFollowUpReleaseAndDisconnectCleanupOverMCP(t *testing.T) {
+	const holdID = "hold-0123456789abcdef0123456789abcdef"
+	var (
+		receivedAcquire agent.ActionRequest
+		receivedMoveRel agent.ActionRequest
+		receivedView    agent.ViewRequest
+		receivedRelease agent.ActionRequest
+		expiresAt       = time.Now().UTC().Add(10 * time.Second).Truncate(time.Millisecond)
+	)
+	fake := &fakeSession{
+		catalog: agent.OperationCatalog{
+			SchemaVersion: agent.CatalogSchemaVersion,
+			Operations: []agent.OperationCapability{
+				{
+					Operation:            agent.OperationHoldAcquire,
+					Available:            true,
+					PolicyAllowed:        true,
+					Risk:                 agent.RiskElevatedMutation,
+					ConfirmationRequired: true,
+					HoldTargetKinds:      []agent.HoldTargetKind{agent.HoldTargetMouseButton, agent.HoldTargetModifier, agent.HoldTargetKey},
+					MaxHoldMillis:        15_000,
+					MaxConcurrentHolds:   3,
+					FocusScopeModes:      []agent.FocusScopeMode{agent.FocusScopeUnscoped},
+					UnscopedFocusAllowed: true,
+				},
+				{
+					Operation:     agent.OperationHoldRelease,
+					Available:     true,
+					PolicyAllowed: true,
+					Risk:          agent.RiskReversibleMutation,
+				},
+			},
+		},
+		executeFunc: func(_ context.Context, request agent.ActionRequest) (agent.ActionResult, error) {
+			switch request.Operation {
+			case agent.OperationHoldAcquire:
+				receivedAcquire = request
+				return agent.ActionResult{
+					ActionID: "action-hold-1", Operation: request.Operation, Status: agent.ActionSucceeded,
+					Hold: &agent.HoldLease{HoldID: holdID, ExpiresAt: expiresAt},
+				}, nil
+			case agent.OperationMoveRelative:
+				receivedMoveRel = request
+				return agent.ActionResult{
+					ActionID: "action-rel-1", Operation: request.Operation, Status: agent.ActionSucceeded,
+				}, nil
+			case agent.OperationHoldRelease:
+				receivedRelease = request
+				return agent.ActionResult{
+					ActionID: "action-hold-2", Operation: request.Operation, Status: agent.ActionSucceeded,
+				}, nil
+			default:
+				return agent.ActionResult{}, errors.New("unexpected operation")
+			}
+		},
+		viewFunc: func(_ context.Context, request agent.ViewRequest) (*agent.View, error) {
+			receivedView = request
+			return agent.NewImageView(agent.ViewMetadata{
+				SchemaVersion: agent.ViewSchemaVersion,
+				ObservationID: "observation-9001",
+				CreatedAt:     time.Now().UTC(),
+				Region:        agent.CaptureRegion{X: 0, Y: 0, Width: 1, Height: 1, DisplayID: 0},
+				Width:         1,
+				Height:        1,
+				Backend:       "fake-view",
+				MIMEType:      agent.ViewMIMEType,
+			}, testPNG(t, 1, 1))
+		},
+	}
+
+	server, err := NewWithOptions(fake, Options{AllowImageContent: true})
+	if err != nil {
+		t.Fatalf("NewWithOptions: %v", err)
+	}
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	serverDone := make(chan error, 1)
+	go func() {
+		serverDone <- server.Run(t.Context(), serverTransport)
+	}()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0"}, nil)
+	clientSession, err := client.Connect(t.Context(), clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client Connect: %v", err)
+	}
+	session := &protocolClient{clientSession: clientSession}
+
+	// 1. Capabilities report hold.acquire and hold.release metadata.
+	capRes := callTool(t, session, ToolCapabilities, map[string]any{})
+	capOut := decodeOutput[CapabilitiesOutput](t, capRes)
+	if capRes.IsError || capOut.Catalog.SchemaVersion != agent.CatalogSchemaVersion ||
+		len(capOut.Catalog.Operations) != 2 || capOut.Catalog.Operations[0].MaxHoldMillis != 15_000 {
+		t.Fatalf("capabilities output = %+v", capOut)
+	}
+
+	// 2. Acquire mouse-button hold with atomic start point.
+	acqRes := callTool(t, session, ToolAct, map[string]any{
+		"mode": "execute",
+		"request": map[string]any{
+			"operation": "hold.acquire",
+			"confirmed": true,
+			"hold_acquire": map[string]any{
+				"kind":        "mouse-button",
+				"button":      "center",
+				"duration_ms": 5000,
+				"start_x":     100,
+				"start_y":     200,
+				"display_id":  0,
+			},
+		},
+	})
+	acqOut := decodeOutput[ActOutput](t, acqRes)
+	if acqRes.IsError || acqOut.Result == nil || acqOut.Result.Hold == nil || acqOut.Result.Hold.HoldID != holdID {
+		t.Fatalf("hold.acquire MCP result = %+v (raw=%s)", acqOut, serializedResult(t, acqRes))
+	}
+	if receivedAcquire.HoldAcquire == nil || receivedAcquire.HoldAcquire.StartX == nil || *receivedAcquire.HoldAcquire.StartX != 100 {
+		t.Fatalf("received hold.acquire = %+v", receivedAcquire)
+	}
+
+	// 3. Follow-up pointer.move-relative bound via require_hold_id.
+	relRes := callTool(t, session, ToolAct, map[string]any{
+		"mode": "execute",
+		"request": map[string]any{
+			"operation": "pointer.move-relative",
+			"confirmed": true,
+			"move_relative": map[string]any{
+				"dx":              32,
+				"dy":              -16,
+				"steps":           4,
+				"require_hold_id": holdID,
+			},
+		},
+	})
+	relOut := decodeOutput[ActOutput](t, relRes)
+	if relRes.IsError || relOut.Result == nil || relOut.Result.Status != agent.ActionSucceeded {
+		t.Fatalf("move-relative with require_hold_id MCP result = %+v", relOut)
+	}
+	if receivedMoveRel.MoveRelative == nil || receivedMoveRel.MoveRelative.RequireHoldID != holdID {
+		t.Fatalf("received move_relative = %+v", receivedMoveRel)
+	}
+
+	// 4. Follow-up desktop.view bound via require_hold_id.
+	viewRes := callTool(t, session, ToolView, map[string]any{
+		"full_display_id": 0,
+		"require_hold_id": holdID,
+	})
+	viewOut := decodeOutput[ViewOutput](t, viewRes)
+	if viewRes.IsError || viewOut.View == nil {
+		t.Fatalf("view with require_hold_id MCP result = %+v", viewOut)
+	}
+	if receivedView.RequireHoldID != holdID {
+		t.Fatalf("received view = %+v", receivedView)
+	}
+
+	// 5. Explicit hold.release.
+	releaseRes := callTool(t, session, ToolAct, map[string]any{
+		"mode": "execute",
+		"request": map[string]any{
+			"operation": "hold.release",
+			"hold_release": map[string]any{
+				"hold_id": holdID,
+			},
+		},
+	})
+	releaseOut := decodeOutput[ActOutput](t, releaseRes)
+	if releaseRes.IsError || releaseOut.Result == nil || releaseOut.Result.Status != agent.ActionSucceeded {
+		t.Fatalf("hold.release MCP result = %+v", releaseOut)
+	}
+	if receivedRelease.HoldRelease == nil || receivedRelease.HoldRelease.HoldID != holdID {
+		t.Fatalf("received hold.release = %+v", receivedRelease)
+	}
+
+	// 6. Disconnecting MCP client closes the underlying session (which releases all holds).
+	if err := clientSession.Close(); err != nil {
+		t.Fatalf("client Close: %v", err)
+	}
+	select {
+	case <-serverDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not exit on client disconnect")
+	}
+	_, _, closes := fake.counts()
+	if closes != 1 {
+		t.Fatalf("session Close calls on MCP disconnect = %d, want 1", closes)
+	}
+}

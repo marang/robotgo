@@ -26,6 +26,7 @@ func swayWaylandCapabilities() robotgo.RuntimeCapabilities {
 	caps := availableCapabilities()
 	caps.Runtime.GOOS = goOSLinux
 	caps.Runtime.DisplayServer = robotgo.DisplayServerWayland
+	caps.Capture.Backend = robotgo.FeatureBackendWaylandScreencopy
 	caps.Mouse.Backend = agentMouseBackendWaylandVirtualPointer
 	caps.Window.Backend = agentWindowBackendSway
 	caps.Window.Available = true

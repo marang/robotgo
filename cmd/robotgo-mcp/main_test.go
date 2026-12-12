@@ -360,3 +360,36 @@ func TestPolicyFileSupportsMoveRelativeLimits(t *testing.T) {
 		t.Fatalf("decoded policy = %+v", policy)
 	}
 }
+
+func TestPolicyFileSupportsHoldLeases(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hold-lease-policy.json")
+	raw := `{
+		"allowed_operations": ["hold.acquire", "hold.release", "pointer.move-relative"],
+		"allowed_mouse_buttons": ["left", "center", "right"],
+		"allowed_modifiers": ["shift"],
+		"allowed_keys": ["space"],
+		"allow_unscoped_focus": true,
+		"max_actions": 30,
+		"max_hold_ms": 15000,
+		"max_concurrent_holds": 3,
+		"max_relative_distance": 2000,
+		"max_relative_steps": 60,
+		"max_relative_duration_ms": 3000,
+		"min_action_interval_ms": 10,
+		"session_timeout_ms": 60000
+	}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write policy: %v", err)
+	}
+	policy, err := policyFromFile(path)
+	if err != nil {
+		t.Fatalf("policyFromFile: %v", err)
+	}
+	if err := agent.ValidatePolicy(policy); err != nil {
+		t.Fatalf("ValidatePolicy: %v", err)
+	}
+	if policy.MaxHoldMillis != 15000 || policy.MaxConcurrentHolds != 3 {
+		t.Fatalf("decoded hold policy = %+v", policy)
+	}
+}

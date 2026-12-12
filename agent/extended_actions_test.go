@@ -16,23 +16,25 @@ type actionOutcome struct {
 
 func extendedActionPolicy(operations ...Operation) Policy {
 	return Policy{
-		AllowedOperations:       append([]Operation(nil), operations...),
-		AllowedDisplayIDs:       []int{0},
-		AllowedMouseButtons:     []MouseButton{MouseButtonLeft},
-		AllowedKeys:             []string{"c", "enter"},
-		AllowedModifiers:        []KeyModifier{KeyModifierControl, KeyModifierShift},
-		AllowedWindows:          []WindowTarget{{Target: 42, Kind: WindowTargetProcess, ExpectedTitle: "fixture"}},
-		MaxActions:              10,
-		MaxScrollEvents:         4,
-		MaxScrollDistance:       100,
+		AllowedOperations:         append([]Operation(nil), operations...),
+		AllowedDisplayIDs:         []int{0},
+		AllowedMouseButtons:       []MouseButton{MouseButtonLeft},
+		AllowedKeys:               []string{"c", "enter"},
+		AllowedModifiers:          []KeyModifier{KeyModifierControl, KeyModifierShift},
+		AllowedWindows:            []WindowTarget{{Target: 42, Kind: WindowTargetProcess, ExpectedTitle: "fixture"}},
+		MaxActions:                10,
+		MaxScrollEvents:           4,
+		MaxScrollDistance:         100,
 		MaxDragDistance:           100,
 		MaxDragDurationMillis:     2_000,
 		MaxRelativeDistance:       500,
 		MaxRelativeSteps:          60,
 		MaxRelativeDurationMillis: 2_000,
+		MaxHoldMillis:             15_000,
+		MaxConcurrentHolds:        4,
 		MaxChordKeys:              3,
-		MinActionIntervalMillis: 1,
-		SessionTimeoutMillis:    10_000,
+		MinActionIntervalMillis:   1,
+		SessionTimeoutMillis:      10_000,
 	}
 }
 
@@ -42,7 +44,8 @@ func TestExtendedOperationsAreDeniedByDefault(t *testing.T) {
 		MaxObservations:   1,
 	}, &fakeDriver{})
 	for _, operation := range []Operation{
-		OperationMoveRelative, OperationScroll, OperationDrag, OperationKeyChord, OperationActivate,
+		OperationMoveRelative, OperationScroll, OperationDrag, OperationKeyChord,
+		OperationHoldAcquire, OperationHoldRelease, OperationActivate,
 	} {
 		capability, ok := session.capability(operation)
 		if !ok {

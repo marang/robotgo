@@ -397,7 +397,10 @@ app-identity (`app_id` / `WM_CLASS`) and `exact`/`prefix`/`contains` title
 matchers, `allow_unscoped_focus` default-deny vs. opt-in focus-gate behavior
 across Sway/Hyprland/X11/unsupported compositors, policy-gated
 `pointer.move-relative` (direct and interpolated deltas, hard caps, cooperative
-cancellation, and MCP projection), and the documented
+cancellation, and MCP projection), time-bounded input hold leases
+(`hold.acquire`/`hold.release`, TTL auto-release, stale `require_hold_id`
+rejection, LIFO cleanup, `inputTainted` propagation, and MCP disconnect
+cleanup), and the documented
 input and capture cancellation boundaries.
 
 Semantic Recorder and generated-flow coverage is part of the default agent

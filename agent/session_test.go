@@ -380,7 +380,7 @@ func TestCatalogIsStableAndDefensive(t *testing.T) {
 		OperationObserve, OperationView, OperationOCR, OperationDetectElements,
 		OperationInspectUI, OperationResolveUI, OperationElementAct, OperationFindColor, OperationWaitColor,
 		OperationMove, OperationMoveRelative, OperationClick, OperationScroll, OperationDrag,
-		OperationTypeText, OperationKeyChord, OperationActivate,
+		OperationTypeText, OperationKeyChord, OperationHoldAcquire, OperationHoldRelease, OperationActivate,
 	}
 	for index, operation := range want {
 		got := catalog.Operations[index]

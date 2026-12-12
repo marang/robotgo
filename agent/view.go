@@ -29,11 +29,13 @@ var errViewEncodedLimit = errors.New("agent: encoded view exceeds policy limit")
 
 // ViewRequest selects either one explicitly allow-listed region or one whole
 // display that has a separate full-display policy grant. Exactly one selector
-// must be present.
+// must be present. Optional RequireHoldID binds the view to an active hold
+// lease and fails closed if that lease has expired or been released.
 type ViewRequest struct {
 	Region        *CaptureRegion `json:"region,omitempty"`
 	FullDisplayID *int           `json:"full_display_id,omitempty"`
 	Confirmed     bool           `json:"confirmed,omitempty"`
+	RequireHoldID string         `json:"require_hold_id,omitempty"`
 }
 
 // ViewMetadata is the sanitized structured portion of an image observation.
@@ -233,8 +235,14 @@ func (s *Session) View(ctx context.Context, request ViewRequest) (*View, error) 
 	if err := s.ensureOpen(); err != nil {
 		return nil, viewOperationError(err)
 	}
+	if s.isInputTainted() {
+		return nil, viewError(ErrorCleanupFailed, "pressed input cleanup failed; close the session before continuing", ErrInputCleanup)
+	}
 	if err := s.authorizeView(request); err != nil {
 		return nil, err
+	}
+	if err := s.validateRequiredHold(request.RequireHoldID); err != nil {
+		return nil, viewOperationError(err)
 	}
 	capability, ok := s.operationCapability(OperationView)
 	if !ok || !capability.Available || capability.Backend == "" {
@@ -319,6 +327,10 @@ func (s *Session) View(ctx context.Context, request ViewRequest) (*View, error) 
 		_ = view.Close()
 		return s.finishViewFailure(ctx, nil, err)
 	}
+	if err := s.validateRequiredHold(request.RequireHoldID); err != nil {
+		_ = view.Close()
+		return s.finishViewFailure(ctx, nil, viewOperationError(err))
+	}
 	s.storeViewObservation(view.Metadata, frame, redacted)
 	s.trackView(view)
 	retained = true
@@ -340,6 +352,9 @@ func (s *Session) authorizeView(request ViewRequest) error {
 	}
 	if (request.Region == nil) == (request.FullDisplayID == nil) {
 		return viewError(ErrorInvalidInput, "image view requires exactly one region or full display selector", nil)
+	}
+	if request.RequireHoldID != "" && !validHoldID(request.RequireHoldID) {
+		return viewError(ErrorInvalidInput, "image view require_hold_id must be a valid hold lease ID", nil)
 	}
 	if request.FullDisplayID != nil {
 		if *request.FullDisplayID < 0 {

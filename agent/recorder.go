@@ -619,7 +619,7 @@ func (s *Session) recordNonSemanticAction(request ActionRequest, result ActionRe
 	}
 	reasons := []RecorderReviewReason{RecorderReviewUnsupportedAction}
 	switch operation {
-	case OperationMove, OperationMoveRelative, OperationClick, OperationScroll, OperationDrag:
+	case OperationMove, OperationMoveRelative, OperationClick, OperationScroll, OperationDrag, OperationHoldAcquire, OperationHoldRelease:
 		reasons = append(reasons, RecorderReviewCoordinateInput)
 	case OperationTypeText, OperationKeyChord:
 		reasons = append(reasons, RecorderReviewSecretInputOmitted)

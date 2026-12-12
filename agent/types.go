@@ -10,7 +10,7 @@ import (
 )
 
 // CatalogSchemaVersion identifies the operation catalog JSON contract.
-const CatalogSchemaVersion = "18"
+const CatalogSchemaVersion = "19"
 
 // ActionProofSchemaVersion identifies the privacy-reduced semantic-action
 // proof contract. Proofs deliberately contain no request or desktop payload.
@@ -27,6 +27,8 @@ const (
 	OperationDrag           Operation = "pointer.drag"
 	OperationTypeText       Operation = "keyboard.type-text"
 	OperationKeyChord       Operation = "keyboard.chord"
+	OperationHoldAcquire    Operation = "hold.acquire"
+	OperationHoldRelease    Operation = "hold.release"
 	OperationActivate       Operation = "window.activate"
 	OperationObserve        Operation = "desktop.observe"
 	OperationView           Operation = "desktop.view"
@@ -80,6 +82,9 @@ type OperationCapability struct {
 	FocusScopeModes              []FocusScopeMode           `json:"focus_scope_modes,omitempty"`
 	WindowTitleMatchModes        []WindowTitleMatchMode     `json:"window_title_match_modes,omitempty"`
 	UnscopedFocusAllowed         bool                       `json:"unscoped_focus_allowed,omitempty"`
+	HoldTargetKinds              []HoldTargetKind           `json:"hold_target_kinds,omitempty"`
+	MaxHoldMillis                int                        `json:"max_hold_ms,omitempty"`
+	MaxConcurrentHolds           uint32                     `json:"max_concurrent_holds,omitempty"`
 	ActionProofVersion           string                     `json:"action_proof_version,omitempty"`
 	UIConditionKinds             []UIElementConditionKind   `json:"ui_condition_kinds,omitempty"`
 	UIVerificationAttempts       uint32                     `json:"ui_verification_attempts,omitempty"`
@@ -139,11 +144,14 @@ const (
 )
 
 // MoveAction moves the pointer to global coordinates that must fall within the
-// live bounds of the explicitly selected display.
+// live bounds of the explicitly selected display. Optional RequireHoldID binds
+// the move to an active hold lease and fails closed if that lease has expired
+// or been released.
 type MoveAction struct {
-	X         int `json:"x"`
-	Y         int `json:"y"`
-	DisplayID int `json:"display_id"`
+	X             int    `json:"x"`
+	Y             int    `json:"y"`
+	DisplayID     int    `json:"display_id"`
+	RequireHoldID string `json:"require_hold_id,omitempty"`
 }
 
 // MoveRelativeAction moves the pointer by a relative delta (DX, DY). Because
@@ -152,12 +160,15 @@ type MoveAction struct {
 // focus-scoping policy bounds. Optional Steps and DurationMillis interpolate
 // the delta across multiple cooperative steps without rounding drift. Optional
 // TargetAppID narrows focus verification to one policy-approved app_id matcher.
+// Optional RequireHoldID binds the move to an active hold lease and fails
+// closed if that lease has expired or been released.
 type MoveRelativeAction struct {
 	DX             int    `json:"dx"`
 	DY             int    `json:"dy"`
 	Steps          uint32 `json:"steps,omitempty"`
 	DurationMillis int    `json:"duration_ms,omitempty"`
 	TargetAppID    string `json:"target_app_id,omitempty"`
+	RequireHoldID  string `json:"require_hold_id,omitempty"`
 }
 
 // ClickAction clicks one validated pointer button.
@@ -252,6 +263,43 @@ const (
 	WindowTargetApp     WindowTargetKind = "app"
 )
 
+// HoldTargetKind identifies the kind of input held by a time-bounded hold lease.
+type HoldTargetKind string
+
+const (
+	HoldTargetMouseButton HoldTargetKind = "mouse-button"
+	HoldTargetModifier    HoldTargetKind = "modifier"
+	HoldTargetKey         HoldTargetKind = "key"
+)
+
+// HoldAcquireAction acquires one time-bounded, session-owned pressed input
+// lease that auto-releases after DurationMillis if not explicitly released
+// earlier. Mouse-button holds may optionally include an atomic starting
+// coordinate (StartX, StartY, DisplayID) so positioning and press succeed
+// together on Wayland without global cursor queries.
+type HoldAcquireAction struct {
+	Kind           HoldTargetKind `json:"kind"`
+	Button         MouseButton    `json:"button,omitempty"`
+	Modifier       KeyModifier    `json:"modifier,omitempty"`
+	Key            string         `json:"key,omitempty"`
+	DurationMillis int            `json:"duration_ms"`
+	StartX         *int           `json:"start_x,omitempty"`
+	StartY         *int           `json:"start_y,omitempty"`
+	DisplayID      *int           `json:"display_id,omitempty"`
+	TargetAppID    string         `json:"target_app_id,omitempty"`
+}
+
+// HoldReleaseAction explicitly releases one active session-owned hold lease.
+type HoldReleaseAction struct {
+	HoldID string `json:"hold_id"`
+}
+
+// HoldLease is the opaque lease metadata returned by hold.acquire.
+type HoldLease struct {
+	HoldID    string    `json:"hold_id"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
 // ActivateWindowAction activates one immutable policy-approved process or
 // native handle. The session revalidates its expected title immediately before
 // dispatch so a stale or reused identity cannot silently target another
@@ -273,6 +321,8 @@ type ActionRequest struct {
 	Drag         *DragAction              `json:"drag,omitempty"`
 	TypeText     *TypeTextAction          `json:"type_text,omitempty"`
 	KeyChord     *KeyChordAction          `json:"key_chord,omitempty"`
+	HoldAcquire  *HoldAcquireAction       `json:"hold_acquire,omitempty"`
+	HoldRelease  *HoldReleaseAction       `json:"hold_release,omitempty"`
 	Activate     *ActivateWindowAction    `json:"activate,omitempty"`
 	Precondition *ObservationPrecondition `json:"precondition,omitempty"`
 	Verification *VerificationRequest     `json:"verification,omitempty"`
@@ -425,6 +475,9 @@ const (
 	ErrorLeaseExpired          ErrorCode = "capability-lease-expired"
 	ErrorLeaseConsumed         ErrorCode = "capability-lease-consumed"
 	ErrorLeaseMismatch         ErrorCode = "capability-lease-mismatch"
+	ErrorHoldInvalid           ErrorCode = "hold-lease-invalid"
+	ErrorHoldExpired           ErrorCode = "hold-lease-expired"
+	ErrorHoldReleased          ErrorCode = "hold-lease-released"
 	ErrorTraceExport           ErrorCode = "trace-export-failed"
 	ErrorRecorderActive        ErrorCode = "recorder-active"
 	ErrorRecorderStopped       ErrorCode = "recorder-stopped"
@@ -457,6 +510,7 @@ type ActionResult struct {
 	Verification              *VerificationResult `json:"verification,omitempty"`
 	Proof                     *ActionProof        `json:"proof,omitempty"`
 	Trace                     *RobotGoTrace       `json:"trace,omitempty"`
+	Hold                      *HoldLease          `json:"hold,omitempty"`
 }
 
 var (
@@ -476,6 +530,9 @@ var (
 	ErrLeaseExpired          = errors.New("agent capability lease is expired")
 	ErrLeaseConsumed         = errors.New("agent capability lease is consumed")
 	ErrLeaseMismatch         = errors.New("agent capability lease binding does not match")
+	ErrHoldInvalid           = errors.New("agent input hold lease is invalid")
+	ErrHoldExpired           = errors.New("agent input hold lease is expired")
+	ErrHoldReleased          = errors.New("agent input hold lease is already released")
 	ErrTraceExport           = errors.New("agent transaction trace export failed")
 	ErrRecorderActive        = errors.New("agent semantic recorder is already active")
 	ErrRecorderStopped       = errors.New("agent semantic recorder is stopped")

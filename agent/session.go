@@ -162,6 +162,10 @@ type Session struct {
 	recorder         *SemanticRecorder
 	pressedInputs    []pressedInput
 	inputTainted     bool
+	activeHolds      map[string]*holdLeaseRecord
+	holdHistory      map[string]holdLeaseState
+	holdHistoryOrder []string
+	stopHoldCleanup  func() bool
 	lastAction       time.Time
 	lastUIQuery      time.Time
 	lastView         time.Time
@@ -232,6 +236,8 @@ func newSessionWithSinks(
 		ctx:     ctx, cancel: cancel, actionGate: make(chan struct{}, 1),
 		observations: make(map[string]observationRecord), views: make(map[string]*View),
 		leases:       make(map[[32]byte]capabilityLeaseRecord),
+		activeHolds:  make(map[string]*holdLeaseRecord),
+		holdHistory:  make(map[string]holdLeaseState),
 		policyDigest: policyCapabilityDigest(policy),
 		auditSink:    auditSink,
 		traceSink:    traceSink,
@@ -248,6 +254,7 @@ func newSessionWithSinks(
 		return nil, &ActionError{Code: ErrorSessionBusy, Message: "another agent session is already active", cause: ErrSessionBusy}
 	}
 	activeOwner = s
+	s.stopHoldCleanup = context.AfterFunc(s.ctx, s.releaseAllHoldsOnSessionDone)
 	return s, nil
 }
 
@@ -265,6 +272,9 @@ func (s *Session) Close() error {
 		return nil
 	}
 	s.closeOnce.Do(func() {
+		if s.stopHoldCleanup != nil {
+			s.stopHoldCleanup()
+		}
 		s.cancel()
 		<-s.actionGate
 		s.closeViews()
@@ -280,7 +290,11 @@ func (s *Session) Close() error {
 		return nil
 	}
 	s.dispatchMu.Lock()
+	s.stopAllHoldTimersLocked(holdStateReleased)
 	cleanupErr := s.releaseAllInputs()
+	if cleanupErr == nil {
+		s.clearHoldHistoryLocked()
+	}
 	s.dispatchMu.Unlock()
 	if cleanupErr != nil {
 		return cleanupErr
@@ -346,7 +360,7 @@ func (s *Session) run(ctx context.Context, request ActionRequest, dryRun bool) (
 		return s.sessionFailure(id, resultOperation, started)
 	default:
 	}
-	if s.inputTainted {
+	if s.isInputTainted() {
 		return actionFailure(
 			id, resultOperation, started, ErrorCleanupFailed,
 			"pressed input cleanup failed; close the session before continuing",
@@ -378,11 +392,13 @@ func (s *Session) run(ctx context.Context, request ActionRequest, dryRun bool) (
 		code, message := classifyBackendError(err)
 		return actionFailure(id, request.Operation, started, code, message, err)
 	}
-	if s.used >= s.policy.MaxActions {
-		return actionFailure(id, request.Operation, started, ErrorPolicyDenied, "agent policy action limit reached", ErrPolicyDenied)
-	}
-	if err := s.validateActionRate(); err != nil {
-		return actionFailure(id, request.Operation, started, ErrorPolicyDenied, "agent policy action rate limit reached", err)
+	if request.Operation != OperationHoldRelease {
+		if s.used >= s.policy.MaxActions {
+			return actionFailure(id, request.Operation, started, ErrorPolicyDenied, "agent policy action limit reached", ErrPolicyDenied)
+		}
+		if err := s.validateActionRate(); err != nil {
+			return actionFailure(id, request.Operation, started, ErrorPolicyDenied, "agent policy action rate limit reached", err)
+		}
 	}
 	if err := s.emitAudit(ctx, AuditEvent{
 		Kind: AuditActionStarted, Operation: request.Operation, ActionID: id,
@@ -450,7 +466,8 @@ func (s *Session) run(ctx context.Context, request ActionRequest, dryRun bool) (
 		}
 		return s.finishSuccessfulActionAudit(ctx, result)
 	}
-	if err := s.executeAuthorized(ctx, request); err != nil {
+	holdLease, err := s.executeAuthorized(ctx, request)
+	if err != nil {
 		lineage.release()
 		code, message := classifyBackendError(err)
 		result, actionErr := actionFailure(id, request.Operation, started, code, message, err)
@@ -465,6 +482,7 @@ func (s *Session) run(ctx context.Context, request ActionRequest, dryRun bool) (
 	result = ActionResult{
 		ActionID: id, Operation: request.Operation, Status: ActionSucceeded,
 		Backend: capability.Backend, PreconditionObservationID: preconditionID(request),
+		Hold: holdLease,
 	}
 	if request.Verification != nil {
 		post, verification, verifyErr := s.verifyAction(ctx, id, request, lineage)
@@ -588,15 +606,30 @@ func (s *Session) validateMoveTarget(move MoveAction) error {
 func (s *Session) validateActionTargets(request ActionRequest) error {
 	switch request.Operation {
 	case OperationMove:
+		if err := s.validateRequiredHold(request.Move.RequireHoldID); err != nil {
+			return err
+		}
 		return s.validateMoveTarget(*request.Move)
 	case OperationMoveRelative:
+		if err := s.validateRequiredHold(request.MoveRelative.RequireHoldID); err != nil {
+			return err
+		}
 		return s.verifyActiveFocusGate(request.MoveRelative.TargetAppID)
+	case OperationHoldAcquire:
+		return s.validateHoldAcquireTargets(*request.HoldAcquire)
+	case OperationHoldRelease:
+		return s.validateRequiredHold(request.HoldRelease.HoldID)
+	case OperationClick:
+		return s.checkActiveHoldConflict(request)
 	case OperationScroll:
 		return s.validateMoveTarget(MoveAction{
 			X: request.Scroll.TargetX, Y: request.Scroll.TargetY,
 			DisplayID: request.Scroll.DisplayID,
 		})
 	case OperationDrag:
+		if err := s.checkActiveHoldConflict(request); err != nil {
+			return err
+		}
 		if err := s.validateMoveTarget(MoveAction{
 			X: request.Drag.StartX, Y: request.Drag.StartY,
 			DisplayID: request.Drag.DisplayID,
@@ -608,6 +641,9 @@ func (s *Session) validateActionTargets(request ActionRequest) error {
 			DisplayID: request.Drag.DisplayID,
 		})
 	case OperationKeyChord:
+		if err := s.checkActiveHoldConflict(request); err != nil {
+			return err
+		}
 		return s.validateActiveWindow(*request.KeyChord)
 	case OperationActivate:
 		return s.validateWindowIdentity(*request.Activate)
@@ -659,6 +695,44 @@ func validateBackendRequest(request ActionRequest, capability OperationCapabilit
 			!hasFocusScopeMode(capability.FocusScopeModes, FocusScopeUnscoped) {
 			return fmt.Errorf(
 				"%w: backend %q does not support active-window app-identity or unscoped relative pointer movement",
+				robotgo.ErrNotSupported,
+				capability.Backend,
+			)
+		}
+		return nil
+	case OperationHoldAcquire:
+		if request.HoldAcquire == nil {
+			return nil
+		}
+		kindSupported := false
+		for _, kind := range capability.HoldTargetKinds {
+			if kind == request.HoldAcquire.Kind {
+				kindSupported = true
+				break
+			}
+		}
+		if !kindSupported {
+			return fmt.Errorf(
+				"%w: backend %q does not support %s holds",
+				robotgo.ErrNotSupported,
+				capability.Backend,
+				request.HoldAcquire.Kind,
+			)
+		}
+		if request.HoldAcquire.TargetAppID != "" {
+			if !hasFocusScopeMode(capability.FocusScopeModes, FocusScopeAppID) {
+				return fmt.Errorf(
+					"%w: backend %q does not support active-window app-identity holds",
+					robotgo.ErrNotSupported,
+					capability.Backend,
+				)
+			}
+			return nil
+		}
+		if !hasFocusScopeMode(capability.FocusScopeModes, FocusScopeAppID) &&
+			!hasFocusScopeMode(capability.FocusScopeModes, FocusScopeUnscoped) {
+			return fmt.Errorf(
+				"%w: backend %q does not support active-window app-identity or unscoped holds",
 				robotgo.ErrNotSupported,
 				capability.Backend,
 			)
@@ -757,6 +831,11 @@ func (s *Session) authorize(request ActionRequest) error {
 			return err
 		}
 	}
+	if request.HoldAcquire != nil {
+		if err := s.authorizeHoldAcquire(*request.HoldAcquire); err != nil {
+			return err
+		}
+	}
 	if request.Activate != nil {
 		identity := windowTargetIdentity{target: request.Activate.Target, kind: request.Activate.Kind}
 		if _, allowed := s.policy.allowWindow[identity]; !allowed {
@@ -810,6 +889,12 @@ func validateRequest(request ActionRequest) error {
 	if request.KeyChord != nil {
 		payloads++
 	}
+	if request.HoldAcquire != nil {
+		payloads++
+	}
+	if request.HoldRelease != nil {
+		payloads++
+	}
 	if request.Activate != nil {
 		payloads++
 	}
@@ -820,6 +905,9 @@ func validateRequest(request ActionRequest) error {
 	case OperationMove:
 		if request.Move == nil || request.Move.DisplayID < 0 {
 			return errors.New("move requires a non-negative display ID")
+		}
+		if request.Move.RequireHoldID != "" && !validHoldID(request.Move.RequireHoldID) {
+			return errors.New("move require_hold_id must be a valid hold lease ID")
 		}
 	case OperationMoveRelative:
 		if request.MoveRelative == nil ||
@@ -832,6 +920,9 @@ func validateRequest(request ActionRequest) error {
 		}
 		if request.MoveRelative.TargetAppID != "" && !validWindowAppID(request.MoveRelative.TargetAppID) {
 			return errors.New("relative move target_app_id must be a bounded valid UTF-8 identifier without control characters or surrounding whitespace")
+		}
+		if request.MoveRelative.RequireHoldID != "" && !validHoldID(request.MoveRelative.RequireHoldID) {
+			return errors.New("relative move require_hold_id must be a valid hold lease ID")
 		}
 	case OperationClick:
 		if request.Click == nil {
@@ -872,6 +963,14 @@ func validateRequest(request ActionRequest) error {
 			}
 			seen[modifier] = struct{}{}
 		}
+	case OperationHoldAcquire:
+		if err := validateHoldAcquireAction(request.HoldAcquire); err != nil {
+			return err
+		}
+	case OperationHoldRelease:
+		if request.HoldRelease == nil || !validHoldID(request.HoldRelease.HoldID) {
+			return errors.New("hold.release requires a valid hold_id")
+		}
 	case OperationActivate:
 		if request.Activate == nil || request.Activate.Target <= 0 ||
 			!validWindowTargetKind(request.Activate.Kind) {
@@ -883,45 +982,69 @@ func validateRequest(request ActionRequest) error {
 	return nil
 }
 
-func (s *Session) execute(ctx context.Context, request ActionRequest) error {
+func (s *Session) execute(ctx context.Context, request ActionRequest) (*HoldLease, error) {
 	switch request.Operation {
 	case OperationMove:
-		return ambiguousMutationError(
+		if err := s.validateRequiredHoldLocked(request.Move.RequireHoldID); err != nil {
+			return nil, err
+		}
+		return nil, ambiguousMutationError(
 			s.driver.MoveImmediate(request.Move.X, request.Move.Y, request.Move.DisplayID),
 		)
 	case OperationMoveRelative:
-		return s.executeMoveRelative(ctx, *request.MoveRelative)
+		if err := s.validateRequiredHoldLocked(request.MoveRelative.RequireHoldID); err != nil {
+			return nil, err
+		}
+		return nil, s.executeMoveRelative(ctx, *request.MoveRelative)
 	case OperationClick:
-		return s.clickMutationError(
+		if err := s.checkActiveHoldConflictLocked(request); err != nil {
+			return nil, err
+		}
+		return nil, s.clickMutationError(
 			request.Click.Button,
 			s.driver.ClickImmediate(request.Click.Button, request.Click.Double),
 		)
 	case OperationScroll:
-		return s.executeScroll(ctx, *request.Scroll)
+		return nil, s.executeScroll(ctx, *request.Scroll)
 	case OperationDrag:
-		return s.executeDrag(ctx, *request.Drag)
+		if err := s.checkActiveHoldConflictLocked(request); err != nil {
+			return nil, err
+		}
+		return nil, s.executeDrag(ctx, *request.Drag)
 	case OperationTypeText:
-		return ambiguousMutationError(s.driver.TypeTextImmediate(request.TypeText.Text))
+		return nil, ambiguousMutationError(s.driver.TypeTextImmediate(request.TypeText.Text))
 	case OperationKeyChord:
-		return s.executeKeyChord(ctx, *request.KeyChord)
+		if err := s.checkActiveHoldConflictLocked(request); err != nil {
+			return nil, err
+		}
+		return nil, s.executeKeyChord(ctx, *request.KeyChord)
+	case OperationHoldAcquire:
+		return s.executeHoldAcquire(ctx, *request.HoldAcquire)
+	case OperationHoldRelease:
+		return nil, s.executeHoldRelease(ctx, *request.HoldRelease)
 	case OperationActivate:
-		return s.executeActivate(ctx, *request.Activate)
+		return nil, s.executeActivate(ctx, *request.Activate)
 	default:
-		return fmt.Errorf("%w: unknown operation", robotgo.ErrNotSupported)
+		return nil, fmt.Errorf("%w: unknown operation", robotgo.ErrNotSupported)
 	}
 }
 
-func (s *Session) executeAuthorized(ctx context.Context, request ActionRequest) error {
+func (s *Session) executeAuthorized(ctx context.Context, request ActionRequest) (*HoldLease, error) {
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
+	if s.inputTainted {
+		return nil, ErrInputCleanup
+	}
 	if err := s.executionError(ctx); err != nil {
-		return err
+		return nil, err
 	}
-	if err := s.validateActionRate(); err != nil {
-		return err
+	if request.Operation != OperationHoldRelease {
+		if err := s.validateActionRate(); err != nil {
+			return nil, err
+		}
+		s.used++
+		s.lastAction = s.now()
 	}
-	s.used++
-	s.lastAction = s.now()
 	return s.execute(ctx, request)
 }
 
@@ -943,6 +1066,12 @@ func classifyBackendError(err error) (ErrorCode, string) {
 		return ErrorLeaseConsumed, "semantic capability lease is consumed"
 	case errors.Is(err, ErrLeaseMismatch):
 		return ErrorLeaseMismatch, "semantic capability lease binding does not match"
+	case errors.Is(err, ErrHoldInvalid):
+		return ErrorHoldInvalid, "input hold lease is invalid"
+	case errors.Is(err, ErrHoldExpired):
+		return ErrorHoldExpired, "input hold lease is expired"
+	case errors.Is(err, ErrHoldReleased):
+		return ErrorHoldReleased, "input hold lease is already released"
 	case errors.Is(err, ErrInputCleanup):
 		return ErrorCleanupFailed, "pressed input cleanup failed; do not retry the action"
 	case errors.Is(err, context.DeadlineExceeded):
