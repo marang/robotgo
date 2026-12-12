@@ -15,11 +15,8 @@ import (
 const (
 	windowBackendSway             = "sway"
 	windowBackendHypr             = "hyprland"
-	windowBackendWlroots          = "wlroots-generic"
-	windowBackendCore             = "wayland-core"
 	cmdSwayMsg                    = "swaymsg"
 	cmdHyprCtl                    = "hyprctl"
-	cmdWlrCtl                     = "wlrctl"
 	argJSON                       = "-j"
 	argRawJSON                    = "-r"
 	argType                       = "-t"
@@ -77,13 +74,6 @@ type compositorWindowRect struct {
 	Y int `json:"y"`
 	W int `json:"width"`
 	H int `json:"height"`
-}
-
-func (rect compositorWindowRect) publicRect() Rect {
-	return Rect{
-		Point: Point{X: rect.X, Y: rect.Y},
-		Size:  Size{W: rect.W, H: rect.H},
-	}
 }
 
 type swayWindowProperties struct {
@@ -205,14 +195,6 @@ func getSwayActiveWindowIdentity() (ActiveWindowIdentity, error) {
 	return ActiveWindowIdentity{AppID: appID, Title: node.Name}, nil
 }
 
-func getSwayActiveWindowAppID() (string, error) {
-	identity, err := getSwayActiveWindowIdentity()
-	if err != nil {
-		return "", err
-	}
-	return identity.AppID, nil
-}
-
 type hyprlandActiveWindow struct {
 	Title            string `json:"title"`
 	Class            string `json:"class"`
@@ -286,62 +268,4 @@ func getHyprlandActiveWindowIdentity() (ActiveWindowIdentity, error) {
 		)
 	}
 	return ActiveWindowIdentity{AppID: class, Title: info.Title}, nil
-}
-
-func getHyprlandActiveWindowAppID() (string, error) {
-	identity, err := getHyprlandActiveWindowIdentity()
-	if err != nil {
-		return "", err
-	}
-	return identity.AppID, nil
-}
-
-func waylandActiveWindowIdentity() (ActiveWindowIdentity, error) {
-	switch compositor := detectWaylandCompositor(); compositor {
-	case compositorSway:
-		return getSwayActiveWindowIdentity()
-	case compositorHyprland:
-		return getHyprlandActiveWindowIdentity()
-	default:
-		if compositor == "" {
-			return ActiveWindowIdentity{}, waylandWindowNotSupported("get active window app id")
-		}
-		return ActiveWindowIdentity{}, fmt.Errorf("%w (compositor=%s)", waylandWindowNotSupported("get active window app id"), compositor)
-	}
-}
-
-func waylandActiveWindowAppID() (string, error) {
-	identity, err := waylandActiveWindowIdentity()
-	if err != nil {
-		return "", err
-	}
-	return identity.AppID, nil
-}
-
-func waylandActiveWindowTitle() (string, error) {
-	switch compositor := detectWaylandCompositor(); compositor {
-	case compositorSway:
-		return getSwayActiveWindowTitle()
-	case compositorHyprland:
-		return getHyprlandActiveWindowTitle()
-	default:
-		if compositor == "" {
-			return "", waylandWindowNotSupported("get window title")
-		}
-		return "", fmt.Errorf("%w (compositor=%s)", waylandWindowNotSupported("get window title"), compositor)
-	}
-}
-
-func waylandActiveWindowPID() (int, error) {
-	switch compositor := detectWaylandCompositor(); compositor {
-	case compositorSway:
-		return getSwayActiveWindowPID()
-	case compositorHyprland:
-		return getHyprlandActiveWindowPID()
-	default:
-		if compositor == "" {
-			return 0, waylandWindowNotSupported("get active window pid")
-		}
-		return 0, fmt.Errorf("%w (compositor=%s)", waylandWindowNotSupported("get active window pid"), compositor)
-	}
 }

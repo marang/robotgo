@@ -8,6 +8,13 @@ import (
 	"math"
 )
 
+func (rect compositorWindowRect) publicRect() Rect {
+	return Rect{
+		Point: Point{X: rect.X, Y: rect.Y},
+		Size:  Size{W: rect.W, H: rect.H},
+	}
+}
+
 func validateWindowRect(operation string, rect Rect) (Rect, error) {
 	if rect.W <= 0 || rect.H <= 0 {
 		return Rect{}, fmt.Errorf(

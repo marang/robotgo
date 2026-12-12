@@ -79,6 +79,20 @@ func platformPureGoWindowCapability() FeatureCapability {
 	}
 }
 
+func waylandActiveWindowIdentity() (ActiveWindowIdentity, error) {
+	switch compositor := detectWaylandCompositor(); compositor {
+	case compositorSway:
+		return getSwayActiveWindowIdentity()
+	case compositorHyprland:
+		return getHyprlandActiveWindowIdentity()
+	default:
+		if compositor == "" {
+			return ActiveWindowIdentity{}, waylandWindowNotSupported("get active window app id")
+		}
+		return ActiveWindowIdentity{}, fmt.Errorf("%w (compositor=%s)", waylandWindowNotSupported("get active window app id"), compositor)
+	}
+}
+
 func pureGoActiveWindowIdentity() (ActiveWindowIdentity, error) {
 	if DetectDisplayServer() == DisplayServerWayland {
 		return waylandActiveWindowIdentity()

@@ -174,3 +174,31 @@ func pureGoWindowBoundsE(target int, isHandle, client bool) (int, int, int, int,
 	}
 	return rect.X, rect.Y, rect.Width, rect.Height, nil
 }
+
+func waylandActiveWindowTitle() (string, error) {
+	switch compositor := detectWaylandCompositor(); compositor {
+	case compositorSway:
+		return getSwayActiveWindowTitle()
+	case compositorHyprland:
+		return getHyprlandActiveWindowTitle()
+	default:
+		if compositor == "" {
+			return "", waylandWindowNotSupported("get window title")
+		}
+		return "", fmt.Errorf("%w (compositor=%s)", waylandWindowNotSupported("get window title"), compositor)
+	}
+}
+
+func waylandActiveWindowPID() (int, error) {
+	switch compositor := detectWaylandCompositor(); compositor {
+	case compositorSway:
+		return getSwayActiveWindowPID()
+	case compositorHyprland:
+		return getHyprlandActiveWindowPID()
+	default:
+		if compositor == "" {
+			return 0, waylandWindowNotSupported("get active window pid")
+		}
+		return 0, fmt.Errorf("%w (compositor=%s)", waylandWindowNotSupported("get active window pid"), compositor)
+	}
+}

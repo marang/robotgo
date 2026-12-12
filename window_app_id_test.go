@@ -76,15 +76,15 @@ func TestSwayActiveWindowAppID(t *testing.T) {
 				}
 				return []byte(tc.payload), nil
 			}
-			got, err := getSwayActiveWindowAppID()
+			got, err := getSwayActiveWindowIdentity()
 			if tc.wantErr != nil {
-				if !errors.Is(err, tc.wantErr) || got != "" {
-					t.Fatalf("getSwayActiveWindowAppID() = %q, %v; want %v", got, err, tc.wantErr)
+				if !errors.Is(err, tc.wantErr) || got.AppID != "" {
+					t.Fatalf("getSwayActiveWindowIdentity() = %+v, %v; want %v", got, err, tc.wantErr)
 				}
 				return
 			}
-			if err != nil || got != tc.want {
-				t.Fatalf("getSwayActiveWindowAppID() = %q, %v; want %q, nil", got, err, tc.want)
+			if err != nil || got.AppID != tc.want {
+				t.Fatalf("getSwayActiveWindowIdentity() = %+v, %v; want app_id %q, nil", got, err, tc.want)
 			}
 		})
 	}
@@ -129,15 +129,15 @@ func TestHyprlandActiveWindowAppID(t *testing.T) {
 				}
 				return []byte(tc.payload), nil
 			}
-			got, err := getHyprlandActiveWindowAppID()
+			got, err := getHyprlandActiveWindowIdentity()
 			if tc.wantErr != nil {
-				if !errors.Is(err, tc.wantErr) || got != "" {
-					t.Fatalf("getHyprlandActiveWindowAppID() = %q, %v; want %v", got, err, tc.wantErr)
+				if !errors.Is(err, tc.wantErr) || got.AppID != "" {
+					t.Fatalf("getHyprlandActiveWindowIdentity() = %+v, %v; want %v", got, err, tc.wantErr)
 				}
 				return
 			}
-			if err != nil || got != tc.want {
-				t.Fatalf("getHyprlandActiveWindowAppID() = %q, %v; want %q, nil", got, err, tc.want)
+			if err != nil || got.AppID != tc.want {
+				t.Fatalf("getHyprlandActiveWindowIdentity() = %+v, %v; want app_id %q, nil", got, err, tc.want)
 			}
 		})
 	}

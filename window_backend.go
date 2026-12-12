@@ -11,6 +11,9 @@ import (
 )
 
 const (
+	windowBackendWlroots           = "wlroots-generic"
+	windowBackendCore              = "wayland-core"
+	cmdWlrCtl                      = "wlrctl"
 	reasonWaylandGlobalUnsupported = "global foreign-window operations are not universally available in Wayland core protocols"
 	notesWlrootsBackend            = "wlroots generic backend selected; operation support to be implemented via wlroots-compatible paths"
 	reasonCompositorSpecific       = "compositor-specific backend selected with partial operation support"
@@ -374,7 +377,11 @@ func (swayWindowBackend) PID() (int, error) {
 	return getSwayActiveWindowPID()
 }
 func (swayWindowBackend) AppID() (string, error) {
-	return getSwayActiveWindowAppID()
+	identity, err := getSwayActiveWindowIdentity()
+	if err != nil {
+		return "", err
+	}
+	return identity.AppID, nil
 }
 func (swayWindowBackend) ActiveIdentity() (ActiveWindowIdentity, error) {
 	return getSwayActiveWindowIdentity()
@@ -477,7 +484,11 @@ func (hyprlandWindowBackend) PID() (int, error) {
 	return getHyprlandActiveWindowPID()
 }
 func (hyprlandWindowBackend) AppID() (string, error) {
-	return getHyprlandActiveWindowAppID()
+	identity, err := getHyprlandActiveWindowIdentity()
+	if err != nil {
+		return "", err
+	}
+	return identity.AppID, nil
 }
 func (hyprlandWindowBackend) ActiveIdentity() (ActiveWindowIdentity, error) {
 	return getHyprlandActiveWindowIdentity()
