@@ -49,6 +49,7 @@ static inline MMBitmapRef capture_screen_wayland_timeout(
 }
 static inline int robotgo_wayland_screencopy_ready(void) { return 0; }
 static inline uint32_t robotgo_wayland_screencopy_version(void) { return 0; }
+static inline void robotgo_wayland_capture_close(void) {}
 #elif defined(IS_LINUX)
 #if !defined(DISPLAY_SERVER_WAYLAND)
 #include "../base/xdisplay_c.h"
@@ -80,6 +81,9 @@ MMBitmapRef capture_screen_wayland_timeout(
     int8_t isPid, int32_t backend, int32_t timeout_ms, int32_t *err);
 int robotgo_wayland_screencopy_ready(void);
 uint32_t robotgo_wayland_screencopy_version(void);
+void robotgo_wayland_capture_close(void);
+int robotgo_wayland_cached_screen_rect(int32_t display_id, int32_t *x,
+                                       int32_t *y, int32_t *w, int32_t *h);
 #endif
 // Portal capture is available on Linux regardless of Wayland build tag.
 MMBitmapRef capture_screen_portal(int32_t x, int32_t y, int32_t w, int32_t h,
@@ -105,6 +109,7 @@ static inline MMBitmapRef capture_screen_wayland_timeout(
 }
 static inline int robotgo_wayland_screencopy_ready(void) { return 0; }
 static inline uint32_t robotgo_wayland_screencopy_version(void) { return 0; }
+static inline void robotgo_wayland_capture_close(void) {}
 #endif
 #elif defined(IS_WINDOWS)
 #include <string.h>
@@ -159,6 +164,7 @@ static inline MMBitmapRef capture_screen_wayland_timeout(
 }
 static inline int robotgo_wayland_screencopy_ready(void) { return 0; }
 static inline uint32_t robotgo_wayland_screencopy_version(void) { return 0; }
+static inline void robotgo_wayland_capture_close(void) {}
 #endif
 
 #if defined(IS_MACOSX) && __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ > 140400

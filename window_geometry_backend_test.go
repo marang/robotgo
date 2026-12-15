@@ -11,6 +11,7 @@ import (
 )
 
 func TestSwayWindowBackendGeometry(t *testing.T) {
+	t.Setenv(envSwaySock, "")
 	old := runWindowCommand
 	t.Cleanup(func() { runWindowCommand = old })
 
@@ -67,6 +68,7 @@ func TestSwayWindowBackendGeometry(t *testing.T) {
 }
 
 func TestSwayWindowBackendGeometryRejectsInvalidResponses(t *testing.T) {
+	t.Setenv(envSwaySock, "")
 	old := runWindowCommand
 	t.Cleanup(func() { runWindowCommand = old })
 
@@ -118,6 +120,7 @@ func TestSwayWindowBackendGeometryRejectsInvalidResponses(t *testing.T) {
 }
 
 func TestSwayWindowBoundsDoNotRequireClientMetadata(t *testing.T) {
+	t.Setenv(envSwaySock, "")
 	old := runWindowCommand
 	t.Cleanup(func() { runWindowCommand = old })
 	runWindowCommand = func(context.Context, string, ...string) ([]byte, error) {

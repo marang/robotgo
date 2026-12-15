@@ -10,7 +10,11 @@ package screen
 import "C"
 import "unsafe"
 
-const mockModePointerGap = uint32(C.MOCK_MODE_POINTER_GAP)
+const (
+	mockModePointerGap         = uint32(C.MOCK_MODE_POINTER_GAP)
+	mockModeMultiCapture       = uint32(C.MOCK_MODE_MULTI_CAPTURE)
+	mockModeMultiCapturePixels = uint32(C.MOCK_MODE_MULTI_CAPTURE_PIXELS)
+)
 
 func startMockServer(socket string, maj, min uint32, modifier uint64, done chan struct{}) {
 	startMockServerMode(socket, maj, min, modifier, 0, done)
@@ -45,6 +49,9 @@ func startMockServerBufferMetadata(socket string, width, height, stride uint32, 
 func mockBufferRequestCounts() (pools, copies uint32) {
 	return uint32(C.mock_pool_request_count()), uint32(C.mock_copy_request_count())
 }
+
+func mockManagerBindCount() uint32   { return uint32(C.mock_manager_bind_count()) }
+func mockRegionCaptureCount() uint32 { return uint32(C.mock_region_capture_count()) }
 
 func mockPointerFrameCount() uint32 { return uint32(C.mock_pointer_frame_count()) }
 

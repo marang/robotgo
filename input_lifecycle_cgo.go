@@ -67,3 +67,10 @@ func CloseWaylandInput() {
 	clearPortalMouseStateLocked()
 	clearPortalKeyboardStateLocked()
 }
+
+// CloseWaylandCapture releases the persistent Wayland screencopy connection,
+// cached output state, and zeroed reusable SHM capture buffer. A subsequent
+// capture or bounds query reconnects lazily.
+func CloseWaylandCapture() {
+	nativeCloseWaylandCapture()
+}

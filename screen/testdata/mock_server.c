@@ -41,6 +41,8 @@
 #define MOCK_MODE_SHM_VERSION_ONE 14
 #define MOCK_MODE_SHM_VERSION_TWO 15
 #define MOCK_MODE_POINTER_GAP 16
+#define MOCK_MODE_MULTI_CAPTURE 17
+#define MOCK_MODE_MULTI_CAPTURE_PIXELS 18
 
 
 static struct wl_display *mock_display;
@@ -51,11 +53,14 @@ static uint32_t mock_mode;
 static int mock_pointer_mode(void) {
     return mock_mode == MOCK_MODE_POINTER || mock_mode == MOCK_MODE_POINTER_GAP;
 }
+static int mock_multi_capture_mode(void) {
+    return mock_mode == MOCK_MODE_MULTI_CAPTURE || mock_mode == MOCK_MODE_MULTI_CAPTURE_PIXELS;
+}
 static int mock_legacy_shm(void) {
     return mock_mode == MOCK_MODE_SHM_VERSION_ONE || mock_mode == MOCK_MODE_SHM_VERSION_TWO;
 }
 static uint32_t mock_buffer_width, mock_buffer_height, mock_buffer_stride;
-static _Atomic uint32_t mock_pool_requests, mock_copy_requests;
+static _Atomic uint32_t mock_pool_requests, mock_copy_requests, mock_manager_binds, mock_region_captures;
 static _Atomic int mock_stop_requested;
 static _Atomic uint32_t mock_pointer_frames;
 static _Atomic uint32_t mock_drag_sequence, mock_drag_down, mock_drag_up, mock_drag_x, mock_drag_y;
@@ -67,8 +72,14 @@ static _Atomic int32_t mock_pointer_discrete_value[2];
 static _Atomic int32_t mock_pointer_discrete[2];
 
 static int mock_has_pixels(void) {
-    return mock_mode >= MOCK_MODE_PIXELS && mock_mode <= MOCK_MODE_PIXELS_Y_INVERT_SCALE;
+    return (mock_mode >= MOCK_MODE_PIXELS && mock_mode <= MOCK_MODE_PIXELS_Y_INVERT_SCALE) ||
+        mock_mode == MOCK_MODE_MULTI_CAPTURE_PIXELS;
 }
+
+struct mock_frame_region {
+    int is_region;
+    int rx, ry, rw, rh;
+};
 
 struct zwlr_screencopy_frame_v1_interface {
     void (*copy)(struct wl_client *, struct wl_resource *, struct wl_resource *);
@@ -77,8 +88,8 @@ struct zwlr_screencopy_frame_v1_interface {
 };
 
 struct zwlr_screencopy_manager_v1_interface {
-    void (*capture_output)(struct wl_client *, struct wl_resource *, uint32_t, struct wl_resource *);
-    void (*capture_output_region)(struct wl_client *, struct wl_resource *, uint32_t, struct wl_resource *, int32_t, int32_t, int32_t, int32_t);
+    void (*capture_output)(struct wl_client *, struct wl_resource *, uint32_t, int32_t, struct wl_resource *);
+    void (*capture_output_region)(struct wl_client *, struct wl_resource *, uint32_t, int32_t, struct wl_resource *, int32_t, int32_t, int32_t, int32_t);
     void (*destroy)(struct wl_client *, struct wl_resource *);
 };
 
@@ -98,20 +109,26 @@ static void frame_copy(struct wl_client *client, struct wl_resource *resource, s
         wl_shm_buffer_begin_access(shm_buffer);
         uint8_t *pixels = wl_shm_buffer_get_data(shm_buffer);
         int stride = wl_shm_buffer_get_stride(shm_buffer);
-        memset(pixels, 0xee, (size_t)stride * 4);
-        for (int y = 0; y < 4; y++) {
-            int row = mock_mode == MOCK_MODE_PIXELS ? y : 3 - y;
-            for (int x = 0; x < 4; x++) {
+        struct mock_frame_region *reg = wl_resource_get_user_data(resource);
+        int rx = reg && reg->is_region ? reg->rx : 0;
+        int ry = reg && reg->is_region ? reg->ry : 0;
+        int rw = reg && reg->is_region ? reg->rw : 4;
+        int rh = reg && reg->is_region ? reg->rh : 4;
+        int y_invert = mock_mode == MOCK_MODE_PIXELS_Y_INVERT || mock_mode == MOCK_MODE_PIXELS_Y_INVERT_SCALE;
+        memset(pixels, 0xee, (size_t)stride * (size_t)rh);
+        for (int y = 0; y < rh; y++) {
+            int row = y_invert ? (rh - 1 - y) : y;
+            for (int x = 0; x < rw; x++) {
                 uint8_t *pixel = pixels + row * stride + x * 4;
                 pixel[0] = 73;
-                pixel[1] = 5 + x * 29;
-                pixel[2] = 17 + y * 31;
+                pixel[1] = 5 + (rx + x) * 29;
+                pixel[2] = 17 + (ry + y) * 31;
                 pixel[3] = 0xff;
             }
         }
         wl_shm_buffer_end_access(shm_buffer);
         wl_resource_post_event(resource, ZWLR_SCREENCOPY_FRAME_V1_FLAGS,
-            mock_mode == MOCK_MODE_PIXELS ? 0 : ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT);
+            y_invert ? ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT : 0);
     }
     wl_resource_post_event(resource, ZWLR_SCREENCOPY_FRAME_V1_READY, 0, 0, 0);
     wl_resource_post_event(buffer, WL_BUFFER_RELEASE);
@@ -123,7 +140,9 @@ static void frame_destroy(struct wl_client *client, struct wl_resource *resource
 }
 
 static void frame_resource_destroy(struct wl_resource *resource) {
-    if (mock_display) {
+    struct mock_frame_region *reg = wl_resource_get_user_data(resource);
+    free(reg);
+    if (mock_display && !mock_multi_capture_mode()) {
         wl_display_terminate(mock_display);
     }
 }
@@ -134,7 +153,9 @@ static const struct zwlr_screencopy_frame_v1_interface frame_impl = {
     .destroy = frame_destroy,
 };
 
-static void handle_capture_output(struct wl_client *client, struct wl_resource *resource, uint32_t id, struct wl_resource *output) {
+static void handle_capture_output(struct wl_client *client, struct wl_resource *resource, uint32_t id, int32_t overlay_cursor, struct wl_resource *output) {
+    (void)overlay_cursor;
+    (void)output;
     uint32_t version = mock_legacy_shm() ? wl_resource_get_version(resource) : 3;
     struct wl_resource *frame = wl_resource_create(client, &zwlr_screencopy_frame_v1_interface, version, id);
     wl_resource_set_implementation(frame, &frame_impl, NULL, frame_resource_destroy);
@@ -189,13 +210,49 @@ static void handle_capture_output(struct wl_client *client, struct wl_resource *
     }
 }
 
+static void handle_capture_output_region(struct wl_client *client, struct wl_resource *resource, uint32_t id,
+    int32_t overlay_cursor, struct wl_resource *output, int32_t x, int32_t y, int32_t width, int32_t height) {
+    (void)overlay_cursor;
+    (void)output;
+    atomic_fetch_add(&mock_region_captures, 1);
+    uint32_t version = mock_legacy_shm() ? wl_resource_get_version(resource) : 3;
+    struct wl_resource *frame = wl_resource_create(client, &zwlr_screencopy_frame_v1_interface, version, id);
+    struct mock_frame_region *reg = calloc(1, sizeof(*reg));
+    int scale = mock_mode == MOCK_MODE_PIXELS_Y_INVERT_SCALE ? 2 : 1;
+    if (reg) {
+        reg->is_region = 1;
+        reg->rx = x * scale;
+        reg->ry = y * scale;
+        reg->rw = width * scale;
+        reg->rh = height * scale;
+    }
+    wl_resource_set_implementation(frame, &frame_impl, reg, frame_resource_destroy);
+    if (!reg || reg->rw <= 0 || reg->rh <= 0) {
+        wl_resource_post_event(frame, ZWLR_SCREENCOPY_FRAME_V1_FAILED);
+        wl_display_flush_clients(mock_display);
+        return;
+    }
+    if (use_shm) {
+        uint32_t stride = (uint32_t)reg->rw * 4u + 8u;
+        wl_resource_post_event(frame, ZWLR_SCREENCOPY_FRAME_V1_BUFFER, WL_SHM_FORMAT_ARGB8888,
+            (uint32_t)reg->rw, (uint32_t)reg->rh, stride);
+    } else {
+        wl_resource_post_event(frame, ZWLR_SCREENCOPY_FRAME_V1_LINUX_DMABUF, MOCK_DRM_FORMAT_ARGB8888,
+            (uint32_t)reg->rw, (uint32_t)reg->rh);
+    }
+    if (!mock_legacy_shm()) {
+        wl_resource_post_event(frame, ZWLR_SCREENCOPY_FRAME_V1_BUFFER_DONE);
+    }
+}
+
 static const struct zwlr_screencopy_manager_v1_interface screencopy_impl = {
     .capture_output = handle_capture_output,
-    .capture_output_region = NULL,
+    .capture_output_region = handle_capture_output_region,
     .destroy = NULL,
 };
 
 static void bind_screencopy_manager(struct wl_client *client, void *data, uint32_t version, uint32_t id) {
+    atomic_fetch_add(&mock_manager_binds, 1);
     struct wl_resource *res = wl_resource_create(client, &zwlr_screencopy_manager_v1_interface, mock_legacy_shm() ? version : 3, id);
     wl_resource_set_implementation(res, &screencopy_impl, NULL, NULL);
 }
@@ -208,9 +265,13 @@ static void params_add(struct wl_client *client, struct wl_resource *resource, i
     close(fd);
 }
 
+static const struct wl_buffer_interface mock_buffer_impl = {
+    .destroy = frame_destroy,
+};
+
 static void params_create_immed(struct wl_client *client, struct wl_resource *resource, uint32_t id, int32_t width, int32_t height, uint32_t format, uint32_t flags) {
     struct wl_resource *buf = wl_resource_create(client, &wl_buffer_interface, 1, id);
-    wl_resource_set_implementation(buf, NULL, NULL, NULL);
+    wl_resource_set_implementation(buf, &mock_buffer_impl, NULL, NULL);
 }
 
 static const struct zwp_linux_buffer_params_v1_interface params_impl = {
@@ -278,7 +339,7 @@ static void bind_dmabuf(struct wl_client *client, void *data, uint32_t version, 
 static void bind_output(struct wl_client *client, void *data, uint32_t version, uint32_t id) {
     struct wl_resource *res = wl_resource_create(client, &wl_output_interface, 2, id);
     wl_resource_set_implementation(res, NULL, NULL, NULL);
-    if (mock_has_pixels() || mock_pointer_mode()) {
+    if (mock_has_pixels() || mock_pointer_mode() || mock_mode == MOCK_MODE_MULTI_CAPTURE) {
         int size = mock_has_pixels() ? 4 : 64;
         wl_output_send_geometry(res, data ? 96 : 0, 0, 0, 0, WL_OUTPUT_SUBPIXEL_UNKNOWN,
             "robotgo", "synthetic", WL_OUTPUT_TRANSFORM_NORMAL);
@@ -399,7 +460,7 @@ static void shm_pool_destroy(struct wl_client *client, struct wl_resource *resou
 
 static void shm_pool_create_buffer(struct wl_client *client, struct wl_resource *resource, uint32_t id, int32_t offset, int32_t width, int32_t height, int32_t stride, uint32_t format) {
     struct wl_resource *buf = wl_resource_create(client, &wl_buffer_interface, 1, id);
-    wl_resource_set_implementation(buf, NULL, NULL, NULL);
+    wl_resource_set_implementation(buf, &mock_buffer_impl, NULL, NULL);
 }
 
 static void shm_pool_resize(struct wl_client *client, struct wl_resource *resource, int32_t size) { }
@@ -436,6 +497,8 @@ void run_mock_server_buffer_metadata(const char *socket, uint32_t maj, uint32_t 
     mock_buffer_stride = stride;
     atomic_store(&mock_pool_requests, 0);
     atomic_store(&mock_copy_requests, 0);
+    atomic_store(&mock_manager_binds, 0);
+    atomic_store(&mock_region_captures, 0);
     mock_stop_requested = 0;
     atomic_store(&mock_pointer_frames, 0);
     atomic_store(&mock_pointer_source_count, 0);
@@ -476,7 +539,7 @@ void run_mock_server_buffer_metadata(const char *socket, uint32_t maj, uint32_t 
         while (!mock_stop_requested) {
             usleep(1000);
         }
-    } else if (mock_pointer_mode()) {
+    } else if (mock_pointer_mode() || mock_multi_capture_mode()) {
         while (!mock_stop_requested) {
             wl_event_loop_dispatch(wl_display_get_event_loop(mock_display), 10);
             wl_display_flush_clients(mock_display);
@@ -495,6 +558,8 @@ void run_mock_server_mode(const char *socket, uint32_t maj, uint32_t min, uint64
 
 uint32_t mock_pool_request_count(void) { return atomic_load(&mock_pool_requests); }
 uint32_t mock_copy_request_count(void) { return atomic_load(&mock_copy_requests); }
+uint32_t mock_manager_bind_count(void) { return atomic_load(&mock_manager_binds); }
+uint32_t mock_region_capture_count(void) { return atomic_load(&mock_region_captures); }
 
 void run_mock_server(const char *socket, uint32_t maj, uint32_t min, uint64_t modifier) {
     run_mock_server_mode(socket, maj, min, modifier, MOCK_MODE_NORMAL);
@@ -502,7 +567,7 @@ void run_mock_server(const char *socket, uint32_t maj, uint32_t min, uint64_t mo
 
 void stop_mock_server(void) {
     mock_stop_requested = 1;
-    if (mock_pointer_mode()) {
+    if (mock_pointer_mode() || mock_multi_capture_mode()) {
         return;
     }
     if (mock_display) {

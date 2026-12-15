@@ -98,6 +98,13 @@ func (robotGoDriver) ActivateWindow(target int, kind WindowTargetKind) error {
 	}
 	return robotgo.ActivePid(target)
 }
+func (robotGoDriver) CloseCapture() {
+	robotgo.CloseWaylandCapture()
+}
+
+type captureCloserDriver interface {
+	CloseCapture()
+}
 
 func nativeMacOSHandleUnsupported() bool {
 	return runtime.GOOS == "darwin" && robotgo.GetRuntimeBackendInfo().CGOEnabled
@@ -243,15 +250,15 @@ func newSessionWithSinks(
 		observations: make(map[string]observationRecord), views: make(map[string]*View),
 		pngEncoderPool: &sessionPNGPool{},
 		leases:         make(map[[32]byte]capabilityLeaseRecord),
-		activeHolds:  make(map[string]*holdLeaseRecord),
-		holdHistory:  make(map[string]holdLeaseState),
-		policyDigest: policyCapabilityDigest(policy),
-		auditSink:    auditSink,
-		traceSink:    traceSink,
-		ocrAnalyzer:  defaultOCRAnalyzer(),
-		ocrBackend:   ocrBackendName,
-		ocrModel:     ocrModelName,
-		now:          time.Now,
+		activeHolds:    make(map[string]*holdLeaseRecord),
+		holdHistory:    make(map[string]holdLeaseState),
+		policyDigest:   policyCapabilityDigest(policy),
+		auditSink:      auditSink,
+		traceSink:      traceSink,
+		ocrAnalyzer:    defaultOCRAnalyzer(),
+		ocrBackend:     ocrBackendName,
+		ocrModel:       ocrModelName,
+		now:            time.Now,
 	}
 	s.actionGate <- struct{}{}
 	ownerMu.Lock()
@@ -309,6 +316,9 @@ func (s *Session) Close() error {
 		return cleanupErr
 	}
 	s.worker.close()
+	if closer, ok := s.driver.(captureCloserDriver); ok {
+		closer.CloseCapture()
+	}
 	s.cleanupComplete = true
 	ownerMu.Lock()
 	defer ownerMu.Unlock()
@@ -483,7 +493,7 @@ func (s *Session) run(ctx context.Context, request ActionRequest, dryRun bool) (
 		}
 		return s.finishSuccessfulActionAudit(ctx, result)
 	}
-	holdLease, err := s.executeAuthorized(ctx, request)
+	holdLease, err := s.executeAuthorized(ctx, request, request.Precondition != nil)
 	if err != nil {
 		lineage.release()
 		code, message := classifyBackendError(err)
@@ -1004,7 +1014,7 @@ func validateRequest(request ActionRequest) error {
 	return nil
 }
 
-func (s *Session) execute(ctx context.Context, request ActionRequest) (*HoldLease, error) {
+func (s *Session) execute(ctx context.Context, request ActionRequest, recheckFocus bool) (*HoldLease, error) {
 	switch request.Operation {
 	case OperationMove:
 		if err := s.validateRequiredHoldLocked(request.Move.RequireHoldID); err != nil {
@@ -1019,7 +1029,7 @@ func (s *Session) execute(ctx context.Context, request ActionRequest) (*HoldLeas
 		if err := s.validateRequiredHoldLocked(request.MoveRelative.RequireHoldID); err != nil {
 			return nil, err
 		}
-		return nil, s.executeMoveRelative(ctx, *request.MoveRelative)
+		return nil, s.executeMoveRelative(ctx, *request.MoveRelative, recheckFocus)
 	case OperationClick:
 		if err := s.checkActiveHoldConflictLocked(request); err != nil {
 			return nil, err
@@ -1047,9 +1057,9 @@ func (s *Session) execute(ctx context.Context, request ActionRequest) (*HoldLeas
 		if err := s.checkActiveHoldConflictLocked(request); err != nil {
 			return nil, err
 		}
-		return nil, s.executeKeyChord(ctx, *request.KeyChord)
+		return nil, s.executeKeyChord(ctx, *request.KeyChord, recheckFocus)
 	case OperationHoldAcquire:
-		return s.executeHoldAcquire(ctx, *request.HoldAcquire)
+		return s.executeHoldAcquire(ctx, *request.HoldAcquire, recheckFocus)
 	case OperationHoldRelease:
 		return nil, s.executeHoldRelease(ctx, *request.HoldRelease)
 	case OperationActivate:
@@ -1059,7 +1069,7 @@ func (s *Session) execute(ctx context.Context, request ActionRequest) (*HoldLeas
 	}
 }
 
-func (s *Session) executeAuthorized(ctx context.Context, request ActionRequest) (*HoldLease, error) {
+func (s *Session) executeAuthorized(ctx context.Context, request ActionRequest, recheckFocus bool) (*HoldLease, error) {
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
 	s.expireDueHoldsLocked(s.now())
@@ -1076,7 +1086,7 @@ func (s *Session) executeAuthorized(ctx context.Context, request ActionRequest) 
 		s.used++
 		s.lastAction = s.now()
 	}
-	return s.execute(ctx, request)
+	return s.execute(ctx, request, recheckFocus)
 }
 
 func classifyBackendError(err error) (ErrorCode, string) {

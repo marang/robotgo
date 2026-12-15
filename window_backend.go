@@ -353,7 +353,7 @@ type swayWindowBackend struct{}
 
 func (swayWindowBackend) Name() string { return windowBackendSway }
 func (swayWindowBackend) Capability() FeatureCapability {
-	available := hasCommand(cmdSwayMsg)
+	available := swayQueryAvailable()
 	reason := reasonCompositorSpecific
 	notes := notesSwayPartialSupport
 	if !available {

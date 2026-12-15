@@ -113,8 +113,23 @@ func findFocusedSwayWindow(node swayTreeNode) (swayTreeNode, bool) {
 	return swayTreeNode{}, false
 }
 
+func swayQueryAvailable() bool {
+	return hasSwayIPC() || hasCommand(cmdSwayMsg)
+}
+
 func getSwayActiveWindow() (swayTreeNode, error) {
-	out, err := runBoundedWindowCommand(cmdSwayMsg, argType, argGetTree, argRawJSON)
+	var (
+		out []byte
+		err error
+	)
+	if hasSwayIPC() {
+		out, err = querySwayTreeIPC(windowCommandTimeout)
+		if err != nil && hasCommand(cmdSwayMsg) {
+			out, err = runBoundedWindowCommand(cmdSwayMsg, argType, argGetTree, argRawJSON)
+		}
+	} else {
+		out, err = runBoundedWindowCommand(cmdSwayMsg, argType, argGetTree, argRawJSON)
+	}
 	if err != nil {
 		return swayTreeNode{}, fmt.Errorf("query sway tree: %w", err)
 	}
@@ -137,8 +152,8 @@ type ActiveWindowIdentity struct {
 }
 
 func getSwayActiveWindowTitle() (string, error) {
-	if !hasCommand(cmdSwayMsg) {
-		return "", waylandWindowNotSupported("get window title (swaymsg unavailable)")
+	if !swayQueryAvailable() {
+		return "", waylandWindowNotSupported("get window title (sway IPC and swaymsg unavailable)")
 	}
 	node, err := getSwayActiveWindow()
 	if err != nil {
@@ -151,8 +166,8 @@ func getSwayActiveWindowTitle() (string, error) {
 }
 
 func getSwayActiveWindowPID() (int, error) {
-	if !hasCommand(cmdSwayMsg) {
-		return 0, waylandWindowNotSupported("get active window pid (swaymsg unavailable)")
+	if !swayQueryAvailable() {
+		return 0, waylandWindowNotSupported("get active window pid (sway IPC and swaymsg unavailable)")
 	}
 	node, err := getSwayActiveWindow()
 	if err != nil {
@@ -168,8 +183,8 @@ func getSwayActiveWindowPID() (int, error) {
 }
 
 func getSwayActiveWindowIdentity() (ActiveWindowIdentity, error) {
-	if !hasCommand(cmdSwayMsg) {
-		return ActiveWindowIdentity{}, waylandWindowNotSupported("get active window app id (swaymsg unavailable)")
+	if !swayQueryAvailable() {
+		return ActiveWindowIdentity{}, waylandWindowNotSupported("get active window app id (sway IPC and swaymsg unavailable)")
 	}
 	node, err := getSwayActiveWindow()
 	if err != nil {

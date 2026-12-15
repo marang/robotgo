@@ -93,9 +93,9 @@ func TestOSThreadWorkerPinsSingleThreadAcrossActionsAndHoldAutoRelease(t *testin
 		AllowedOperations: []Operation{
 			OperationMove, OperationClick, OperationHoldAcquire, OperationHoldRelease,
 		},
-		AllowedDisplayIDs:   []int{0},
-		AllowedMouseButtons: []MouseButton{MouseButtonLeft},
-		AllowUnscopedFocus:  true,
+		AllowedDisplayIDs:       []int{0},
+		AllowedMouseButtons:     []MouseButton{MouseButtonLeft},
+		AllowUnscopedFocus:      true,
 		MaxActions:              10,
 		MinActionIntervalMillis: 1,
 		SessionTimeoutMillis:    10_000,

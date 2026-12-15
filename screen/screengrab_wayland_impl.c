@@ -16,6 +16,7 @@
 #include <xf86drm.h>
 #include <limits.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -721,21 +722,46 @@ int drm_find_render_node(dev_t dev) {
   return fd;
 }
 
-struct capture {
+struct wl_endpoint_id {
+  char runtime_dir[PATH_MAX];
+  char wayland_display[PATH_MAX];
+  int has_stat;
+  dev_t dev;
+  ino_t ino;
+};
+
+struct persistent_wl_client {
+  int connected;
+  struct wl_endpoint_id endpoint;
   struct wl_display *display;
   struct wl_registry *registry;
   struct wl_shm *shm;
   struct zwp_linux_dmabuf_v1 *dmabuf;
   struct zxdg_output_manager_v1 *xdg_output_manager;
   struct zwlr_screencopy_manager_v1 *manager;
+  struct feedback fb;
+  int fb_queried;
+  struct wl_list outputs;
+  int invalidated;
+
+  struct wl_buffer *shm_buffer;
+  void *shm_data;
+  size_t shm_size;
+  int shm_width;
+  int shm_height;
+  int shm_stride;
+  uint32_t shm_format;
+};
+
+struct capture {
+  struct persistent_wl_client *client;
   struct zwlr_screencopy_frame_v1 *frame;
   struct wl_buffer *buffer;
+  int borrowed_shm;
   struct gbm_device *gbm;
   struct gbm_bo *bo;
   void *map_data;
   int drm_fd;
-  struct feedback fb;
-  struct wl_list outputs;
   void *data;
   size_t data_size;
   int width;
@@ -751,13 +777,17 @@ struct capture {
 };
 
 static _Atomic uint32_t robotgo_last_screencopy_version = 0;
+static pthread_mutex_t robotgo_wl_capture_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct persistent_wl_client robotgo_wl_client = {0};
 
-static void attach_xdg_output(struct capture *cap, struct output *out) {
-  if (!cap || !out || !cap->xdg_output_manager || !out->wl_output || out->xdg_output) {
+static void attach_xdg_output(struct persistent_wl_client *client,
+                              struct output *out) {
+  if (!client || !out || !client->xdg_output_manager || !out->wl_output ||
+      out->xdg_output) {
     return;
   }
-  out->xdg_output =
-      zxdg_output_manager_v1_get_xdg_output(cap->xdg_output_manager, out->wl_output);
+  out->xdg_output = zxdg_output_manager_v1_get_xdg_output(
+      client->xdg_output_manager, out->wl_output);
   if (out->xdg_output) {
     zxdg_output_v1_add_listener(out->xdg_output, &xdg_output_listener, out);
   }
@@ -766,29 +796,29 @@ static void attach_xdg_output(struct capture *cap, struct output *out) {
 static void registry_global(void *data, struct wl_registry *registry,
                             uint32_t name, const char *interface,
                             uint32_t version) {
-  struct capture *cap = data;
+  struct persistent_wl_client *client = data;
   if (strcmp(interface, wl_shm_interface.name) == 0) {
-    cap->shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
+    client->shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
   } else if (strcmp(interface, zwlr_screencopy_manager_v1_interface.name) ==
              0) {
     uint32_t ver = version > 3 ? 3 : version;
-    if (ver > 1 && cap->shm == NULL) {
+    if (ver > 1 && client->shm == NULL) {
       ver = 1;
     }
-    cap->manager = wl_registry_bind(registry, name,
-                                    &zwlr_screencopy_manager_v1_interface, ver);
+    client->manager = wl_registry_bind(
+        registry, name, &zwlr_screencopy_manager_v1_interface, ver);
   } else if (strcmp(interface, zwp_linux_dmabuf_v1_interface.name) == 0) {
     uint32_t ver = version > 4 ? 4 : version;
-    cap->dmabuf =
+    client->dmabuf =
         wl_registry_bind(registry, name, &zwp_linux_dmabuf_v1_interface, ver);
   } else if (strcmp(interface, zxdg_output_manager_v1_interface.name) == 0) {
     uint32_t ver = version > 3 ? 3 : version;
-    cap->xdg_output_manager =
-        wl_registry_bind(registry, name, &zxdg_output_manager_v1_interface, ver);
-    if (cap->xdg_output_manager) {
+    client->xdg_output_manager = wl_registry_bind(
+        registry, name, &zxdg_output_manager_v1_interface, ver);
+    if (client->xdg_output_manager) {
       struct output *it;
-      wl_list_for_each(it, &cap->outputs, link) {
-        attach_xdg_output(cap, it);
+      wl_list_for_each(it, &client->outputs, link) {
+        attach_xdg_output(client, it);
       }
     }
   } else if (strcmp(interface, wl_output_interface.name) == 0) {
@@ -803,17 +833,20 @@ static void registry_global(void *data, struct wl_registry *registry,
     out->wl_output = wl_registry_bind(registry, name, &wl_output_interface, ver);
     if (out->wl_output) {
       wl_output_add_listener(out->wl_output, &output_listener, out);
-      attach_xdg_output(cap, out);
+      attach_xdg_output(client, out);
     }
-    wl_list_insert(&cap->outputs, &out->link);
+    wl_list_insert(&client->outputs, &out->link);
   }
 }
 
 static void registry_remove(void *data, struct wl_registry *registry,
                             uint32_t name) {
-  (void)data;
   (void)registry;
   (void)name;
+  struct persistent_wl_client *client = data;
+  if (client) {
+    client->invalidated = 1;
+  }
 }
 
 static const struct wl_registry_listener registry_listener = {
@@ -823,15 +856,15 @@ static const struct wl_registry_listener registry_listener = {
 
 static void feedback_done(void *data, struct zwp_linux_dmabuf_feedback_v1 *fb) {
   (void)fb;
-  struct capture *cap = data;
-  if (cap->fb.table) {
-    munmap(cap->fb.table, cap->fb.table_count * sizeof(struct fm_entry));
-    cap->fb.table = NULL;
+  struct persistent_wl_client *client = data;
+  if (client->fb.table) {
+    munmap(client->fb.table, client->fb.table_count * sizeof(struct fm_entry));
+    client->fb.table = NULL;
   }
-  cap->fb.table_count = 0;
-  if (cap->fb.fb) {
-    zwp_linux_dmabuf_feedback_v1_destroy(cap->fb.fb);
-    cap->fb.fb = NULL;
+  client->fb.table_count = 0;
+  if (client->fb.fb) {
+    zwp_linux_dmabuf_feedback_v1_destroy(client->fb.fb);
+    client->fb.fb = NULL;
   }
 }
 
@@ -839,13 +872,13 @@ static void feedback_format_table(void *data,
                                   struct zwp_linux_dmabuf_feedback_v1 *fb,
                                   int32_t fd, uint32_t size) {
   (void)fb;
-  struct capture *cap = data;
-  cap->fb.table = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
-  if (cap->fb.table == MAP_FAILED) {
-    cap->fb.table = NULL;
-    cap->fb.table_count = 0;
+  struct persistent_wl_client *client = data;
+  client->fb.table = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+  if (client->fb.table == MAP_FAILED) {
+    client->fb.table = NULL;
+    client->fb.table_count = 0;
   } else {
-    cap->fb.table_count = size / sizeof(struct fm_entry);
+    client->fb.table_count = size / sizeof(struct fm_entry);
   }
   close(fd);
 }
@@ -854,49 +887,49 @@ static void feedback_main_device(void *data,
                                  struct zwp_linux_dmabuf_feedback_v1 *fb,
                                  struct wl_array *dev) {
   (void)fb;
-  struct capture *cap = data;
+  struct persistent_wl_client *client = data;
   if (dev->size >= sizeof(dev_t)) {
-    cap->fb.main_dev = *(dev_t *)dev->data;
+    client->fb.main_dev = *(dev_t *)dev->data;
   }
 }
 
 static void feedback_tranche_target_device(
     void *data, struct zwp_linux_dmabuf_feedback_v1 *fb, struct wl_array *dev) {
   (void)fb;
-  struct capture *cap = data;
+  struct persistent_wl_client *client = data;
   dev_t d = 0;
   if (dev->size >= sizeof(dev_t)) {
     d = *(dev_t *)dev->data;
   }
-  cap->fb.tranche_main = (d == cap->fb.main_dev);
+  client->fb.tranche_main = (d == client->fb.main_dev);
 }
 
 static void feedback_tranche_formats(void *data,
                                      struct zwp_linux_dmabuf_feedback_v1 *fb,
                                      struct wl_array *idxs) {
   (void)fb;
-  struct capture *cap = data;
-  if (!cap->fb.tranche_main || !cap->fb.table)
+  struct persistent_wl_client *client = data;
+  if (!client->fb.tranche_main || !client->fb.table)
     return;
   uint16_t *ind = idxs->data;
   size_t count = idxs->size / sizeof(uint16_t);
   for (size_t i = 0; i < count; ++i) {
     uint16_t id = ind[i];
-    if (id >= cap->fb.table_count)
+    if (id >= client->fb.table_count)
       continue;
-    struct fm_entry *e = &cap->fb.table[id];
-    if (cap->fb.mods_len == cap->fb.mods_cap) {
-      size_t new_cap = cap->fb.mods_cap ? cap->fb.mods_cap * 2 : 4;
+    struct fm_entry *e = &client->fb.table[id];
+    if (client->fb.mods_len == client->fb.mods_cap) {
+      size_t new_cap = client->fb.mods_cap ? client->fb.mods_cap * 2 : 4;
       struct format_modifier *tmp =
-          realloc(cap->fb.mods, new_cap * sizeof(*tmp));
+          realloc(client->fb.mods, new_cap * sizeof(*tmp));
       if (!tmp)
         continue;
-      cap->fb.mods = tmp;
-      cap->fb.mods_cap = new_cap;
+      client->fb.mods = tmp;
+      client->fb.mods_cap = new_cap;
     }
-    cap->fb.mods[cap->fb.mods_len].format = e->format;
-    cap->fb.mods[cap->fb.mods_len].modifier = e->modifier;
-    cap->fb.mods_len++;
+    client->fb.mods[client->fb.mods_len].format = e->format;
+    client->fb.mods[client->fb.mods_len].modifier = e->modifier;
+    client->fb.mods_len++;
   }
 }
 
@@ -924,15 +957,53 @@ static const struct zwp_linux_dmabuf_feedback_v1_listener feedback_listener = {
     .tranche_flags = feedback_tranche_flags,
 };
 
+static void persistent_wl_client_destroy_shm_locked(
+    struct persistent_wl_client *client) {
+  if (!client) {
+    return;
+  }
+  if (client->shm_data) {
+    memset(client->shm_data, 0, client->shm_size);
+    munmap(client->shm_data, client->shm_size);
+    client->shm_data = NULL;
+    client->shm_size = 0;
+  }
+  if (client->shm_buffer) {
+    wl_buffer_destroy(client->shm_buffer);
+    client->shm_buffer = NULL;
+  }
+  client->shm_width = 0;
+  client->shm_height = 0;
+  client->shm_stride = 0;
+  client->shm_format = 0;
+}
+
 static void allocate_shm_buffer(struct capture *cap,
-                                 struct zwlr_screencopy_frame_v1 *frame) {
+                                struct zwlr_screencopy_frame_v1 *frame) {
   size_t size = 0;
-  if (!cap->shm || !screencopy_buffer_layout(cap->width, cap->height,
-                                             cap->stride, INT_MAX, &size)) {
+  struct persistent_wl_client *client = cap->client;
+  if (!client || !client->shm ||
+      !screencopy_buffer_layout(cap->width, cap->height, cap->stride, INT_MAX,
+                                &size)) {
     cap->failed = 1;
     cap->err_code = ScreengrabErrFailed;
     return;
   }
+
+  if (client->shm_buffer && client->shm_data &&
+      client->shm_size == size && client->shm_width == cap->width &&
+      client->shm_height == cap->height && client->shm_stride == cap->stride &&
+      client->shm_format == cap->format) {
+    cap->buffer = client->shm_buffer;
+    cap->data = client->shm_data;
+    cap->data_size = client->shm_size;
+    cap->borrowed_shm = 1;
+    zwlr_screencopy_frame_v1_copy(frame, cap->buffer);
+    return;
+  }
+
+  persistent_wl_client_destroy_shm_locked(client);
+
   int fd = robotgo_memfd_create("robotgo-wl", MFD_CLOEXEC);
   if (fd < 0) {
     cap->failed = 1;
@@ -945,34 +1016,44 @@ static void allocate_shm_buffer(struct capture *cap,
     cap->err_code = ScreengrabErrFailed;
     return;
   }
-  cap->data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-  if (cap->data == MAP_FAILED) {
-    cap->data = NULL;
+  void *mapped = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  if (mapped == MAP_FAILED) {
     close(fd);
     cap->failed = 1;
     cap->err_code = ScreengrabErrFailed;
     return;
   }
-  cap->data_size = size;
-  struct wl_shm_pool *pool = wl_shm_create_pool(cap->shm, fd, (int)size);
+  struct wl_shm_pool *pool = wl_shm_create_pool(client->shm, fd, (int)size);
   if (!pool) {
-    munmap(cap->data, size);
-    cap->data = NULL;
-    cap->data_size = 0;
+    munmap(mapped, size);
     close(fd);
     cap->failed = 1;
     cap->err_code = ScreengrabErrFailed;
     return;
   }
-  cap->buffer = wl_shm_pool_create_buffer(pool, 0, cap->width, cap->height,
-                                          cap->stride, cap->format);
+  struct wl_buffer *buf = wl_shm_pool_create_buffer(
+      pool, 0, cap->width, cap->height, cap->stride, cap->format);
   wl_shm_pool_destroy(pool);
   close(fd);
-  if (!cap->buffer) {
+  if (!buf) {
+    munmap(mapped, size);
     cap->failed = 1;
     cap->err_code = ScreengrabErrFailed;
     return;
   }
+
+  client->shm_buffer = buf;
+  client->shm_data = mapped;
+  client->shm_size = size;
+  client->shm_width = cap->width;
+  client->shm_height = cap->height;
+  client->shm_stride = cap->stride;
+  client->shm_format = cap->format;
+
+  cap->buffer = client->shm_buffer;
+  cap->data = client->shm_data;
+  cap->data_size = client->shm_size;
+  cap->borrowed_shm = 1;
   zwlr_screencopy_frame_v1_copy(frame, cap->buffer);
 }
 
@@ -980,8 +1061,10 @@ static void frame_buffer(void *data, struct zwlr_screencopy_frame_v1 *frame,
                          uint32_t format, uint32_t width, uint32_t height,
                          uint32_t stride) {
   struct capture *cap = data;
-  if (cap->failed || (cap->backend == WAYLAND_BACKEND_DMABUF && cap->dmabuf &&
-                      zwlr_screencopy_frame_v1_get_version(frame) >= 3)) {
+  if (cap->failed ||
+      (cap->backend == WAYLAND_BACKEND_DMABUF && cap->client &&
+       cap->client->dmabuf &&
+       zwlr_screencopy_frame_v1_get_version(frame) >= 3)) {
     return;
   }
   size_t size = 0;
@@ -1029,7 +1112,8 @@ static void frame_linux_dmabuf(void *data,
                                uint32_t height) {
   (void)frame;
   struct capture *cap = data;
-  if (cap->failed || cap->backend != WAYLAND_BACKEND_DMABUF || !cap->dmabuf) {
+  if (cap->failed || cap->backend != WAYLAND_BACKEND_DMABUF || !cap->client ||
+      !cap->client->dmabuf) {
     return;
   }
   size_t size = 0;
@@ -1059,7 +1143,8 @@ static void frame_buffer_done(void *data,
     allocate_shm_buffer(cap, frame);
     return;
   }
-  cap->drm_fd = drm_find_render_node(cap->fb.main_dev);
+  struct persistent_wl_client *client = cap->client;
+  cap->drm_fd = drm_find_render_node(client->fb.main_dev);
   if (cap->drm_fd < 0) {
     cap->failed = 1;
     cap->err_code = ScreengrabErrDmabufDevice;
@@ -1075,9 +1160,9 @@ static void frame_buffer_done(void *data,
   }
   uint64_t mods[64];
   size_t mod_count = 0;
-  for (size_t i = 0; i < cap->fb.mods_len && mod_count < 64; ++i) {
-    if (cap->fb.mods[i].format == cap->format) {
-      mods[mod_count++] = cap->fb.mods[i].modifier;
+  for (size_t i = 0; i < client->fb.mods_len && mod_count < 64; ++i) {
+    if (client->fb.mods[i].format == cap->format) {
+      mods[mod_count++] = client->fb.mods[i].modifier;
     }
   }
   if (mod_count > 0) {
@@ -1130,7 +1215,7 @@ static void frame_buffer_done(void *data,
   }
   cap->stride = (int)stride;
   struct zwp_linux_buffer_params_v1 *params =
-      zwp_linux_dmabuf_v1_create_params(cap->dmabuf);
+      zwp_linux_dmabuf_v1_create_params(client->dmabuf);
   if (!params) {
     close(fd);
     cap->failed = 1;
@@ -1277,7 +1362,10 @@ static int roundtrip_until(struct wl_display *display, long deadline_ms) {
   return 1;
 }
 
-static void cleanup_capture(struct capture *cap) {
+static void cleanup_capture_frame(struct capture *cap) {
+  if (!cap) {
+    return;
+  }
   if (cap->using_dmabuf) {
     if (cap->data && cap->bo && cap->map_data) {
       gbm_bo_unmap(cap->bo, cap->map_data);
@@ -1291,81 +1379,347 @@ static void cleanup_capture(struct capture *cap) {
     if (cap->drm_fd >= 0) {
       close(cap->drm_fd);
     }
-  } else if (cap->data) {
-    munmap(cap->data, cap->data_size);
-  }
-  if (cap->buffer) {
-    wl_buffer_destroy(cap->buffer);
+    if (cap->buffer) {
+      wl_buffer_destroy(cap->buffer);
+    }
+  } else {
+    if (!cap->borrowed_shm && cap->data) {
+      memset(cap->data, 0, cap->data_size);
+      munmap(cap->data, cap->data_size);
+    }
+    if (!cap->borrowed_shm && cap->buffer) {
+      wl_buffer_destroy(cap->buffer);
+    }
   }
   if (cap->frame) {
     zwlr_screencopy_frame_v1_destroy(cap->frame);
   }
-  struct output *out, *tmp;
-  wl_list_for_each_safe(out, tmp, &cap->outputs, link) {
-    if (out->xdg_output) {
-      zxdg_output_v1_destroy(out->xdg_output);
+  cap->frame = NULL;
+  cap->buffer = NULL;
+  cap->borrowed_shm = 0;
+  cap->gbm = NULL;
+  cap->bo = NULL;
+  cap->map_data = NULL;
+  cap->drm_fd = -1;
+  cap->data = NULL;
+  cap->data_size = 0;
+  cap->width = 0;
+  cap->height = 0;
+  cap->stride = 0;
+  cap->done = 0;
+  cap->failed = 0;
+  cap->using_dmabuf = 0;
+  cap->format = 0;
+  cap->flags = 0;
+  cap->err_code = 0;
+}
+
+static void persistent_wl_client_reset_locked(
+    struct persistent_wl_client *client) {
+  if (!client) {
+    return;
+  }
+  persistent_wl_client_destroy_shm_locked(client);
+  if (client->outputs.next && client->outputs.prev) {
+    struct output *out, *tmp;
+    wl_list_for_each_safe(out, tmp, &client->outputs, link) {
+      if (out->xdg_output) {
+        zxdg_output_v1_destroy(out->xdg_output);
+      }
+      if (out->wl_output) {
+        wl_output_destroy(out->wl_output);
+      }
+      wl_list_remove(&out->link);
+      free(out);
     }
-    wl_output_destroy(out->wl_output);
-    free(out);
   }
-  if (cap->shm) {
-    wl_shm_destroy(cap->shm);
+  if (client->shm) {
+    wl_shm_destroy(client->shm);
   }
-  if (cap->dmabuf) {
-    zwp_linux_dmabuf_v1_destroy(cap->dmabuf);
+  if (client->dmabuf) {
+    zwp_linux_dmabuf_v1_destroy(client->dmabuf);
   }
-  if (cap->xdg_output_manager) {
-    zxdg_output_manager_v1_destroy(cap->xdg_output_manager);
+  if (client->xdg_output_manager) {
+    zxdg_output_manager_v1_destroy(client->xdg_output_manager);
   }
-  if (cap->manager) {
-    zwlr_screencopy_manager_v1_destroy(cap->manager);
+  if (client->manager) {
+    zwlr_screencopy_manager_v1_destroy(client->manager);
   }
-  if (cap->fb.fb) {
-    if (cap->fb.table) {
-      munmap(cap->fb.table, cap->fb.table_count * sizeof(struct fm_entry));
+  if (client->fb.fb) {
+    if (client->fb.table) {
+      munmap(client->fb.table, client->fb.table_count * sizeof(struct fm_entry));
     }
-    zwp_linux_dmabuf_feedback_v1_destroy(cap->fb.fb);
+    zwp_linux_dmabuf_feedback_v1_destroy(client->fb.fb);
   }
-  if (cap->fb.mods) {
-    free(cap->fb.mods);
+  if (client->fb.mods) {
+    free(client->fb.mods);
   }
-  if (cap->registry) {
-    wl_registry_destroy(cap->registry);
+  if (client->registry) {
+    wl_registry_destroy(client->registry);
   }
-  if (cap->display) {
-    wl_display_disconnect(cap->display);
+  if (client->display) {
+    wl_display_disconnect(client->display);
+  }
+  memset(client, 0, sizeof(*client));
+  wl_list_init(&client->outputs);
+}
+
+static void wl_resolve_endpoint_id(struct wl_endpoint_id *out) {
+  memset(out, 0, sizeof(*out));
+  const char *ws = getenv("WAYLAND_SOCKET");
+  if (ws && ws[0] != '\0') {
+    return;
+  }
+  const char *rt = getenv("XDG_RUNTIME_DIR");
+  const char *wd = getenv("WAYLAND_DISPLAY");
+  if (!wd || wd[0] == '\0') {
+    wd = "wayland-0";
+  }
+  if (rt) {
+    snprintf(out->runtime_dir, sizeof(out->runtime_dir), "%s", rt);
+  }
+  snprintf(out->wayland_display, sizeof(out->wayland_display), "%s", wd);
+
+  char path[PATH_MAX];
+  int n = 0;
+  if (wd[0] == '/') {
+    n = snprintf(path, sizeof(path), "%s", wd);
+  } else if (rt && rt[0] != '\0') {
+    n = snprintf(path, sizeof(path), "%s/%s", rt, wd);
+  } else {
+    return;
+  }
+  if (n <= 0 || (size_t)n >= sizeof(path)) {
+    return;
+  }
+  struct stat st;
+  if (stat(path, &st) == 0) {
+    out->has_stat = 1;
+    out->dev = st.st_dev;
+    out->ino = st.st_ino;
   }
 }
 
+static int wl_endpoint_matches(const struct wl_endpoint_id *a,
+                               const struct wl_endpoint_id *b) {
+  if (!a->has_stat || !b->has_stat) {
+    return 0;
+  }
+  return a->dev == b->dev && a->ino == b->ino &&
+         strcmp(a->runtime_dir, b->runtime_dir) == 0 &&
+         strcmp(a->wayland_display, b->wayland_display) == 0;
+}
+
+static int persistent_wl_client_drain_nonblocking_locked(
+    struct persistent_wl_client *client) {
+  if (!client || !client->display || wl_display_get_error(client->display) != 0) {
+    return -1;
+  }
+  if (wl_display_dispatch_pending(client->display) < 0) {
+    return -1;
+  }
+  for (int iter = 0; iter < 16; ++iter) {
+    while (wl_display_prepare_read(client->display) != 0) {
+      if (wl_display_dispatch_pending(client->display) < 0) {
+        return -1;
+      }
+    }
+    struct pollfd pfd = {
+        .fd = wl_display_get_fd(client->display),
+        .events = POLLIN,
+        .revents = 0,
+    };
+    int ready;
+    do {
+      ready = poll(&pfd, 1, 0);
+    } while (ready < 0 && errno == EINTR);
+    if (ready < 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+      wl_display_cancel_read(client->display);
+      return -1;
+    }
+    if (ready == 0) {
+      wl_display_cancel_read(client->display);
+      return 0;
+    }
+    if (wl_display_read_events(client->display) < 0) {
+      return -1;
+    }
+    if (wl_display_dispatch_pending(client->display) < 0) {
+      return -1;
+    }
+    if (client->invalidated) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
+static int persistent_wl_client_ensure_locked(
+    struct persistent_wl_client *client, long deadline_ms, int *err_out) {
+  struct wl_endpoint_id ep;
+  wl_resolve_endpoint_id(&ep);
+
+  if (client->connected) {
+    if (!wl_endpoint_matches(&client->endpoint, &ep) || client->invalidated ||
+        persistent_wl_client_drain_nonblocking_locked(client) < 0) {
+      persistent_wl_client_reset_locked(client);
+    } else {
+      return 1;
+    }
+  } else {
+    wl_list_init(&client->outputs);
+  }
+
+  client->display = wl_display_connect(NULL);
+  if (!client->display) {
+    if (err_out) {
+      *err_out = ScreengrabErrDisplay;
+    }
+    return 0;
+  }
+  client->registry = wl_display_get_registry(client->display);
+  if (!client->registry) {
+    if (err_out) {
+      *err_out = ScreengrabErrFailed;
+    }
+    persistent_wl_client_reset_locked(client);
+    return 0;
+  }
+  wl_registry_add_listener(client->registry, &registry_listener, client);
+  int roundtrip_result = roundtrip_until(client->display, deadline_ms);
+  if (roundtrip_result <= 0) {
+    if (err_out) {
+      *err_out = roundtrip_result == 0 ? ScreengrabErrTimeout : ScreengrabErrFailed;
+    }
+    persistent_wl_client_reset_locked(client);
+    return 0;
+  }
+  // Drain output listeners so geometry/mode/scale metadata is populated.
+  roundtrip_result = roundtrip_until(client->display, deadline_ms);
+  if (roundtrip_result <= 0) {
+    if (err_out) {
+      *err_out = roundtrip_result == 0 ? ScreengrabErrTimeout : ScreengrabErrFailed;
+    }
+    persistent_wl_client_reset_locked(client);
+    return 0;
+  }
+  if (client->manager) {
+    atomic_store(&robotgo_last_screencopy_version,
+                 zwlr_screencopy_manager_v1_get_version(client->manager));
+  }
+  client->endpoint = ep;
+  client->connected = 1;
+  return 1;
+}
+
+void robotgo_wayland_capture_close(void) {
+  pthread_mutex_lock(&robotgo_wl_capture_mu);
+  persistent_wl_client_reset_locked(&robotgo_wl_client);
+  pthread_mutex_unlock(&robotgo_wl_capture_mu);
+}
+
+int robotgo_wayland_cached_screen_rect(int32_t display_id, int32_t *x,
+                                       int32_t *y, int32_t *w, int32_t *h) {
+  if (display_id < -1) {
+    return -1;
+  }
+  pthread_mutex_lock(&robotgo_wl_capture_mu);
+  long now = monotonic_millis();
+  long deadline_ms = now >= 0 ? now + 2000L : 2000L;
+  int err_code = ScreengrabOK;
+  if (!persistent_wl_client_ensure_locked(&robotgo_wl_client, deadline_ms,
+                                          &err_code) ||
+      wl_list_empty(&robotgo_wl_client.outputs)) {
+    pthread_mutex_unlock(&robotgo_wl_capture_mu);
+    return -1;
+  }
+
+  int rx = 0, ry = 0, rw = 0, rh = 0;
+  int ok = 0;
+  if (display_id >= 0) {
+    struct output *out =
+        output_by_stable_index(&robotgo_wl_client.outputs, display_id);
+    if (out) {
+      output_logical_origin(out, &rx, &ry);
+      output_logical_size(out, &rw, &rh);
+      ok = rw > 0 && rh > 0;
+    }
+  } else {
+    int have = 0;
+    long long min_x = 0, min_y = 0, max_x = 0, max_y = 0;
+    struct output *it;
+    wl_list_for_each(it, &robotgo_wl_client.outputs, link) {
+      int ox = 0, oy = 0, lw = 0, lh = 0;
+      output_logical_origin(it, &ox, &oy);
+      output_logical_size(it, &lw, &lh);
+      if (lw <= 0 || lh <= 0) {
+        continue;
+      }
+      long long x2 = (long long)ox + (long long)lw;
+      long long y2 = (long long)oy + (long long)lh;
+      if (!have) {
+        min_x = ox;
+        min_y = oy;
+        max_x = x2;
+        max_y = y2;
+        have = 1;
+      } else {
+        if (ox < min_x) min_x = ox;
+        if (oy < min_y) min_y = oy;
+        if (x2 > max_x) max_x = x2;
+        if (y2 > max_y) max_y = y2;
+      }
+    }
+    if (have && min_x >= INT_MIN && min_x <= INT_MAX &&
+        min_y >= INT_MIN && min_y <= INT_MAX &&
+        max_x - min_x > 0 && max_x - min_x <= INT_MAX &&
+        max_y - min_y > 0 && max_y - min_y <= INT_MAX) {
+      rx = (int)min_x;
+      ry = (int)min_y;
+      rw = (int)(max_x - min_x);
+      rh = (int)(max_y - min_y);
+      ok = 1;
+    }
+  }
+  pthread_mutex_unlock(&robotgo_wl_capture_mu);
+  if (!ok) {
+    return -1;
+  }
+  if (x) *x = (int32_t)rx;
+  if (y) *y = (int32_t)ry;
+  if (w) *w = (int32_t)rw;
+  if (h) *h = (int32_t)rh;
+  return 0;
+}
+
 int robotgo_wayland_screencopy_ready(void) {
-  struct capture cap = {0};
-  cap.drm_fd = -1;
-  wl_list_init(&cap.outputs);
+  struct persistent_wl_client probe = {0};
+  wl_list_init(&probe.outputs);
   atomic_store(&robotgo_last_screencopy_version, 0);
 
-  cap.display = wl_display_connect(NULL);
-  if (!cap.display) {
+  probe.display = wl_display_connect(NULL);
+  if (!probe.display) {
     return 0;
   }
-  cap.registry = wl_display_get_registry(cap.display);
-  if (!cap.registry) {
-    cleanup_capture(&cap);
+  probe.registry = wl_display_get_registry(probe.display);
+  if (!probe.registry) {
+    persistent_wl_client_reset_locked(&probe);
     return 0;
   }
-  wl_registry_add_listener(cap.registry, &registry_listener, &cap);
-  if (wl_display_roundtrip(cap.display) < 0 ||
-      wl_display_roundtrip(cap.display) < 0) {
-    cleanup_capture(&cap);
+  wl_registry_add_listener(probe.registry, &registry_listener, &probe);
+  if (wl_display_roundtrip(probe.display) < 0 ||
+      wl_display_roundtrip(probe.display) < 0) {
+    persistent_wl_client_reset_locked(&probe);
     return 0;
   }
 
-  if (cap.manager) {
+  if (probe.manager) {
     atomic_store(&robotgo_last_screencopy_version,
-                 zwlr_screencopy_manager_v1_get_version(cap.manager));
+                 zwlr_screencopy_manager_v1_get_version(probe.manager));
   }
-  int ready = cap.manager != NULL && !wl_list_empty(&cap.outputs) &&
-              (cap.shm != NULL || cap.dmabuf != NULL);
-  cleanup_capture(&cap);
+  int ready = probe.manager != NULL && !wl_list_empty(&probe.outputs) &&
+              (probe.shm != NULL || probe.dmabuf != NULL);
+  persistent_wl_client_reset_locked(&probe);
   return ready;
 }
 
@@ -1373,7 +1727,66 @@ uint32_t robotgo_wayland_screencopy_version(void) {
   return atomic_load(&robotgo_last_screencopy_version);
 }
 
-// capture_screen_wayland_impl performs the actual capture logic. The backend
+static int run_screencopy_frame_locked(struct persistent_wl_client *client,
+                                       struct capture *cap,
+                                       struct output *out, int use_region,
+                                       int32_t rx, int32_t ry, int32_t rw,
+                                       int32_t rh, long deadline_ms) {
+  cap->client = client;
+  cap->drm_fd = -1;
+  if (use_region) {
+    cap->frame = zwlr_screencopy_manager_v1_capture_output_region(
+        client->manager, 0, out->wl_output, rx, ry, rw, rh);
+  } else {
+    cap->frame = zwlr_screencopy_manager_v1_capture_output(client->manager, 0,
+                                                           out->wl_output);
+  }
+  if (!cap->frame) {
+    cap->failed = 1;
+    cap->err_code = ScreengrabErrFailed;
+    return 0;
+  }
+  zwlr_screencopy_frame_v1_add_listener(cap->frame, &frame_listener, cap);
+
+  while (!cap->done && !cap->failed) {
+    int dres = dispatch_until(client->display, deadline_ms);
+    if (dres < 0) {
+      cap->failed = 1;
+      cap->err_code = ScreengrabErrFailed;
+      break;
+    }
+    if (dres == 0) {
+      cap->failed = 1;
+      cap->err_code = ScreengrabErrTimeout;
+      break;
+    }
+  }
+
+  if (!cap->failed && cap->using_dmabuf && (!cap->bo || !cap->buffer)) {
+    cap->failed = 1;
+    cap->err_code = ScreengrabErrFailed;
+  }
+  if (!cap->failed && cap->using_dmabuf) {
+    uint32_t stride = 0;
+    cap->data =
+        gbm_bo_map(cap->bo, 0, 0, (uint32_t)cap->width, (uint32_t)cap->height,
+                   GBM_BO_TRANSFER_READ, &stride, &cap->map_data);
+    if (!cap->data) {
+      cap->failed = 1;
+      cap->err_code = ScreengrabErrDmabufMap;
+    } else if (!screencopy_buffer_layout(cap->width, cap->height, stride,
+                                         SIZE_MAX, &cap->data_size)) {
+      cap->failed = 1;
+      cap->err_code = ScreengrabErrDmabufMap;
+    } else {
+      cap->stride = (int)stride;
+    }
+  }
+  return !cap->failed && cap->data != NULL;
+}
+
+// capture_screen_wayland_impl performs the actual capture logic using a
+// persistent Wayland client and reusable SHM buffer pool. The backend
 // parameter selects whether dmabuf (zero-copy) or wl_shm (shared memory)
 // should be used.
 MMBitmapRef capture_screen_wayland_impl(int32_t x, int32_t y, int32_t w,
@@ -1384,103 +1797,81 @@ MMBitmapRef capture_screen_wayland_impl(int32_t x, int32_t y, int32_t w,
   if (err) {
     *err = ScreengrabOK;
   }
-  struct capture cap = {0};
-  cap.backend = backend;
-  cap.drm_fd = -1;
-  wl_list_init(&cap.outputs);
 
-  cap.display = wl_display_connect(NULL);
-  if (!cap.display) {
-    if (err) {
-      *err = ScreengrabErrDisplay;
-    }
-    return NULL;
-  }
-  cap.registry = wl_display_get_registry(cap.display);
-  if (!cap.registry) {
-    if (err) {
-      *err = ScreengrabErrFailed;
-    }
-    cleanup_capture(&cap);
-    return NULL;
-  }
-  wl_registry_add_listener(cap.registry, &registry_listener, &cap);
-  int roundtrip_result = roundtrip_until(cap.display, deadline_ms);
-  if (roundtrip_result <= 0) {
-    if (err) {
-      *err = roundtrip_result == 0 ? ScreengrabErrTimeout : ScreengrabErrFailed;
-    }
-    cleanup_capture(&cap);
-    return NULL;
-  }
-  // Drain output listeners so geometry/mode/scale metadata is populated.
-  roundtrip_result = roundtrip_until(cap.display, deadline_ms);
-  if (roundtrip_result <= 0) {
-    if (err) {
-      *err = roundtrip_result == 0 ? ScreengrabErrTimeout : ScreengrabErrFailed;
-    }
-    cleanup_capture(&cap);
-    return NULL;
-  }
+  pthread_mutex_lock(&robotgo_wl_capture_mu);
 
-  if (backend == WAYLAND_BACKEND_WL_SHM) {
-    if (cap.dmabuf) {
-      zwp_linux_dmabuf_v1_destroy(cap.dmabuf);
-      cap.dmabuf = NULL;
+  int ensure_err = ScreengrabOK;
+  if (!persistent_wl_client_ensure_locked(&robotgo_wl_client, deadline_ms,
+                                          &ensure_err)) {
+    pthread_mutex_unlock(&robotgo_wl_capture_mu);
+    if (err) {
+      *err = ensure_err ? ensure_err : ScreengrabErrFailed;
     }
-  } else if (backend == WAYLAND_BACKEND_DMABUF && !cap.dmabuf) {
+    return NULL;
+  }
+  struct persistent_wl_client *client = &robotgo_wl_client;
+
+  if (backend == WAYLAND_BACKEND_DMABUF && !client->dmabuf) {
+    persistent_wl_client_reset_locked(client);
+    pthread_mutex_unlock(&robotgo_wl_capture_mu);
     if (err) {
       *err = ScreengrabErrDmabufDevice;
     }
-    cleanup_capture(&cap);
     return NULL;
   }
-
-  if (!cap.manager) {
+  if (!client->manager) {
+    persistent_wl_client_reset_locked(client);
+    pthread_mutex_unlock(&robotgo_wl_capture_mu);
     if (err) {
       *err = ScreengrabErrNoManager;
     }
-    cleanup_capture(&cap);
     return NULL;
   }
-  if (wl_list_empty(&cap.outputs)) {
+  if (wl_list_empty(&client->outputs)) {
+    persistent_wl_client_reset_locked(client);
+    pthread_mutex_unlock(&robotgo_wl_capture_mu);
     if (err) {
       *err = ScreengrabErrNoOutputs;
     }
-    cleanup_capture(&cap);
     return NULL;
   }
-  if (!cap.shm && !cap.dmabuf) {
+  if ((backend == WAYLAND_BACKEND_WL_SHM && !client->shm) ||
+      (!client->shm && !client->dmabuf)) {
+    persistent_wl_client_reset_locked(client);
+    pthread_mutex_unlock(&robotgo_wl_capture_mu);
     if (err) {
       *err = ScreengrabErrFailed;
     }
-    cleanup_capture(&cap);
     return NULL;
   }
-  if (cap.dmabuf &&
-      wl_proxy_get_version((struct wl_proxy *)cap.dmabuf) >= 4) {
-    cap.fb.fb = zwp_linux_dmabuf_v1_get_default_feedback(cap.dmabuf);
-    if (cap.fb.fb) {
-      zwp_linux_dmabuf_feedback_v1_add_listener(cap.fb.fb, &feedback_listener,
-                                                &cap);
-      roundtrip_result = roundtrip_until(cap.display, deadline_ms);
+  if (backend == WAYLAND_BACKEND_DMABUF && client->dmabuf &&
+      !client->fb_queried &&
+      wl_proxy_get_version((struct wl_proxy *)client->dmabuf) >= 4) {
+    client->fb.fb = zwp_linux_dmabuf_v1_get_default_feedback(client->dmabuf);
+    if (client->fb.fb) {
+      zwp_linux_dmabuf_feedback_v1_add_listener(client->fb.fb,
+                                                &feedback_listener, client);
+      int roundtrip_result = roundtrip_until(client->display, deadline_ms);
       if (roundtrip_result <= 0) {
+        persistent_wl_client_reset_locked(client);
+        pthread_mutex_unlock(&robotgo_wl_capture_mu);
         if (err) {
           *err = roundtrip_result == 0 ? ScreengrabErrTimeout : ScreengrabErrFailed;
         }
-        cleanup_capture(&cap);
         return NULL;
       }
+      client->fb_queried = 1;
     }
   }
+
   struct output *out = NULL;
   if (display_id >= 0) {
-    out = output_by_stable_index(&cap.outputs, display_id);
+    out = output_by_stable_index(&client->outputs, display_id);
     if (!out) {
+      pthread_mutex_unlock(&robotgo_wl_capture_mu);
       if (err) {
         *err = ScreengrabErrNoOutputs;
       }
-      cleanup_capture(&cap);
       return NULL;
     }
   }
@@ -1488,7 +1879,7 @@ MMBitmapRef capture_screen_wayland_impl(int32_t x, int32_t y, int32_t w,
     struct int_rect req = {x, y, w > 0 ? w : 1, h > 0 ? h : 1};
     long long best_area = -1;
     struct output *it;
-    wl_list_for_each(it, &cap.outputs, link) {
+    wl_list_for_each(it, &client->outputs, link) {
       int lw = 0;
       int lh = 0;
       int ox = 0;
@@ -1507,13 +1898,13 @@ MMBitmapRef capture_screen_wayland_impl(int32_t x, int32_t y, int32_t w,
     }
   }
   if (!out) {
-    out = wl_container_of(cap.outputs.next, out, link);
+    out = wl_container_of(client->outputs.next, out, link);
   }
   if (!out) {
+    pthread_mutex_unlock(&robotgo_wl_capture_mu);
     if (err) {
       *err = ScreengrabErrNoOutputs;
     }
-    cleanup_capture(&cap);
     return NULL;
   }
 
@@ -1538,73 +1929,71 @@ MMBitmapRef capture_screen_wayland_impl(int32_t x, int32_t y, int32_t w,
   w = crop_lw;
   h = crop_lh;
 
-  cap.frame =
-      zwlr_screencopy_manager_v1_capture_output(cap.manager, 0, out->wl_output);
-  if (!cap.frame) {
-    if (err) {
-      *err = ScreengrabErrFailed;
-    }
-    cleanup_capture(&cap);
-    return NULL;
-  }
-  zwlr_screencopy_frame_v1_add_listener(cap.frame, &frame_listener, &cap);
+  int try_region =
+      out->transform == WL_OUTPUT_TRANSFORM_NORMAL &&
+      out_lw > 0 && out_lh > 0 &&
+      crop_lw > 0 && crop_lh > 0 &&
+      crop_lx >= 0 && crop_ly >= 0 &&
+      (long long)crop_lx + (long long)crop_lw <= out_lw &&
+      (long long)crop_ly + (long long)crop_lh <= out_lh &&
+      (crop_lx > 0 || crop_ly > 0 || crop_lw < out_lw || crop_lh < out_lh);
 
-  while (!cap.done && !cap.failed) {
-    int dres = dispatch_until(cap.display, deadline_ms);
-    if (dres < 0) {
-      cap.failed = 1;
-      cap.err_code = ScreengrabErrFailed;
-      break;
+  struct capture cap = {0};
+  cap.backend = backend;
+  int used_region = 0;
+  int ok = 0;
+  if (try_region) {
+    used_region = 1;
+    ok = run_screencopy_frame_locked(client, &cap, out, 1, crop_lx, crop_ly,
+                                     crop_lw, crop_lh, deadline_ms);
+    if (!ok && cap.err_code == ScreengrabErrFailed &&
+        wl_display_get_error(client->display) == 0 &&
+        monotonic_millis() < deadline_ms) {
+      cleanup_capture_frame(&cap);
+      persistent_wl_client_destroy_shm_locked(client);
+      wl_display_flush(client->display);
+      memset(&cap, 0, sizeof(cap));
+      cap.backend = backend;
+      used_region = 0;
+      ok = run_screencopy_frame_locked(client, &cap, out, 0, 0, 0, 0, 0,
+                                       deadline_ms);
     }
-    if (dres == 0) {
-      cap.failed = 1;
-      cap.err_code = ScreengrabErrTimeout;
-      break;
-    }
-  }
-
-  if (!cap.failed && cap.using_dmabuf && (!cap.bo || !cap.buffer)) {
-    cap.failed = 1;
-    cap.err_code = ScreengrabErrFailed;
-  }
-  if (!cap.failed && cap.using_dmabuf) {
-    uint32_t stride = 0;
-    cap.data =
-        gbm_bo_map(cap.bo, 0, 0, (uint32_t)cap.width, (uint32_t)cap.height,
-                   GBM_BO_TRANSFER_READ, &stride, &cap.map_data);
-    if (!cap.data) {
-      cap.failed = 1;
-      cap.err_code = ScreengrabErrDmabufMap;
-    } else {
-      if (!screencopy_buffer_layout(cap.width, cap.height, stride, SIZE_MAX,
-                                     &cap.data_size)) {
-        cap.failed = 1;
-        cap.err_code = ScreengrabErrDmabufMap;
-      } else {
-        cap.stride = (int)stride;
-      }
-    }
+  } else {
+    ok = run_screencopy_frame_locked(client, &cap, out, 0, 0, 0, 0, 0,
+                                     deadline_ms);
   }
 
-  if (cap.failed || !cap.data) {
+  if (!ok) {
     int32_t code = cap.err_code ? cap.err_code : ScreengrabErrFailed;
-    cleanup_capture(&cap);
+    cleanup_capture_frame(&cap);
+    persistent_wl_client_reset_locked(client);
+    pthread_mutex_unlock(&robotgo_wl_capture_mu);
     if (err) {
       *err = code;
     }
     return NULL;
   }
 
-  if (x < 0)
+  if (used_region) {
     x = 0;
-  if (y < 0)
     y = 0;
-  map_logical_rect_to_buffer(out, cap.width, cap.height, out_lw, out_lh, &x, &y, &w, &h);
+    w = cap.width;
+    h = cap.height;
+  } else {
+    if (x < 0)
+      x = 0;
+    if (y < 0)
+      y = 0;
+    map_logical_rect_to_buffer(out, cap.width, cap.height, out_lw, out_lh, &x,
+                               &y, &w, &h);
+  }
   if (x >= cap.width || y >= cap.height) {
+    cleanup_capture_frame(&cap);
+    persistent_wl_client_reset_locked(client);
+    pthread_mutex_unlock(&robotgo_wl_capture_mu);
     if (err) {
       *err = ScreengrabErrFailed;
     }
-    cleanup_capture(&cap);
     return NULL;
   }
   if (w <= 0 || w > cap.width - x) {
@@ -1616,31 +2005,38 @@ MMBitmapRef capture_screen_wayland_impl(int32_t x, int32_t y, int32_t w,
 
   size_t size = 0;
   if (!screencopy_buffer_layout(w, h, (uint32_t)w * 4, SIZE_MAX, &size)) {
+    cleanup_capture_frame(&cap);
+    persistent_wl_client_reset_locked(client);
+    pthread_mutex_unlock(&robotgo_wl_capture_mu);
     if (err) {
       *err = ScreengrabErrFailed;
     }
-    cleanup_capture(&cap);
     return NULL;
   }
   size_t stride = (size_t)w * 4;
   uint8_t *rgba = malloc(size);
   if (!rgba) {
+    cleanup_capture_frame(&cap);
+    persistent_wl_client_reset_locked(client);
+    pthread_mutex_unlock(&robotgo_wl_capture_mu);
     if (err) {
       *err = ScreengrabErrFailed;
     }
-    cleanup_capture(&cap);
     return NULL;
   }
   uint8_t *src = cap.data;
   for (int row = 0; row < h; ++row) {
     for (int col = 0; col < w; ++col) {
-      size_t sidx = screencopy_pixel_offset(cap.height, cap.stride,
-                                             col + x, row + y, cap.flags);
+      size_t sidx = screencopy_pixel_offset(cap.height, cap.stride, col + x,
+                                            row + y, cap.flags);
       size_t didx = (size_t)row * stride + (size_t)col * 4;
-      if (!screencopy_pixel_to_bitmap_bgra(rgba + didx, src + sidx,
-                                           cap.format, cap.using_dmabuf)) {
+      if (!screencopy_pixel_to_bitmap_bgra(rgba + didx, src + sidx, cap.format,
+                                           cap.using_dmabuf)) {
+        memset(rgba, 0, size);
         free(rgba);
-        cleanup_capture(&cap);
+        cleanup_capture_frame(&cap);
+        persistent_wl_client_reset_locked(client);
+        pthread_mutex_unlock(&robotgo_wl_capture_mu);
         if (err) {
           *err = ScreengrabErrPixelFormat;
         }
@@ -1649,10 +2045,20 @@ MMBitmapRef capture_screen_wayland_impl(int32_t x, int32_t y, int32_t w,
     }
   }
 
-  cleanup_capture(&cap);
+  // Zero reusable SHM pixels immediately after copying out so desktop contents
+  // are never retained in idle shared memory (AGENTS.md §8).
+  if (!cap.using_dmabuf && client->shm_data && client->shm_size > 0) {
+    memset(client->shm_data, 0, client->shm_size);
+  }
+  cleanup_capture_frame(&cap);
+  if (client->display) {
+    wl_display_flush(client->display);
+  }
+  pthread_mutex_unlock(&robotgo_wl_capture_mu);
 
   MMBitmapRef bitmap = createMMBitmap_c(rgba, w, h, stride, 32, 4);
   if (!bitmap) {
+    memset(rgba, 0, size);
     free(rgba);
     if (err) {
       *err = ScreengrabErrFailed;

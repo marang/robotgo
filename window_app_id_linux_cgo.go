@@ -1,4 +1,4 @@
-//go:build linux && cgo && !wayland
+//go:build linux && cgo
 
 package robotgo
 
@@ -8,6 +8,10 @@ import (
 
 	"go.izoone.com/robotgo/internal/x11window"
 )
+
+var cgoX11WindowBackend = x11window.NewNative(x11window.Config{
+	ResolveDisplay: resolveCGOX11Display,
+})
 
 func resolveCGOX11Display() (string, error) {
 	unlock := lockNativeX11Display()
@@ -24,13 +28,15 @@ func resolveCGOX11Display() (string, error) {
 }
 
 func nativeActiveWindowIdentity() (ActiveWindowIdentity, error) {
-	if err := nativeX11WindowReady(); err != nil {
-		return ActiveWindowIdentity{}, err
+	if selectedDisplayServer() != DisplayServerX11 {
+		return ActiveWindowIdentity{}, fmt.Errorf("%w: no X11 display server is selected", ErrNotSupported)
 	}
-	backend := x11window.NewNative(x11window.Config{
-		ResolveDisplay: resolveCGOX11Display,
-	})
-	appID, title, err := backend.ActiveIdentity()
+	if nativeX11BackendCompiled() {
+		if err := nativeX11WindowReady(); err != nil {
+			return ActiveWindowIdentity{}, err
+		}
+	}
+	appID, title, err := cgoX11WindowBackend.ActiveIdentity()
 	if err != nil {
 		return ActiveWindowIdentity{}, fmt.Errorf("%w: %w", errWindowIdentityUnavailable, err)
 	}

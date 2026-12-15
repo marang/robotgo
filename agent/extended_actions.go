@@ -184,15 +184,17 @@ func (s *Session) waitForExecution(ctx context.Context, duration time.Duration, 
 	}
 }
 
-func (s *Session) executeMoveRelative(ctx context.Context, action MoveRelativeAction) error {
+func (s *Session) executeMoveRelative(ctx context.Context, action MoveRelativeAction, recheckFocus bool) error {
 	if err := s.executionError(ctx); err != nil {
 		return err
 	}
-	if err := s.verifyActiveFocusGate(ctx, action.TargetAppID); err != nil {
-		return err
-	}
-	if err := s.executionError(ctx); err != nil {
-		return err
+	if recheckFocus {
+		if err := s.verifyActiveFocusGate(ctx, action.TargetAppID); err != nil {
+			return err
+		}
+		if err := s.executionError(ctx); err != nil {
+			return err
+		}
 	}
 	steps := relativeMoveSteps(action, s.policy.MaxRelativeSteps)
 	interval := time.Duration(0)
@@ -325,15 +327,17 @@ func interpolateCoordinate(start, end, step, steps int) int {
 	return start - (start-end)*step/steps
 }
 
-func (s *Session) executeKeyChord(ctx context.Context, action KeyChordAction) (returnErr error) {
+func (s *Session) executeKeyChord(ctx context.Context, action KeyChordAction, recheckFocus bool) (returnErr error) {
 	if err := s.executionError(ctx); err != nil {
 		return err
 	}
-	if err := s.validateActiveWindow(ctx, action); err != nil {
-		return err
-	}
-	if err := s.executionError(ctx); err != nil {
-		return err
+	if recheckFocus || action.TargetPID > 0 {
+		if err := s.validateActiveWindow(ctx, action); err != nil {
+			return err
+		}
+		if err := s.executionError(ctx); err != nil {
+			return err
+		}
 	}
 	pressed, err := s.pressKey(ctx, action.Key, action.Modifiers, action.TargetPID)
 	if err != nil {

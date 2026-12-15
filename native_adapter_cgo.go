@@ -585,6 +585,8 @@ func nativeScreenRect(display int) Rect {
 
 func nativeScreencopyReady() bool { return int(C.robotgo_wayland_screencopy_ready()) != 0 }
 
+func nativeCloseWaylandCapture() { C.robotgo_wayland_capture_close() }
+
 func nativeCaptureScreen(x, y, w, h int32, display, isPID int) CBitmap {
 	return C.capture_screen(C.int32_t(x), C.int32_t(y), C.int32_t(w), C.int32_t(h), C.int32_t(display), C.int8_t(isPID))
 }

@@ -74,6 +74,7 @@ func TestWindowBackendCommandErrorsPreserveCleanupCause(t *testing.T) {
 		writeStubCommand(t, tmp, command)
 	}
 	t.Setenv(envPath, tmp)
+	t.Setenv(envSwaySock, "")
 
 	old := runWindowCommand
 	t.Cleanup(func() { runWindowCommand = old })
@@ -355,6 +356,7 @@ func TestSwayWindowBackendTitle(t *testing.T) {
 	tmp := t.TempDir()
 	writeStubCommand(t, tmp, cmdSwayMsg)
 	t.Setenv(envPath, tmp)
+	t.Setenv(envSwaySock, "")
 
 	old := runWindowCommand
 	t.Cleanup(func() { runWindowCommand = old })
@@ -381,6 +383,7 @@ func TestSwayWindowBackendPID(t *testing.T) {
 	tmp := t.TempDir()
 	writeStubCommand(t, tmp, cmdSwayMsg)
 	t.Setenv(envPath, tmp)
+	t.Setenv(envSwaySock, "")
 
 	old := runWindowCommand
 	t.Cleanup(func() { runWindowCommand = old })
@@ -406,6 +409,7 @@ func TestSwayWindowBackendPIDRejectsUnreliableIdentity(t *testing.T) {
 	tmp := t.TempDir()
 	writeStubCommand(t, tmp, cmdSwayMsg)
 	t.Setenv(envPath, tmp)
+	t.Setenv(envSwaySock, "")
 
 	old := runWindowCommand
 	t.Cleanup(func() { runWindowCommand = old })
@@ -441,6 +445,7 @@ func TestSwayWindowBackendPIDRejectsUnreliableIdentity(t *testing.T) {
 
 func TestSwayWindowBackendPIDRequiresSwaymsg(t *testing.T) {
 	t.Setenv(envPath, t.TempDir())
+	t.Setenv(envSwaySock, "")
 
 	pid, err := newSwayWindowBackend().PID()
 	if pid != 0 || !errors.Is(err, ErrNotSupported) {
@@ -1301,6 +1306,7 @@ func TestWlrootsGenericWindowBackendUnsupportedVariants(t *testing.T) {
 func TestCompositorSpecificBackendCapabilityCommandAvailability(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv(envPath, tmp)
+	t.Setenv(envSwaySock, "")
 
 	swayCap := newSwayWindowBackend().Capability()
 	if swayCap.Available {

@@ -24,7 +24,7 @@ func platformPureGoWindowCapability() FeatureCapability {
 	if DetectDisplayServer() == DisplayServerWayland {
 		switch compositor := detectWaylandCompositor(); compositor {
 		case compositorSway:
-			available := hasCommand(cmdSwayMsg)
+			available := swayQueryAvailable()
 			reason := "compositor-specific backend selected with active-window identity query support"
 			notes := "supports active-window title, PID, and app_id/class queries via swaymsg"
 			if !available {

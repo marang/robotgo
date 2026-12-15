@@ -209,10 +209,10 @@ func (d *fakeDriver) ActiveWindowIdentity() (robotgo.ActiveWindowIdentity, error
 	if d.activeAppIDErr != nil {
 		return robotgo.ActiveWindowIdentity{}, d.activeAppIDErr
 	}
+	index := d.activeAppIDCalls
+	d.activeAppIDCalls++
 	appID := d.activeAppID
 	if len(d.activeAppIDs) > 0 {
-		index := d.activeAppIDCalls
-		d.activeAppIDCalls++
 		if index >= len(d.activeAppIDs) {
 			index = len(d.activeAppIDs) - 1
 		}

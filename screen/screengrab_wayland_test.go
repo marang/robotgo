@@ -250,6 +250,9 @@ func TestScreencopyBufferAnnouncementsKeepSelectedOwnership(t *testing.T) {
 			if pools, copies := mockBufferRequestCounts(); pools != want || copies != want {
 				t.Fatalf("buffer requests = (%d,%d), want (%d,%d)", pools, copies, want, want)
 			}
+			if mode != mockModeDuplicateBuffer {
+				robotgo.CloseWaylandCapture()
+			}
 			assertNoScreencopyMapping(t)
 		})
 	}
@@ -312,6 +315,7 @@ func TestScreencopyLegacyShmProtocols(t *testing.T) {
 			if pools, copies := mockBufferRequestCounts(); pools != 1 || copies != 1 {
 				t.Fatalf("legacy SHM requests = (%d,%d), want (1,1)", pools, copies)
 			}
+			robotgo.CloseWaylandCapture()
 			assertNoScreencopyMapping(t)
 		})
 	}
@@ -643,4 +647,111 @@ func TestScreencopyDmabufFailureDoesNotCloseStdin(t *testing.T) {
 	if _, err := unix.FcntlInt(0, unix.F_GETFD, 0); err != nil {
 		t.Fatalf("capture failure closed stdin: %v", err)
 	}
+}
+
+func TestScreencopyPersistentClientAndShmPoolReuse(t *testing.T) {
+	dir := t.TempDir()
+	const socket = "robotgo-wl-persistent"
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	t.Setenv("WAYLAND_DISPLAY", socket)
+	t.Setenv("DISPLAY", "")
+	t.Setenv("ROBOTGO_DISABLE_PORTAL", "1")
+	robotgo.SetWaylandBackend(robotgo.WaylandBackendWlShm)
+	t.Cleanup(func() {
+		robotgo.CloseWaylandCapture()
+		robotgo.SetWaylandBackend(robotgo.WaylandBackendAuto)
+	})
+
+	done := make(chan struct{})
+	startMockServerMode(socket, 0, 0, 0, mockModeMultiCapture, done)
+	t.Cleanup(func() {
+		robotgo.CloseWaylandCapture()
+		stopMockServer()
+		cleanupMockServer(t, done)
+	})
+	waitForMockServer(t, dir, socket)
+
+	for i := 0; i < 3; i++ {
+		bitmap, err := CaptureScreen()
+		if err != nil {
+			t.Fatalf("capture #%d failed: %v", i+1, err)
+		}
+		robotgo.FreeBitmap(bitmap)
+	}
+
+	rect := robotgo.GetScreenRect(0)
+	if rect.W != 64 || rect.H != 64 {
+		t.Fatalf("cached GetScreenRect(0) = %+v, want 64x64", rect)
+	}
+
+	if binds := mockManagerBindCount(); binds != 1 {
+		t.Fatalf("screencopy manager binds = %d, want 1 (persistent client reuse)", binds)
+	}
+	if pools, copies := mockBufferRequestCounts(); pools != 1 || copies != 3 {
+		t.Fatalf("SHM requests = (pools=%d, copies=%d), want (1, 3)", pools, copies)
+	}
+
+	robotgo.CloseWaylandCapture()
+	assertNoScreencopyMapping(t)
+}
+
+func TestScreencopyCaptureOutputRegion(t *testing.T) {
+	dir := t.TempDir()
+	const socket = "robotgo-wl-region"
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	t.Setenv("WAYLAND_DISPLAY", socket)
+	t.Setenv("DISPLAY", "")
+	t.Setenv("ROBOTGO_DISABLE_PORTAL", "1")
+	robotgo.SetWaylandBackend(robotgo.WaylandBackendWlShm)
+	t.Cleanup(func() {
+		robotgo.CloseWaylandCapture()
+		robotgo.SetWaylandBackend(robotgo.WaylandBackendAuto)
+	})
+
+	done := make(chan struct{})
+	startMockServerMode(socket, 0, 0, 0, mockModeMultiCapturePixels, done)
+	t.Cleanup(func() {
+		robotgo.CloseWaylandCapture()
+		stopMockServer()
+		cleanupMockServer(t, done)
+	})
+	waitForMockServer(t, dir, socket)
+
+	// Strict sub-region capture uses zwlr_screencopy_manager_v1_capture_output_region.
+	img, err := robotgo.CaptureImg(1, 1, 2, 2)
+	if err != nil {
+		t.Fatalf("region CaptureImg(1,1,2,2) failed: %v", err)
+	}
+	if img.Bounds().Dx() != 2 || img.Bounds().Dy() != 2 {
+		t.Fatalf("region capture bounds = %v, want 2x2", img.Bounds())
+	}
+	for y := 0; y < 2; y++ {
+		for x := 0; x < 2; x++ {
+			want := color.RGBA{R: uint8(17 + (y+1)*31), G: uint8(5 + (x+1)*29), B: 73, A: 0xff}
+			if got := color.RGBAModel.Convert(img.At(x, y)); got != want {
+				t.Fatalf("region pixel (%d,%d) = %v, want %v", x, y, got, want)
+			}
+		}
+	}
+	if got := mockRegionCaptureCount(); got != 1 {
+		t.Fatalf("capture_output_region calls = %d, want 1", got)
+	}
+
+	// Subsequent full-output capture on the same persistent client uses capture_output.
+	full, err := robotgo.CaptureImg(0, 0, 4, 4)
+	if err != nil {
+		t.Fatalf("full CaptureImg(0,0,4,4) failed: %v", err)
+	}
+	if full.Bounds().Dx() != 4 || full.Bounds().Dy() != 4 {
+		t.Fatalf("full capture bounds = %v, want 4x4", full.Bounds())
+	}
+	if got := mockRegionCaptureCount(); got != 1 {
+		t.Fatalf("capture_output_region calls after full capture = %d, want 1", got)
+	}
+	if binds := mockManagerBindCount(); binds != 1 {
+		t.Fatalf("screencopy manager binds = %d, want 1", binds)
+	}
+
+	robotgo.CloseWaylandCapture()
+	assertNoScreencopyMapping(t)
 }

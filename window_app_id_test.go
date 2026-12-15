@@ -28,6 +28,7 @@ func TestSwayActiveWindowAppID(t *testing.T) {
 	tmp := t.TempDir()
 	writeFakeExecutable(t, tmp, cmdSwayMsg)
 	t.Setenv(testEnvPath, tmp)
+	t.Setenv(envSwaySock, "")
 
 	old := runWindowCommand
 	t.Cleanup(func() { runWindowCommand = old })

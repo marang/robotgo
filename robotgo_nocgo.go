@@ -952,6 +952,10 @@ func MouseReady() error {
 // Deprecated: use [CloseWaylandInputE] to report cleanup errors.
 func CloseWaylandInput() { _ = CloseRemoteDesktopInput() }
 
+// CloseWaylandCapture releases persistent Wayland capture state when compiled
+// with native CGO Wayland support. It is a no-op in Pure-Go builds.
+func CloseWaylandCapture() {}
+
 func finishNonCGOMouseEvent(err error, extraDelay int) error {
 	if err == nil {
 		MilliSleep(currentMouseDelay() + extraDelay)

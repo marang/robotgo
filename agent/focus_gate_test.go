@@ -326,11 +326,16 @@ func TestAppIdentityFocusGateMatchesAndFailsClosed(t *testing.T) {
 		}
 	})
 
-	t.Run("focus switch before final pre-dispatch verification blocks input", func(t *testing.T) {
+	t.Run("focus switch during precondition recapture before final pre-dispatch verification blocks input", func(t *testing.T) {
 		driver := &fakeDriver{
 			activeAppIDs: []string{"blender", "org.mozilla.firefox"},
 		}
-		policy, err := preparePolicy(appFocusKeyChordPolicy(WindowTarget{AppID: "blender"}))
+		policyInput := appFocusKeyChordPolicy(WindowTarget{AppID: "blender"})
+		policyInput.AllowedOperations = append(policyInput.AllowedOperations, OperationObserve)
+		policyInput.AllowedDisplayIDs = []int{0}
+		policyInput.MaxObservations = 4
+		policyInput.MaxCapturePixels = 100 * 100
+		policy, err := preparePolicy(policyInput)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -340,9 +345,18 @@ func TestAppIdentityFocusGateMatchesAndFailsClosed(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = session.Close() })
 
+		obs, err := session.Observe(t.Context(), ObserveRequest{
+			Capture: &CaptureRegion{DisplayID: 0, X: 0, Y: 0, Width: 10, Height: 10},
+		})
+		if err != nil {
+			t.Fatalf("Observe() error = %v", err)
+		}
+
 		result, execErr := session.Execute(t.Context(), ActionRequest{
-			Operation: OperationKeyChord, Confirmed: true,
-			KeyChord: &KeyChordAction{Key: "c", Modifiers: []KeyModifier{KeyModifierControl}},
+			Operation:    OperationKeyChord,
+			Confirmed:    true,
+			Precondition: &ObservationPrecondition{ObservationID: obs.ObservationID},
+			KeyChord:     &KeyChordAction{Key: "c", Modifiers: []KeyModifier{KeyModifierControl}},
 		})
 		var actionErr *ActionError
 		if !errors.As(execErr, &actionErr) || actionErr.Code != ErrorStaleTarget || result.Status != ActionFailed {
@@ -352,6 +366,79 @@ func TestAppIdentityFocusGateMatchesAndFailsClosed(t *testing.T) {
 			if call.operation == OperationKeyChord && call.text == "" {
 				t.Fatalf("focus race injected key input: %+v", driver.recordedCalls())
 			}
+		}
+	})
+
+	t.Run("deduplicates focus check when no precondition recapture runs", func(t *testing.T) {
+		driver := &fakeDriver{activeAppID: "blender", activeTitle: "Scene - Blender"}
+		policyInput := holdLeasePolicy(WindowTarget{AppID: "blender"})
+		policyInput.AllowedOperations = append(policyInput.AllowedOperations, OperationKeyChord, OperationObserve)
+		policyInput.MaxCapturePixels = 100 * 100
+		policy, err := preparePolicy(policyInput)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session, err := newSession(policy, driver, swayWaylandCapabilities())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = session.Close() })
+		now := time.Unix(500, 0)
+		session.now = func() time.Time { return now }
+
+		if _, err := session.Execute(t.Context(), ActionRequest{
+			Operation: OperationKeyChord, Confirmed: true,
+			KeyChord: &KeyChordAction{Key: "c"},
+		}); err != nil {
+			t.Fatalf("KeyChord() error = %v", err)
+		}
+		if got := driver.activeAppIDCalls; got != 1 {
+			t.Fatalf("KeyChord without precondition ActiveWindowIdentity calls = %d, want 1", got)
+		}
+
+		now = now.Add(time.Second)
+		if _, err := session.Execute(t.Context(), ActionRequest{
+			Operation: OperationMoveRelative, Confirmed: true,
+			MoveRelative: &MoveRelativeAction{DX: 10, DY: -5},
+		}); err != nil {
+			t.Fatalf("MoveRelative() error = %v", err)
+		}
+		if got := driver.activeAppIDCalls; got != 2 {
+			t.Fatalf("MoveRelative without precondition total ActiveWindowIdentity calls = %d, want 2", got)
+		}
+
+		now = now.Add(time.Second)
+		holdRes, err := session.Execute(t.Context(), ActionRequest{
+			Operation: OperationHoldAcquire, Confirmed: true,
+			HoldAcquire: &HoldAcquireAction{Kind: HoldTargetKey, Key: "space", DurationMillis: 1_000},
+		})
+		if err != nil {
+			t.Fatalf("HoldAcquire() error = %v", err)
+		}
+		if got := driver.activeAppIDCalls; got != 3 {
+			t.Fatalf("HoldAcquire without precondition total ActiveWindowIdentity calls = %d, want 3", got)
+		}
+		_, _ = session.Execute(t.Context(), ActionRequest{
+			Operation: OperationHoldRelease, HoldRelease: &HoldReleaseAction{HoldID: holdRes.Hold.HoldID},
+		})
+
+		obs, err := session.Observe(t.Context(), ObserveRequest{
+			Capture: &CaptureRegion{DisplayID: 0, X: 0, Y: 0, Width: 10, Height: 10},
+		})
+		if err != nil {
+			t.Fatalf("Observe() error = %v", err)
+		}
+		now = now.Add(time.Second)
+		if _, err := session.Execute(t.Context(), ActionRequest{
+			Operation:    OperationKeyChord,
+			Confirmed:    true,
+			Precondition: &ObservationPrecondition{ObservationID: obs.ObservationID},
+			KeyChord:     &KeyChordAction{Key: "c"},
+		}); err != nil {
+			t.Fatalf("KeyChord with precondition error = %v", err)
+		}
+		if got := driver.activeAppIDCalls; got != 5 {
+			t.Fatalf("KeyChord with precondition total ActiveWindowIdentity calls = %d, want 5 (+2: preflight + pre-dispatch)", got)
 		}
 	})
 }

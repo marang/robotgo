@@ -347,7 +347,7 @@ func (s *Session) validateRequiredHoldLocked(holdID string) error {
 	return ErrHoldInvalid
 }
 
-func (s *Session) executeHoldAcquire(ctx context.Context, action HoldAcquireAction) (*HoldLease, error) {
+func (s *Session) executeHoldAcquire(ctx context.Context, action HoldAcquireAction, recheckFocus bool) (*HoldLease, error) {
 	if err := s.executionError(ctx); err != nil {
 		return nil, err
 	}
@@ -363,11 +363,13 @@ func (s *Session) executeHoldAcquire(ctx context.Context, action HoldAcquireActi
 	if s.pressedInputIndex(desired) >= 0 {
 		return nil, ErrPolicyDenied
 	}
-	if err := s.verifyActiveFocusGate(ctx, action.TargetAppID); err != nil {
-		return nil, err
-	}
-	if err := s.executionError(ctx); err != nil {
-		return nil, err
+	if recheckFocus {
+		if err := s.verifyActiveFocusGate(ctx, action.TargetAppID); err != nil {
+			return nil, err
+		}
+		if err := s.executionError(ctx); err != nil {
+			return nil, err
+		}
 	}
 
 	holdID, err := newHoldID()

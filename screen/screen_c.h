@@ -18,6 +18,10 @@
 #if defined(IS_LINUX) && defined(ROBOTGO_USE_WAYLAND)
 static inline int wayland_screen_rect(int32_t display_id, int32_t *x,
                                       int32_t *y, int32_t *w, int32_t *h) {
+    if (robotgo_wayland_cached_screen_rect(display_id, x, y, w, h) == 0) {
+        return 0;
+    }
+
     struct wl_display *display = wl_display_connect(NULL);
     if (!display) {
         return -1;
