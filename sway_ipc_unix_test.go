@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -28,7 +29,20 @@ type mockSwayIPCServer struct {
 
 func startMockSwayIPCServer(t testing.TB, payload string) *mockSwayIPCServer {
 	t.Helper()
-	sockPath := filepath.Join(t.TempDir(), "sway-ipc.sock")
+	base := "/tmp"
+	if info, err := os.Stat(base); err != nil || !info.IsDir() {
+		base = ""
+	}
+	dir, err := os.MkdirTemp(base, "rg-*")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = os.RemoveAll(dir)
+		t.Fatalf("chmod socket dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sockPath := filepath.Join(dir, "s.sock")
 	listener, err := net.Listen("unix", sockPath)
 	if err != nil {
 		t.Fatalf("listen unix socket: %v", err)

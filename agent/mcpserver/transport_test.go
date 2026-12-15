@@ -262,8 +262,19 @@ func TestStreamableHTTPGuardsAuthAndFrameEndpoints(t *testing.T) {
 }
 
 func TestServeListenerUnixSocketWarmReconnect(t *testing.T) {
-	dir := t.TempDir()
-	sockPath := filepath.Join(dir, "mcp.sock")
+	base := "/tmp"
+	if info, err := os.Stat(base); err != nil || !info.IsDir() {
+		base = ""
+	}
+	dir, err := os.MkdirTemp(base, "rg-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(dir, "m.sock")
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
 		t.Skipf("unix socket unavailable: %v", err)

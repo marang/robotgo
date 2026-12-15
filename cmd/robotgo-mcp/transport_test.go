@@ -115,11 +115,19 @@ func TestRunStreamableHTTPAndUnixSmoke(t *testing.T) {
 	}
 
 	if runtime.GOOS != "windows" {
-		dir := t.TempDir()
+		base := "/tmp"
+		if info, err := os.Stat(base); err != nil || !info.IsDir() {
+			base = ""
+		}
+		dir, err := os.MkdirTemp(base, "rg-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
 		if err := os.Chmod(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		sock := filepath.Join(dir, "robotgo-mcp.sock")
+		sock := filepath.Join(dir, "m.sock")
 		uCtx, uCancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 		defer uCancel()
 		stderr.Reset()
