@@ -1,10 +1,10 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -29,6 +30,7 @@ const (
 	maxFrameStreamFPS                    = 15
 	defaultFrameStreamQuality            = 70
 	defaultFrameStreamDiff               = 0.002
+	maxConsecutiveSSEBackendErrors       = 3
 )
 
 // StreamableHTTPConfig configures the opt-in local loopback Streamable HTTP
@@ -86,6 +88,52 @@ func (s *Server) ServeListener(ctx context.Context, ln net.Listener) (runErr err
 	}
 }
 
+type rollingFrameTracker struct {
+	mu           sync.Mutex
+	byDisplayID  map[int]string
+	viewSession  ImageViewSession
+	trackerClose bool
+}
+
+func (t *rollingFrameTracker) replace(displayID int, newObsID string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	if t.trackerClose {
+		t.mu.Unlock()
+		if newObsID != "" {
+			_ = t.viewSession.ReleaseObservation(newObsID)
+		}
+		return
+	}
+	prev := t.byDisplayID[displayID]
+	t.byDisplayID[displayID] = newObsID
+	t.mu.Unlock()
+	if prev != "" && prev != newObsID {
+		_ = t.viewSession.ReleaseObservation(prev)
+	}
+}
+
+func (t *rollingFrameTracker) closeAll() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.trackerClose = true
+	ids := make([]string, 0, len(t.byDisplayID))
+	for _, id := range t.byDisplayID {
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	clear(t.byDisplayID)
+	t.mu.Unlock()
+	for _, id := range ids {
+		_ = t.viewSession.ReleaseObservation(id)
+	}
+}
+
 // StreamableHTTPHandler builds an authenticated, loopback-guarded HTTP handler
 // exposing MCP Streamable HTTP on /mcp (and /) plus /healthz. When
 // cfg.EnableFrameStream is explicitly enabled (and the server allows image
@@ -93,7 +141,7 @@ func (s *Server) ServeListener(ctx context.Context, ln net.Listener) (runErr err
 // endpoints on /v1/frame and /v1/frames (SSE).
 //
 // Callers must invoke the returned cleanup function on shutdown to zero the
-// copied bearer token bytes.
+// copied bearer token bytes and release any rolling frame baselines.
 func (s *Server) StreamableHTTPHandler(cfg StreamableHTTPConfig) (http.Handler, func(), error) {
 	if s == nil || s.protocol == nil || s.adapter == nil {
 		return nil, nil, fmt.Errorf("mcpserver: uninitialized server")
@@ -101,18 +149,33 @@ func (s *Server) StreamableHTTPHandler(cfg StreamableHTTPConfig) (http.Handler, 
 	if len(cfg.BearerToken) < MinBearerTokenBytes {
 		return nil, nil, fmt.Errorf("mcpserver: bearer token must be at least %d bytes", MinBearerTokenBytes)
 	}
-	if cfg.EnableFrameStream && !s.allowImageContent {
-		return nil, nil, fmt.Errorf("mcpserver: frame stream requires AllowImageContent")
-	}
+	var frameTracker *rollingFrameTracker
 	if cfg.EnableFrameStream {
-		if _, ok := s.adapter.session.(ImageViewSession); !ok {
+		if !s.allowImageContent {
+			return nil, nil, fmt.Errorf("mcpserver: frame stream requires AllowImageContent")
+		}
+		vs, ok := s.adapter.session.(ImageViewSession)
+		if !ok {
 			return nil, nil, fmt.Errorf("mcpserver: frame stream requires an ImageViewSession")
+		}
+		frameTracker = &rollingFrameTracker{
+			byDisplayID: make(map[int]string),
+			viewSession: vs,
 		}
 	}
 
-	token := append([]byte(nil), cfg.BearerToken...)
+	var (
+		authMu     sync.RWMutex
+		authClosed bool
+		token      = append([]byte(nil), cfg.BearerToken...)
+	)
 	cleanup := func() {
+		authMu.Lock()
+		authClosed = true
 		clear(token)
+		token = nil
+		authMu.Unlock()
+		frameTracker.closeAll()
 	}
 
 	opts := &mcp.StreamableHTTPOptions{
@@ -121,7 +184,7 @@ func (s *Server) StreamableHTTPHandler(cfg StreamableHTTPConfig) (http.Handler, 
 	}
 	if cfg.HTTPOptions != nil {
 		copied := *cfg.HTTPOptions
-		if copied.MaxRequestBodyBytes == 0 {
+		if copied.MaxRequestBodyBytes <= 0 {
 			copied.MaxRequestBodyBytes = defaultHTTPMaxRequestBodyBytes
 		}
 		if copied.SessionTimeout == 0 {
@@ -140,7 +203,7 @@ func (s *Server) StreamableHTTPHandler(cfg StreamableHTTPConfig) (http.Handler, 
 
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", mcpHandler)
-	mux.Handle("/", mcpHandler)
+	mux.Handle("/{$}", mcpHandler)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -157,7 +220,9 @@ func (s *Server) StreamableHTTPHandler(cfg StreamableHTTPConfig) (http.Handler, 
 		}
 	})
 	if cfg.EnableFrameStream {
-		mux.HandleFunc("/v1/frame", s.handleSingleFrameHTTP)
+		mux.HandleFunc("/v1/frame", func(w http.ResponseWriter, r *http.Request) {
+			s.handleSingleFrameHTTP(w, r, frameTracker)
+		})
 		mux.HandleFunc("/v1/frames", s.handleFrameStreamSSE)
 	}
 
@@ -165,8 +230,8 @@ func (s *Server) StreamableHTTPHandler(cfg StreamableHTTPConfig) (http.Handler, 
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 
-		// Reject all browser cross-origin requests unconditionally.
-		if r.Header.Get("Origin") != "" {
+		// Reject all browser Origin headers unconditionally (including empty Origin).
+		if len(r.Header["Origin"]) > 0 {
 			http.Error(w, "origin header forbidden", http.StatusForbidden)
 			return
 		}
@@ -174,7 +239,15 @@ func (s *Server) StreamableHTTPHandler(cfg StreamableHTTPConfig) (http.Handler, 
 			http.Error(w, "non-loopback host forbidden", http.StatusForbidden)
 			return
 		}
-		if !validBearerAuthorization(r.Header.Get("Authorization"), token) {
+		authMu.RLock()
+		if authClosed || len(token) == 0 {
+			authMu.RUnlock()
+			http.Error(w, "server closed", http.StatusServiceUnavailable)
+			return
+		}
+		authed := validBearerAuthorization(r.Header.Get("Authorization"), token)
+		authMu.RUnlock()
+		if !authed {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="robotgo-mcp"`)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -280,7 +353,27 @@ func parseFrameQueryParams(r *http.Request) (frameQueryParams, error) {
 	return params, nil
 }
 
-func (s *Server) handleSingleFrameHTTP(w http.ResponseWriter, r *http.Request) {
+func httpStatusForToolError(toolErr *ToolError) int {
+	if toolErr == nil {
+		return http.StatusInternalServerError
+	}
+	switch toolErr.Code {
+	case agent.ErrorInvalidInput:
+		return http.StatusBadRequest
+	case agent.ErrorPolicyDenied:
+		return http.StatusForbidden
+	case agent.ErrorUnsupported:
+		return http.StatusNotImplemented
+	case agent.ErrorSessionClosed:
+		return http.StatusServiceUnavailable
+	case agent.ErrorTimedOut:
+		return http.StatusGatewayTimeout
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
+func (s *Server) handleSingleFrameHTTP(w http.ResponseWriter, r *http.Request, tracker *rollingFrameTracker) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -301,7 +394,9 @@ func (s *Server) handleSingleFrameHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	displayID := params.displayID
-	retain := params.ifChanged != ""
+	// Retain a single rolling baseline per display so subsequent
+	// if_changed_since polls hit and previous baselines are immediately zeroed.
+	retain := true
 	req := agent.ViewRequest{
 		FullDisplayID:     &displayID,
 		Format:            agent.ViewFormatJPEG,
@@ -317,21 +412,13 @@ func (s *Server) handleSingleFrameHTTP(w http.ResponseWriter, r *http.Request) {
 	view, err := viewSession.View(r.Context(), req)
 	if err != nil {
 		if view != nil {
+			if !view.Metadata.Unchanged && view.Metadata.ObservationID != "" {
+				_ = viewSession.ReleaseObservation(view.Metadata.ObservationID)
+			}
 			_ = view.Close()
 		}
-		toolErr := safeToolError(err)
-		status := http.StatusInternalServerError
-		switch toolErr.Code {
-		case agent.ErrorInvalidInput:
-			status = http.StatusBadRequest
-		case agent.ErrorPolicyDenied:
-			status = http.StatusForbidden
-		case agent.ErrorSessionClosed:
-			status = http.StatusServiceUnavailable
-		case agent.ErrorTimedOut:
-			status = http.StatusGatewayTimeout
-		}
-		http.Error(w, toolErr.Message, status)
+		te := safeToolError(err)
+		http.Error(w, te.Message, httpStatusForToolError(te))
 		return
 	}
 	defer func() { _ = view.Close() }()
@@ -342,10 +429,12 @@ func (s *Server) handleSingleFrameHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := view.TakeBytes()
 	if err != nil {
+		_ = viewSession.ReleaseObservation(view.Metadata.ObservationID)
 		http.Error(w, "failed to extract frame bytes", http.StatusInternalServerError)
 		return
 	}
 	defer clear(data)
+	tracker.replace(displayID, view.Metadata.ObservationID)
 	w.Header().Set("Content-Type", view.Metadata.MIMEType)
 	w.Header().Set("X-RobotGo-Observation-ID", view.Metadata.ObservationID)
 	w.Header().Set("X-RobotGo-Width", strconv.Itoa(view.Metadata.Width))
@@ -354,12 +443,32 @@ func (s *Server) handleSingleFrameHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-type sseFramePayload struct {
-	ObservationID string `json:"observation_id"`
-	Width         int    `json:"width"`
-	Height        int    `json:"height"`
-	MIMEType      string `json:"mime_type"`
-	DataBase64    string `json:"data_base64"`
+func writeSSEFrameEvent(w http.ResponseWriter, meta agent.ViewMetadata, jpegBytes []byte) error {
+	// Format the SSE JSON event directly into a mutable byte buffer so the
+	// base64 desktop image never becomes an unzeroable immutable Go string.
+	b64Len := base64.StdEncoding.EncodedLen(len(jpegBytes))
+	var buf bytes.Buffer
+	buf.Grow(b64Len + 192)
+	defer func() {
+		clear(buf.Bytes())
+		buf.Reset()
+	}()
+	buf.WriteString("event: frame\ndata: {\"observation_id\":")
+	buf.WriteString(strconv.Quote(meta.ObservationID))
+	buf.WriteString(",\"width\":")
+	buf.WriteString(strconv.Itoa(meta.Width))
+	buf.WriteString(",\"height\":")
+	buf.WriteString(strconv.Itoa(meta.Height))
+	buf.WriteString(",\"mime_type\":")
+	buf.WriteString(strconv.Quote(meta.MIMEType))
+	buf.WriteString(",\"data_base64\":\"")
+	b64 := make([]byte, b64Len)
+	defer clear(b64)
+	base64.StdEncoding.Encode(b64, jpegBytes)
+	buf.Write(b64)
+	buf.WriteString("\"}\n\n")
+	_, err := w.Write(buf.Bytes())
+	return err
 }
 
 func (s *Server) handleFrameStreamSSE(w http.ResponseWriter, r *http.Request) {
@@ -388,23 +497,17 @@ func (s *Server) handleFrameStreamSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	flusher.Flush()
-
 	ctx := r.Context()
 	interval := time.Second / time.Duration(params.fps)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
 	lastObsID := ""
 	defer func() {
 		if lastObsID != "" {
 			_ = viewSession.ReleaseObservation(lastObsID)
 		}
 	}()
+
+	headersSent := false
+	consecutiveErrors := 0
 
 	emitOnce := func() bool {
 		displayID := params.displayID
@@ -424,17 +527,35 @@ func (s *Server) handleFrameStreamSSE(w http.ResponseWriter, r *http.Request) {
 		view, err := viewSession.View(ctx, req)
 		if err != nil {
 			if view != nil {
+				if !view.Metadata.Unchanged && view.Metadata.ObservationID != "" {
+					_ = viewSession.ReleaseObservation(view.Metadata.ObservationID)
+				}
 				_ = view.Close()
 			}
-			var actionErr *agent.ActionError
-			if errors.As(err, &actionErr) && actionErr.Code == agent.ErrorPolicyDenied {
-				// Rate-limit or quota hit: stop stream gracefully.
+			te := safeToolError(err)
+			if !headersSent {
+				http.Error(w, te.Message, httpStatusForToolError(te))
 				return false
 			}
-			return ctx.Err() == nil && !errors.Is(err, agent.ErrSessionClosed)
+			switch te.Code {
+			case agent.ErrorPolicyDenied, agent.ErrorInvalidInput, agent.ErrorUnsupported, agent.ErrorSessionClosed:
+				return false
+			}
+			consecutiveErrors++
+			return ctx.Err() == nil && consecutiveErrors < maxConsecutiveSSEBackendErrors
 		}
 		defer func() { _ = view.Close() }()
+		consecutiveErrors = 0
+
+		if !headersSent {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("Connection", "keep-alive")
+			w.Header().Set("X-Accel-Buffering", "no")
+			w.WriteHeader(http.StatusOK)
+			headersSent = true
+		}
 		if view.Metadata.Unchanged {
+			flusher.Flush()
 			return true
 		}
 		data, err := view.TakeBytes()
@@ -442,33 +563,16 @@ func (s *Server) handleFrameStreamSSE(w http.ResponseWriter, r *http.Request) {
 			_ = viewSession.ReleaseObservation(view.Metadata.ObservationID)
 			return false
 		}
-		encoded := make([]byte, base64.StdEncoding.EncodedLen(len(data)))
-		base64.StdEncoding.Encode(encoded, data)
+		writeErr := writeSSEFrameEvent(w, view.Metadata, data)
 		clear(data)
-
-		payload := sseFramePayload{
-			ObservationID: view.Metadata.ObservationID,
-			Width:         view.Metadata.Width,
-			Height:        view.Metadata.Height,
-			MIMEType:      view.Metadata.MIMEType,
-			DataBase64:    string(encoded),
-		}
-		clear(encoded)
-		rawJSON, err := json.Marshal(payload)
-		if err != nil {
+		if writeErr != nil {
 			_ = viewSession.ReleaseObservation(view.Metadata.ObservationID)
 			return false
 		}
-		defer clear(rawJSON)
-
 		if lastObsID != "" && lastObsID != view.Metadata.ObservationID {
 			_ = viewSession.ReleaseObservation(lastObsID)
 		}
 		lastObsID = view.Metadata.ObservationID
-
-		if _, err := fmt.Fprintf(w, "event: frame\ndata: %s\n\n", rawJSON); err != nil {
-			return false
-		}
 		flusher.Flush()
 		return true
 	}
@@ -476,14 +580,17 @@ func (s *Server) handleFrameStreamSSE(w http.ResponseWriter, r *http.Request) {
 	if !emitOnce() {
 		return
 	}
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			if !emitOnce() {
 				return
 			}
+			timer.Reset(interval)
 		}
 	}
 }

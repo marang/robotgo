@@ -10,12 +10,14 @@ go test -race -count=3 -timeout=2m ./agent -run '^TestBishopRaceStress$' -v
 
 echo "=== 2) Project Bishop core latency benchmarks ==="
 go test -run='^$' -bench='^BenchmarkSwayIPCActiveWindowIdentity$' -benchmem .
-go test -run='^$' -bench='^Benchmark(DamageRingLatestSnapshot1080p|SessionViewIfChangedSince1080p|SessionView1080pTo540pJPEG)$' -benchmem ./agent
+go test -run='^$' -bench='^Benchmark(DamageRingLatestSnapshot1080p|SessionView1080pIfChangedSince|SessionView1080pTo540pJPEG)$' -benchmem ./agent
 
 if command -v xvfb-run >/dev/null 2>&1; then
   echo "=== 3) Live X11 (Xvfb, WAYLAND_DISPLAY unset) Bishop E2E ==="
   xvfb-run -a -s "-screen 0 1280x720x24 -nolisten tcp -noreset" \
-    env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE \
+    env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u SWAYSOCK -u I3SOCK \
+      -u HYPRLAND_INSTANCE_SIGNATURE -u XDG_SESSION_TYPE -u XDG_SESSION_DESKTOP \
+      -u AT_SPI_BUS_ADDRESS -u ROBOTGO_FORCE_PORTAL -u ROBOTGO_WAYLAND_BACKEND \
     ROBOTGO_REQUIRE_BISHOP_X11_E2E=1 \
     go test -race -tags x11integration -run '^TestBishopX11LiveE2E$' -count=1 -timeout=45s -v ./agent
 else
@@ -30,16 +32,25 @@ if command -v sway >/dev/null 2>&1; then
   cleanup() {
     if [[ -n "$sway_pid" ]] && kill -0 "$sway_pid" 2>/dev/null; then
       kill -TERM "$sway_pid" 2>/dev/null || true
+      for _ in $(seq 1 25); do
+        kill -0 "$sway_pid" 2>/dev/null || break
+        sleep 0.1
+      done
+      if kill -0 "$sway_pid" 2>/dev/null; then
+        kill -KILL "$sway_pid" 2>/dev/null || true
+      fi
       wait "$sway_pid" 2>/dev/null || true
     fi
     rm -rf -- "$rt_dir"
   }
-  trap cleanup EXIT INT TERM
+  trap 'cleanup; exit 130' INT
+  trap 'cleanup; exit 143' TERM
+  trap cleanup EXIT
 
   cat >"$rt_dir/sway.conf" <<'EOF'
 xwayland disable
 output HEADLESS-1 mode 1280x720@60Hz scale 1
-exec sh -c 'printf "%s\n%s\n" "$WAYLAND_DISPLAY" "$SWAYSOCK" > "$XDG_RUNTIME_DIR/ready"'
+exec sh -c 'printf "%s\n%s\n" "$WAYLAND_DISPLAY" "$SWAYSOCK" > "$XDG_RUNTIME_DIR/ready.tmp" && mv -f "$XDG_RUNTIME_DIR/ready.tmp" "$XDG_RUNTIME_DIR/ready"'
 EOF
   env -i \
     PATH="$PATH" \
@@ -64,7 +75,9 @@ EOF
     IFS= read -r sway_sock
   } <"$rt_dir/ready"
 
-  env -u DISPLAY -u WAYLAND_SOCKET -u I3SOCK -u XAUTHORITY -u DBUS_SESSION_BUS_ADDRESS \
+  env -u DISPLAY -u WAYLAND_SOCKET -u I3SOCK -u HYPRLAND_INSTANCE_SIGNATURE \
+    -u XAUTHORITY -u DBUS_SESSION_BUS_ADDRESS -u AT_SPI_BUS_ADDRESS \
+    -u ROBOTGO_FORCE_PORTAL -u ROBOTGO_WAYLAND_BACKEND -u XDG_SESSION_DESKTOP \
     XDG_RUNTIME_DIR="$rt_dir" \
     WAYLAND_DISPLAY="$wl_disp" \
     SWAYSOCK="$sway_sock" \

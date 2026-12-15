@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/textproto"
 	"net/url"
@@ -72,9 +73,22 @@ func newVisualProvider(opts visualProviderOptions, policy agent.Policy, allowIma
 			endpoint = defaultTypeSafeEndpoint
 		}
 		parsedURL, err := url.Parse(endpoint)
-		if err != nil || (parsedURL.Scheme != "https" && parsedURL.Scheme != "http") || parsedURL.Host == "" {
+		if err != nil || parsedURL.Host == "" {
 			clear(key)
 			return nil, func() {}, fmt.Errorf("invalid -typesafe-endpoint %q", endpoint)
+		}
+		switch parsedURL.Scheme {
+		case "https":
+		case "http":
+			host := parsedURL.Hostname()
+			ip := net.ParseIP(host)
+			if !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
+				clear(key)
+				return nil, func() {}, fmt.Errorf("refusing plaintext http:// -typesafe-endpoint for non-loopback host %q (https:// required)", host)
+			}
+		default:
+			clear(key)
+			return nil, func() {}, fmt.Errorf("invalid -typesafe-endpoint scheme %q (expected https)", parsedURL.Scheme)
 		}
 		model := opts.typeSafeModel
 		if model == "" {
@@ -87,8 +101,13 @@ func newVisualProvider(opts visualProviderOptions, policy agent.Policy, allowIma
 		p := &typeSafeVisualProvider{
 			endpoint: endpoint,
 			model:    model,
-			client:   &http.Client{Timeout: time.Duration(timeoutMS) * time.Millisecond},
-			apiKey:   key,
+			client: &http.Client{
+				Timeout: time.Duration(timeoutMS) * time.Millisecond,
+				CheckRedirect: func(*http.Request, []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
+			},
+			apiKey: key,
 		}
 		return p, p.Close, nil
 	default:
@@ -111,17 +130,7 @@ func loadSecretFromEnvOrFile(envName, filePath, label string) ([]byte, error) {
 		if filePath == policyStdinPath {
 			return nil, fmt.Errorf("%s file cannot be stdin (-)", label)
 		}
-		lstat, err := os.Lstat(filePath)
-		if err != nil {
-			return nil, fmt.Errorf("inspect %s file: %w", label, err)
-		}
-		if lstat.Mode()&os.ModeSymlink != 0 || !lstat.Mode().IsRegular() {
-			return nil, fmt.Errorf("%s file must be a regular non-symlink file", label)
-		}
-		if err := verifyPrivateFileMode(lstat); err != nil {
-			return nil, fmt.Errorf("%s file permissions: %w", label, err)
-		}
-		f, err := os.Open(filePath)
+		f, err := openPrivateSecretFile(filePath)
 		if err != nil {
 			return nil, fmt.Errorf("open %s file: %w", label, err)
 		}
@@ -156,6 +165,9 @@ func (p *typeSafeVisualProvider) Close() {
 	p.apiKey = nil
 	p.closed = true
 	p.mu.Unlock()
+	if p.client != nil {
+		p.client.CloseIdleConnections()
+	}
 }
 
 type typeSafeAsset struct {
@@ -244,6 +256,7 @@ func (p *typeSafeVisualProvider) JudgeVisual(
 	}
 
 	var body bytes.Buffer
+	body.Grow(len(reqJSON) + len(imageJPEG) + 1024)
 	defer func() {
 		clear(body.Bytes())
 		body.Reset()

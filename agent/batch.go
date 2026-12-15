@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	robotgo "go.izoone.com/robotgo"
 )
 
 const (
@@ -614,28 +616,49 @@ func (s *Session) runBatch(ctx context.Context, request BatchRequest, dryRun boo
 				return failBatch(idx, ActionFailed, actionErr)
 			}
 			retain := true
+			viewFormat := ViewFormatPNG
+			if _, ok := s.policy.allowViewFormat[ViewFormatJPEG]; ok {
+				viewFormat = ViewFormatJPEG
+			}
 			viewReq := ViewRequest{
 				Region:                  guard.Region,
 				FullDisplayID:           guard.FullDisplayID,
 				Confirmed:               guard.Confirmed,
-				Format:                  ViewFormatJPEG,
+				Format:                  viewFormat,
 				RetainObservation:       &retain,
 				RequireFreshAfterAction: true,
+			}
+			if _, allowed := s.policy.allowOperation[OperationJudgeVisual]; !allowed {
+				actionErr := analysisError(OperationJudgeVisual, ErrorPolicyDenied, "agent policy denied desktop.judge-visual", ErrPolicyDenied)
+				result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
+				return failBatch(idx, ActionFailed, actionErr)
+			}
+			if _, required := s.policy.requireConfirmation[OperationJudgeVisual]; required && !guard.Confirmed {
+				actionErr := analysisError(OperationJudgeVisual, ErrorPolicyDenied, "agent policy requires desktop.judge-visual confirmation", ErrPolicyDenied)
+				result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
+				return failBatch(idx, ActionFailed, actionErr)
+			}
+			if !s.policy.AllowFullViewAnalysis {
+				actionErr := analysisError(OperationJudgeVisual, ErrorPolicyDenied, "agent policy denied full-view visual judgment", ErrPolicyDenied)
+				result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
+				return failBatch(idx, ActionFailed, actionErr)
+			}
+			if guard.Region != nil {
+				if err := validateCaptureRegion(*guard.Region, s.policy.MaxAnalysisPixels); err != nil {
+					actionErr := analysisError(OperationJudgeVisual, ErrorPolicyDenied, "visual guard region exceeds max analysis pixels", ErrPolicyDenied)
+					result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
+					return failBatch(idx, ActionFailed, actionErr)
+				}
+			}
+			if s.visualJudgment == nil {
+				actionErr := analysisError(OperationJudgeVisual, ErrorUnsupported, "no visual judgment provider is configured", robotgo.ErrNotSupported)
+				result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
+				return failBatch(idx, ActionFailed, actionErr)
 			}
 			if dryRun {
 				if err := s.authorizeView(viewReq); err != nil {
 					result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: extractActionError(err)})
 					return failBatch(idx, ActionFailed, err)
-				}
-				if _, allowed := s.policy.allowOperation[OperationJudgeVisual]; !allowed {
-					actionErr := analysisError(OperationJudgeVisual, ErrorPolicyDenied, "agent policy denied desktop.judge-visual", ErrPolicyDenied)
-					result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
-					return failBatch(idx, ActionFailed, actionErr)
-				}
-				if s.visualJudgment == nil {
-					actionErr := analysisError(OperationJudgeVisual, ErrorUnsupported, "no visual judgment provider is configured", nil)
-					result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
-					return failBatch(idx, ActionFailed, actionErr)
 				}
 				planned := VisualJudgmentResult{
 					SchemaVersion: VisualJudgmentSchemaVersion,
@@ -647,17 +670,31 @@ func (s *Session) runBatch(ctx context.Context, request BatchRequest, dryRun boo
 				result.Steps = append(result.Steps, BatchStepResult{Index: idx, VisualGuard: &planned})
 				continue
 			}
-			guardView, err := s.viewWithActionGateHeld(ctx, viewReq)
+			guardCtx, guardCancel := context.WithCancel(ctx)
+			stopInterruptWatch := make(chan struct{})
+			go func() {
+				select {
+				case <-interruptCh:
+					guardCancel()
+				case <-stopInterruptWatch:
+				}
+			}()
+			guardView, err := s.viewWithActionGateHeld(guardCtx, viewReq)
 			if err != nil {
+				close(stopInterruptWatch)
+				guardCancel()
 				if guardView != nil {
 					_ = guardView.Close()
+				}
+				if s.ctx.Err() == nil && s.checkInterrupted(startGen) != nil {
+					err = analysisError(OperationJudgeVisual, ErrorInterrupted, "agent operation interrupted", ErrInterrupted)
 				}
 				result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: extractActionError(err)})
 				return failBatch(idx, ActionFailed, err)
 			}
 			obsID := guardView.Metadata.ObservationID
 			_ = guardView.Close()
-			judgeRes, err := s.judgeVisualCore(ctx, VisualJudgmentRequest{
+			judgeRes, err := s.judgeVisualCore(guardCtx, VisualJudgmentRequest{
 				ObservationID: obsID,
 				Questions:     guard.Questions,
 				Confirmed:     guard.Confirmed,
@@ -667,9 +704,15 @@ func (s *Session) runBatch(ctx context.Context, request BatchRequest, dryRun boo
 				ObservationID: obsID,
 				Untrusted:     true,
 			})
+			close(stopInterruptWatch)
+			guardCancel()
 			_ = s.ReleaseObservation(obsID)
+			judgeRes.EvidenceID = ""
 			stepResult := BatchStepResult{Index: idx, VisualGuard: &judgeRes}
 			if err != nil {
+				if s.ctx.Err() == nil && s.checkInterrupted(startGen) != nil {
+					err = analysisError(OperationJudgeVisual, ErrorInterrupted, "agent operation interrupted", ErrInterrupted)
+				}
 				stepResult.Error = extractActionError(err)
 				result.Steps = append(result.Steps, stepResult)
 				return failBatch(idx, ActionFailed, err)

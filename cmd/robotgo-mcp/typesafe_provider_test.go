@@ -60,6 +60,15 @@ func TestTypeSafeVisualProviderHermeticMultipartContract(t *testing.T) {
 		AllowedOperations: []agent.Operation{agent.OperationView, agent.OperationJudgeVisual},
 	}
 
+	// Must fail closed on non-loopback plaintext http:// endpoint.
+	if _, _, err := newVisualProvider(visualProviderOptions{
+		provider:       visualProviderTypeSafe,
+		typeSafeKeyEnv: "TEST_TYPESAFE_KEY",
+		typeSafeURL:    "http://api.typesafe.ai/v1/systemone",
+	}, policy, true); err == nil {
+		t.Fatal("expected plaintext http:// non-loopback endpoint to fail")
+	}
+
 	// Must fail closed without -allow-image-content.
 	if _, _, err := newVisualProvider(visualProviderOptions{
 		provider:       visualProviderTypeSafe,

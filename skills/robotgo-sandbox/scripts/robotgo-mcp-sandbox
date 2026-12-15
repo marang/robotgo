@@ -269,6 +269,7 @@ main() {
   local build_repo=""
   local build_output="${ROBOTGO_MCP_INSTALL_PATH:-$HOME/.local/bin/robotgo-mcp}"
   local -a extra_mcp_args=()
+  local http_token_fd=""
 
   while (( $# > 0 )); do
     case "$1" in
@@ -359,10 +360,15 @@ main() {
       --http-token-fd)
         shift
         (( $# > 0 )) || die "--http-token-fd requires a descriptor"
+        [[ "$1" =~ ^[1-9][0-9]*$ ]] && (( 10#$1 >= 3 )) || die "--http-token-fd must be an integer >= 3"
+        http_token_fd="$1"
         extra_mcp_args+=(-http-token-fd "$1")
         ;;
       --http-token-fd=*)
-        extra_mcp_args+=(-http-token-fd "${1#--http-token-fd=}")
+        local fd_val="${1#--http-token-fd=}"
+        [[ "$fd_val" =~ ^[1-9][0-9]*$ ]] && (( 10#$fd_val >= 3 )) || die "--http-token-fd must be an integer >= 3"
+        http_token_fd="$fd_val"
+        extra_mcp_args+=(-http-token-fd "$fd_val")
         ;;
       --enable-frame-stream)
         extra_mcp_args+=(-enable-frame-stream)
@@ -417,14 +423,28 @@ main() {
 
   # Ensure isolated headless Sway is live BEFORE exec'ing robotgo-mcp so
   # agent.NewSession captures the isolated Wayland backend in its startup catalog.
-  # Close stdin (</dev/null) and keep stdout untouched for MCP stdio JSON-RPC frames.
-  if ! ROBOTGO_SANDBOX_RUNTIME_DIR="$sandbox_runtime_dir" "$sandbox_bin" status --quiet </dev/null >/dev/null 2>&1; then
+  # Close stdin (</dev/null), keep stdout untouched for MCP stdio JSON-RPC frames,
+  # and never leak any --http-token-fd into the background sway daemon.
+  local sandbox_running=0
+  if (
+    if [[ -n "$http_token_fd" ]]; then
+      eval "exec ${http_token_fd}>&-" 2>/dev/null || true
+    fi
+    ROBOTGO_SANDBOX_RUNTIME_DIR="$sandbox_runtime_dir" "$sandbox_bin" status --quiet </dev/null >/dev/null 2>&1
+  ); then
+    sandbox_running=1
+  fi
+  if (( sandbox_running == 0 )); then
     local -a start_args=(start)
     if [[ -n "$mode_override" ]]; then
       start_args+=("--mode=$mode_override")
     fi
-    ROBOTGO_SANDBOX_RUNTIME_DIR="$sandbox_runtime_dir" "$sandbox_bin" "${start_args[@]}" </dev/null >&2 \
-      || die "failed to start isolated headless Sway sandbox"
+    (
+      if [[ -n "$http_token_fd" ]]; then
+        eval "exec ${http_token_fd}>&-" 2>/dev/null || true
+      fi
+      ROBOTGO_SANDBOX_RUNTIME_DIR="$sandbox_runtime_dir" "$sandbox_bin" "${start_args[@]}" </dev/null >&2
+    ) || die "failed to start isolated headless Sway sandbox"
   fi
 
   local wayland_sock="$sandbox_runtime_dir/$WAYLAND_SOCKET_NAME"

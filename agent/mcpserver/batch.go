@@ -85,7 +85,16 @@ func (s *Server) batch(ctx context.Context, req *mcp.CallToolRequest, input Batc
 			Code: agent.ErrorUnsupported, Message: "compound batch execution is unsupported",
 		}}, nil
 	}
-	if input.Request.TrailingView != nil && !s.allowImageContent {
+	needsImageContent := input.Request.TrailingView != nil
+	if !needsImageContent {
+		for _, step := range input.Request.Steps {
+			if step.VisualGuard != nil {
+				needsImageContent = true
+				break
+			}
+		}
+	}
+	if needsImageContent && !s.allowImageContent {
 		return errorResult(), BatchOutput{Error: &ToolError{
 			Code: agent.ErrorPolicyDenied, Message: "image content is disabled for this MCP server",
 		}}, nil

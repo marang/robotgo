@@ -245,7 +245,13 @@ func TestStreamableHTTPGuardsAuthAndFrameEndpoints(t *testing.T) {
 	if dataLine == "" {
 		t.Fatal("expected at least one SSE frame event")
 	}
-	var payload sseFramePayload
+	var payload struct {
+		ObservationID string `json:"observation_id"`
+		Width         int    `json:"width"`
+		Height        int    `json:"height"`
+		MIMEType      string `json:"mime_type"`
+		DataBase64    string `json:"data_base64"`
+	}
 	if err := json.Unmarshal([]byte(dataLine), &payload); err != nil {
 		t.Fatalf("invalid SSE payload JSON: %v", err)
 	}

@@ -82,20 +82,7 @@ func loadHTTPBearerToken(opts transportOptions) ([]byte, error) {
 		if opts.httpTokenFile == policyStdinPath {
 			return nil, fmt.Errorf("bearer token file cannot be stdin (-)")
 		}
-		lstat, err := os.Lstat(opts.httpTokenFile)
-		if err != nil {
-			return nil, fmt.Errorf("inspect bearer token file: %w", err)
-		}
-		if lstat.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("refusing symlink as bearer token file")
-		}
-		if !lstat.Mode().IsRegular() {
-			return nil, fmt.Errorf("bearer token file must be a regular file")
-		}
-		if err := verifyPrivateFileMode(lstat); err != nil {
-			return nil, fmt.Errorf("bearer token file permissions: %w", err)
-		}
-		f, err := os.Open(opts.httpTokenFile)
+		f, err := openPrivateSecretFile(opts.httpTokenFile)
 		if err != nil {
 			return nil, fmt.Errorf("open bearer token file: %w", err)
 		}
@@ -177,6 +164,19 @@ func validateTransportOptions(opts transportOptions, policy agent.Policy, allowI
 		if err := validateLoopbackListenAddr(opts.httpListen); err != nil {
 			return err
 		}
+		sources := 0
+		if opts.httpTokenEnv != "" {
+			sources++
+		}
+		if opts.httpTokenFile != "" {
+			sources++
+		}
+		if opts.httpTokenFD >= 0 {
+			sources++
+		}
+		if sources != 1 {
+			return fmt.Errorf("-transport=http requires exactly one bearer token source (-http-token-env, -http-token-file, or -http-token-fd)")
+		}
 		if opts.enableFrameStream {
 			if !allowImageContent {
 				return fmt.Errorf("-enable-frame-stream requires -allow-image-content")
@@ -197,6 +197,10 @@ func serveStreamableHTTP(
 	server *mcpserver.Server,
 	opts transportOptions,
 ) (returnErr error) {
+	defer func() {
+		returnErr = errors.Join(returnErr, server.Close())
+	}()
+
 	token, err := loadHTTPBearerToken(opts)
 	if err != nil {
 		return err
@@ -211,21 +215,22 @@ func serveStreamableHTTP(
 		return err
 	}
 	defer cleanupToken()
-	defer func() {
-		returnErr = errors.Join(returnErr, server.Close())
-	}()
 
 	ln, err := net.Listen("tcp", opts.httpListen)
 	if err != nil {
 		return fmt.Errorf("listen loopback HTTP %q: %w", opts.httpListen, err)
 	}
 	defer func() { _ = ln.Close() }()
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); !ok || !tcpAddr.IP.IsLoopback() {
+		return fmt.Errorf("refusing non-loopback bound address %q", ln.Addr().String())
+	}
 
 	_, _ = fmt.Fprintf(stderr, "robotgo-mcp: serving authenticated loopback Streamable HTTP on http://%s/mcp\n", ln.Addr().String())
 
 	httpServer := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 	errCh := make(chan error, 1)
 	go func() {
@@ -236,7 +241,9 @@ func serveStreamableHTTP(
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = httpServer.Shutdown(shutdownCtx)
+		if err := httpServer.Shutdown(shutdownCtx); err != nil {
+			_ = httpServer.Close()
+		}
 		<-errCh
 		return ctx.Err()
 	case serveErr := <-errCh:

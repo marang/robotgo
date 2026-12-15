@@ -4,12 +4,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"go.izoone.com/robotgo/agent/mcpserver"
 )
@@ -24,6 +26,30 @@ func verifyPrivateFileMode(info os.FileInfo) error {
 		}
 	}
 	return nil
+}
+
+// openPrivateSecretFile opens a secret file without following symlinks and
+// validates its regular-file type, ownership, and mode 0600 on the open FD
+// (preventing Lstat->Open TOCTOU races).
+func openPrivateSecretFile(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("secret file must be a regular file")
+	}
+	if err := verifyPrivateFileMode(info); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 func verifyPrivateDir(dir string) error {
@@ -53,7 +79,14 @@ func serveUnixSocket(
 	stderr io.Writer,
 	server *mcpserver.Server,
 	socketPath string,
-) error {
+) (returnErr error) {
+	startedServing := false
+	defer func() {
+		if !startedServing {
+			returnErr = errors.Join(returnErr, server.Close())
+		}
+	}()
+
 	parent := filepath.Dir(socketPath)
 	if _, err := os.Lstat(parent); os.IsNotExist(err) {
 		if mkErr := os.MkdirAll(parent, 0o700); mkErr != nil {
@@ -67,6 +100,11 @@ func serveUnixSocket(
 		if existing.Mode()&os.ModeSocket == 0 {
 			return fmt.Errorf("refusing to overwrite non-socket path %q", socketPath)
 		}
+		// Probe whether another live daemon already owns this socket before unlinking.
+		if probeConn, dialErr := net.DialTimeout("unix", socketPath, 200*time.Millisecond); dialErr == nil {
+			_ = probeConn.Close()
+			return fmt.Errorf("refusing to clobber active unix socket %q", socketPath)
+		}
 		if rmErr := os.Remove(socketPath); rmErr != nil {
 			return fmt.Errorf("remove stale unix socket: %w", rmErr)
 		}
@@ -74,7 +112,11 @@ func serveUnixSocket(
 		return fmt.Errorf("inspect unix socket path: %w", err)
 	}
 
+	// Restrict umask around bind so the socket is created mode 0600 atomically
+	// inside the verified mode-0700 parent directory.
+	prevMask := syscall.Umask(0o177)
 	ln, err := net.Listen("unix", socketPath)
+	syscall.Umask(prevMask)
 	if err != nil {
 		return fmt.Errorf("listen unix socket %q: %w", socketPath, err)
 	}
@@ -87,5 +129,6 @@ func serveUnixSocket(
 	}
 
 	_, _ = fmt.Fprintf(stderr, "robotgo-mcp: serving MCP over private unix socket %s (mode 0600)\n", socketPath)
+	startedServing = true
 	return server.ServeListener(ctx, ln)
 }

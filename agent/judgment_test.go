@@ -46,6 +46,7 @@ func visualJudgmentTestPolicy() Policy {
 	p := damageTestPolicy()
 	p.EnableDamageRing = false
 	p.AllowedOperations = append(p.AllowedOperations, OperationJudgeVisual)
+	p.AllowFullViewAnalysis = true
 	p.MaxAnalysisPixels = 200 * 200
 	p.MaxAnalyses = 20
 	p.MaxConcurrentAnalyses = 1
@@ -189,8 +190,9 @@ func TestJudgeVisualBatchedNoulChoiceBoxPresenceGuardAndBatchVisualGuard(t *test
 	if popupAns.Found || popupAns.Box != nil || popupAns.Passed {
 		t.Fatalf("expected absent popup_close box to be ignored, got %+v", popupAns)
 	}
-	if res.EvidenceID == "" {
-		t.Fatal("expected found box to be recorded as TargetEvidenceSourceVisual")
+	// EvidenceID must be empty when AllowedTargetEvidenceSources is not configured (fail closed!).
+	if res.EvidenceID != "" {
+		t.Fatalf("expected empty EvidenceID when target evidence policy is unconfigured, got %q", res.EvidenceID)
 	}
 
 	// Test BatchVisualGuard: fails fast when Noul probability < MinConfidence.

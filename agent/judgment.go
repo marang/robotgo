@@ -266,7 +266,7 @@ func (s *Session) judgeVisualCore(ctx context.Context, request VisualJudgmentReq
 	}
 
 	record, ok := s.observation(request.ObservationID)
-	if !ok || !record.hasCapture || record.source != OperationView {
+	if !ok || !record.hasCapture || record.source != OperationView || record.capture == nil || !record.capture.usable() {
 		return result, analysisError(OperationJudgeVisual, ErrorStaleTarget, "visual judgment requires a live desktop.view observation", ErrStaleTarget)
 	}
 	targetRegion := record.region
@@ -276,10 +276,13 @@ func (s *Session) judgeVisualCore(ctx context.Context, request VisualJudgmentReq
 			return result, analysisError(OperationJudgeVisual, ErrorInvalidInput, "invalid visual judgment region", err)
 		}
 		if !captureRegionContains(record.region, targetRegion) {
-			return result, analysisError(OperationJudgeVisual, ErrorInvalidInput, "visual judgment region must lie within the observation", nil)
+			return result, analysisError(OperationJudgeVisual, ErrorPolicyDenied, "visual judgment region must lie within the observation", ErrPolicyDenied)
 		}
 	} else if err := validateCaptureRegion(targetRegion, s.policy.MaxAnalysisPixels); err != nil {
 		return result, analysisError(OperationJudgeVisual, ErrorPolicyDenied, "observation exceeds max analysis pixels", ErrPolicyDenied)
+	}
+	if targetRegion == record.region && !s.policy.AllowFullViewAnalysis {
+		return result, analysisError(OperationJudgeVisual, ErrorPolicyDenied, "agent policy denied full-view visual judgment", ErrPolicyDenied)
 	}
 	result.Region = targetRegion
 	result.Provider = s.visualJudgment.Name()
@@ -293,14 +296,18 @@ func (s *Session) judgeVisualCore(ctx context.Context, request VisualJudgmentReq
 	defer releaseSlot()
 	defer cancel()
 
-	img, _, err := s.analysisImage(analysisCtx, OperationJudgeVisual, request.ObservationID, targetRegion)
+	img, redacted, err := s.analysisImage(analysisCtx, OperationJudgeVisual, request.ObservationID, targetRegion)
 	if err != nil {
 		return result, s.finishAnalysisFailure(ctx, OperationJudgeVisual, request.ObservationID, err)
 	}
 	defer wipeMutableImage(img)
 
 	width, height := img.Bounds().Dx(), img.Bounds().Dy()
-	buf := &boundedViewBuffer{ctx: analysisCtx, maximum: maxAgentViewEncodedBytes}
+	maxBytes := s.policy.MaxViewEncodedBytes
+	if maxBytes == 0 || maxBytes > maxAgentViewEncodedBytes {
+		maxBytes = maxAgentViewEncodedBytes
+	}
+	buf := &boundedViewBuffer{ctx: analysisCtx, maximum: maxBytes}
 	defer buf.close()
 	if err := jpeg.Encode(buf, img, &jpeg.Options{Quality: defaultVisualJudgmentJPEGQuality}); err != nil {
 		return result, s.finishAnalysisFailure(ctx, OperationJudgeVisual, request.ObservationID, analysisOperationError(OperationJudgeVisual, err))
@@ -335,6 +342,10 @@ func (s *Session) judgeVisualCore(ctx context.Context, request VisualJudgmentReq
 			err := analysisError(OperationJudgeVisual, ErrorBackendFailure, fmt.Sprintf("visual judgment provider omitted answer %q", id), nil)
 			return result, s.finishAnalysisFailure(ctx, OperationJudgeVisual, request.ObservationID, err)
 		}
+		if raw.Kind != "" && raw.Kind != q.Kind {
+			err := analysisError(OperationJudgeVisual, ErrorBackendFailure, fmt.Sprintf("visual judgment provider returned mismatched answer kind for %q", id), nil)
+			return result, s.finishAnalysisFailure(ctx, OperationJudgeVisual, request.ObservationID, err)
+		}
 		switch q.Kind {
 		case VisualJudgmentKindNoul:
 			prob := clampUnit(raw.Probability)
@@ -350,7 +361,11 @@ func (s *Session) judgeVisualCore(ctx context.Context, request VisualJudgmentReq
 			}
 		case VisualJudgmentKindChoice:
 			if _, validChoice := q.Criteria[raw.Choice]; !validChoice {
-				err := analysisError(OperationJudgeVisual, ErrorBackendFailure, fmt.Sprintf("visual judgment provider returned unknown choice %q for %q", sanitizeUIText(raw.Choice), id), nil)
+				label := sanitizeUIText(raw.Choice)
+				if len(label) > 64 {
+					label = label[:64]
+				}
+				err := analysisError(OperationJudgeVisual, ErrorBackendFailure, fmt.Sprintf("visual judgment provider returned unknown choice %q for %q", label, id), nil)
 				return result, s.finishAnalysisFailure(ctx, OperationJudgeVisual, request.ObservationID, err)
 			}
 			conf := clampUnit(raw.Confidence)
@@ -382,6 +397,10 @@ func (s *Session) judgeVisualCore(ctx context.Context, request VisualJudgmentReq
 			err := analysisError(OperationJudgeVisual, ErrorBackendFailure, fmt.Sprintf("visual judgment provider omitted box answer %q", id), nil)
 			return result, s.finishAnalysisFailure(ctx, OperationJudgeVisual, request.ObservationID, err)
 		}
+		if raw.Kind != "" && raw.Kind != VisualJudgmentKindBox {
+			err := analysisError(OperationJudgeVisual, ErrorBackendFailure, fmt.Sprintf("visual judgment provider returned mismatched box answer kind for %q", id), nil)
+			return result, s.finishAnalysisFailure(ctx, OperationJudgeVisual, request.ObservationID, err)
+		}
 		present := true
 		if q.PresenceQuestionID != "" {
 			threshold := q.MinPresenceProbability
@@ -407,7 +426,7 @@ func (s *Session) judgeVisualCore(ctx context.Context, request VisualJudgmentReq
 					evidenceItems = append(evidenceItems, retainedTargetEvidenceItem{
 						bounds:     box.Region,
 						confidence: conf,
-						kind:       id,
+						kind:       "visual-region",
 					})
 				}
 			}
@@ -433,9 +452,10 @@ func (s *Session) judgeVisualCore(ctx context.Context, request VisualJudgmentReq
 			backend:   result.Provider,
 			model:     result.Model,
 			createdAt: s.now().UTC(),
+			sanitized: redacted,
 			items:     evidenceItems,
 		}
-		if evidenceID, storeErr := s.storeTargetEvidence(request.ObservationID, evidence); storeErr == nil {
+		if evidenceID, storeErr := s.publishTargetEvidence(request.ObservationID, evidence); storeErr == nil {
 			result.EvidenceID = evidenceID
 		}
 	}
@@ -445,6 +465,10 @@ func (s *Session) judgeVisualCore(ctx context.Context, request VisualJudgmentReq
 		Operation:     OperationJudgeVisual,
 		ObservationID: request.ObservationID,
 	}); err != nil {
+		if result.EvidenceID != "" {
+			s.removeTargetEvidence(request.ObservationID, result.EvidenceID)
+			result.EvidenceID = ""
+		}
 		return result, analysisError(OperationJudgeVisual, ErrorAuditDelivery, "visual judgment completed but audit delivery failed", err)
 	}
 	return result, nil
