@@ -7,8 +7,21 @@ import (
 	"fmt"
 	"image"
 	"runtime"
+	"sync"
 	"time"
 )
+
+// WaylandDamageStream streams Wayland frames on compositor pixel damage via
+// zwlr_screencopy_frame_v1.copy_with_damage, staying idle at 0 FPS when the
+// output has no damage.
+type WaylandDamageStream struct {
+	mu       sync.Mutex
+	handle   any
+	seq      uint64
+	closed   bool
+	inFlight bool
+	doneCh   chan struct{}
+}
 
 // OpenWaylandDamageStream opens an independent wlr-screencopy copy_with_damage
 // stream for the selected output. On non-Wayland sessions or builds without
