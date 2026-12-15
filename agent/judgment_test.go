@@ -146,9 +146,9 @@ func TestJudgeVisualBatchedNoulChoiceBoxPresenceGuardAndBatchVisualGuard(t *test
 			"has_button": {Kind: VisualJudgmentKindNoul, Instructions: "Is the Play button visible?", MinConfidence: 0.8},
 			"has_popup":  {Kind: VisualJudgmentKindNoul, Instructions: "Is an error popup visible?"},
 			"screen_state": {
-				Kind:         VisualJudgmentKindChoice,
-				Instructions: "Which screen is shown?",
-				Criteria:     map[string]string{"lobby": "Main lobby", "battle": "Active combat"},
+				Kind:          VisualJudgmentKindChoice,
+				Instructions:  "Which screen is shown?",
+				Criteria:      map[string]string{"lobby": "Main lobby", "battle": "Active combat"},
 				MinConfidence: 0.7,
 			},
 			"play_button": {

@@ -149,61 +149,61 @@ type Session struct {
 	ctx               context.Context
 	cancel            context.CancelFunc
 
-	actionGate       chan struct{}
-	dispatchMu       sync.Mutex
-	auditMu          sync.Mutex
-	quotaMu          sync.Mutex
-	interruptMu      sync.Mutex
-	interruptGen     uint64
-	interruptCh      chan struct{}
-	readMu           sync.Mutex
-	readsClosed      bool
-	readWG           sync.WaitGroup
-	activeAnalyses   uint32
-	used             uint64
-	closeOnce        sync.Once
-	closeMu          sync.Mutex
-	cleanupComplete  bool
-	observationMu    sync.Mutex
-	observations     map[string]observationRecord
-	observationOrder []string
-	leaseMu          sync.Mutex
-	leases           map[[32]byte]capabilityLeaseRecord
-	usedLeases       uint64
-	closedLeases     bool
-	policyDigest     [32]byte
-	viewMu           sync.Mutex
-	views            map[string]*View
-	viewScaleScratch *image.RGBA
+	actionGate          chan struct{}
+	dispatchMu          sync.Mutex
+	auditMu             sync.Mutex
+	quotaMu             sync.Mutex
+	interruptMu         sync.Mutex
+	interruptGen        uint64
+	interruptCh         chan struct{}
+	readMu              sync.Mutex
+	readsClosed         bool
+	readWG              sync.WaitGroup
+	activeAnalyses      uint32
+	used                uint64
+	closeOnce           sync.Once
+	closeMu             sync.Mutex
+	cleanupComplete     bool
+	observationMu       sync.Mutex
+	observations        map[string]observationRecord
+	observationOrder    []string
+	leaseMu             sync.Mutex
+	leases              map[[32]byte]capabilityLeaseRecord
+	usedLeases          uint64
+	closedLeases        bool
+	policyDigest        [32]byte
+	viewMu              sync.Mutex
+	views               map[string]*View
+	viewScaleScratch    *image.RGBA
 	ringMu              sync.Mutex
 	frameRing           *frameRing
 	ringInitTried       bool
 	ringClosed          bool
 	usedObservations    uint64
-	usedQueries      uint64
-	auditSink        AuditSink
-	auditSequence    uint64
-	traceSink        TraceSink
-	recorderMu       sync.Mutex
-	recorder         *SemanticRecorder
-	pressedInputs    []pressedInput
-	inputTainted     bool
-	activeHolds      map[string]*holdLeaseRecord
-	holdHistory      map[string]holdLeaseState
-	holdHistoryOrder []string
-	stopHoldCleanup  func() bool
+	usedQueries         uint64
+	auditSink           AuditSink
+	auditSequence       uint64
+	traceSink           TraceSink
+	recorderMu          sync.Mutex
+	recorder            *SemanticRecorder
+	pressedInputs       []pressedInput
+	inputTainted        bool
+	activeHolds         map[string]*holdLeaseRecord
+	holdHistory         map[string]holdLeaseState
+	holdHistoryOrder    []string
+	stopHoldCleanup     func() bool
 	lastAction          time.Time
 	lastActionCompleted time.Time
 	lastUIQuery         time.Time
-	lastView         time.Time
-	usedViews        uint64
-	lastAnalysis     time.Time
-	usedAnalyses     uint64
-	ocrAnalyzer      ocrAnalyzer
-	ocrBackend       string
-	ocrModel         string
-	visualJudgment   VisualJudgmentProvider
-	now              func() time.Time
+	lastView            time.Time
+	usedViews           uint64
+	lastAnalysis        time.Time
+	usedAnalyses        uint64
+	ocrAnalyzer         ocrAnalyzer
+	ocrBackend          string
+	ocrModel            string
+	visualJudgment      VisualJudgmentProvider
+	now                 func() time.Time
 }
 
 type pressedInput struct {
@@ -274,8 +274,8 @@ func newSessionWithOptions(
 		catalog:           buildCatalogWithOptions(policy, capabilities, traceSink != nil, visualProvider),
 		cachedDiagnostics: diagnosticsFromCapabilities(capabilities),
 		ctx:               ctx, cancel: cancel, actionGate: make(chan struct{}, 1),
-		interruptCh:    make(chan struct{}),
-		observations:   make(map[string]observationRecord), views: make(map[string]*View),
+		interruptCh:  make(chan struct{}),
+		observations: make(map[string]observationRecord), views: make(map[string]*View),
 		leases:         make(map[[32]byte]capabilityLeaseRecord),
 		activeHolds:    make(map[string]*holdLeaseRecord),
 		holdHistory:    make(map[string]holdLeaseState),

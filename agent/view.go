@@ -92,15 +92,15 @@ var errViewEncodedLimit = errors.New("agent: encoded view exceeds policy limit")
 // must be present. Optional RequireHoldID binds the view to an active hold
 // lease and fails closed if that lease has expired or been released.
 type ViewRequest struct {
-	Region            *CaptureRegion `json:"region,omitempty"`
-	FullDisplayID     *int           `json:"full_display_id,omitempty"`
-	Confirmed         bool           `json:"confirmed,omitempty"`
-	RequireHoldID     string         `json:"require_hold_id,omitempty"`
-	Format            ViewFormat     `json:"format,omitempty"`
-	Quality           int            `json:"quality,omitempty"`
-	FastCompression   bool           `json:"fast_compression,omitempty"`
-	MaxWidth          int            `json:"max_width,omitempty"`
-	MaxHeight         int            `json:"max_height,omitempty"`
+	Region                  *CaptureRegion `json:"region,omitempty"`
+	FullDisplayID           *int           `json:"full_display_id,omitempty"`
+	Confirmed               bool           `json:"confirmed,omitempty"`
+	RequireHoldID           string         `json:"require_hold_id,omitempty"`
+	Format                  ViewFormat     `json:"format,omitempty"`
+	Quality                 int            `json:"quality,omitempty"`
+	FastCompression         bool           `json:"fast_compression,omitempty"`
+	MaxWidth                int            `json:"max_width,omitempty"`
+	MaxHeight               int            `json:"max_height,omitempty"`
 	IfChangedSince          string         `json:"if_changed_since,omitempty"`
 	DiffThreshold           float64        `json:"diff_threshold,omitempty"`
 	RetainObservation       *bool          `json:"retain_observation,omitempty"`
