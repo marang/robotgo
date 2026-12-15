@@ -682,9 +682,13 @@ func (s *Session) addFlowEvidenceError(report *FlowPlanStepReport, err error) {
 }
 
 func (s *Session) applyFlowQuotaCapacity(report *FlowPlanStepReport, cumulative FlowQuotaRequirement) {
+	s.quotaMu.Lock()
+	usedQueries := s.usedQueries
+	usedObservations := s.usedObservations
+	s.quotaMu.Unlock()
 	insufficient := cumulative.Actions > remainingFlowQuota(s.policy.MaxActions, s.used) ||
-		cumulative.Queries > remainingFlowQuota(s.policy.MaxQueries, s.usedQueries) ||
-		cumulative.Observations > remainingFlowQuota(s.policy.MaxObservations, s.usedObservations) ||
+		cumulative.Queries > remainingFlowQuota(s.policy.MaxQueries, usedQueries) ||
+		cumulative.Observations > remainingFlowQuota(s.policy.MaxObservations, usedObservations) ||
 		cumulative.Leases > remainingFlowQuota(s.policy.MaxCapabilityLeases, s.usedLeases)
 	if insufficient {
 		addFlowIssue(report, FlowPolicyDenied, FlowBlockerQuotaInsufficient, FlowRemediationIncreaseQuota)

@@ -7,23 +7,16 @@ package agent
 #include <stdlib.h>
 #include <string.h>
 #include <tesseract/capi.h>
-#include <leptonica/allheaders.h>
-
-static void robotgoDestroyPix(PIX *pix) {
-	if (pix != NULL) {
-		pixDestroy(&pix);
-	}
-}
 */
 import "C"
 
 import (
-	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
-	"image/png"
 	"strings"
+	"sync"
 	"unsafe"
 )
 
@@ -33,47 +26,92 @@ const (
 	ocrModelName        = OCRAnalysisModel
 )
 
-type tesseractMemoryAnalyzer struct{}
+type tesseractMemoryAnalyzer struct {
+	mu      sync.Mutex
+	handles map[string]*C.TessBaseAPI
+	closed  bool
+}
 
-func defaultOCRAnalyzer() ocrAnalyzer { return tesseractMemoryAnalyzer{} }
+func defaultOCRAnalyzer() ocrAnalyzer {
+	return &tesseractMemoryAnalyzer{
+		handles: make(map[string]*C.TessBaseAPI),
+	}
+}
 
-func (tesseractMemoryAnalyzer) Analyze(ctx context.Context, source *image.RGBA, languages []string) ([]rawOCRBox, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+func (a *tesseractMemoryAnalyzer) Close() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return
 	}
-	var encoded bytes.Buffer
-	if err := png.Encode(&encoded, source); err != nil {
-		return nil, err
+	a.closed = true
+	for key, api := range a.handles {
+		if api != nil {
+			C.TessBaseAPIEnd(api)
+			C.TessBaseAPIDelete(api)
+		}
+		delete(a.handles, key)
 	}
-	wipeMutableImage(source)
-	data := encoded.Bytes()
-	defer clear(data)
-	if err := ctx.Err(); err != nil {
-		return nil, err
+}
+
+func (a *tesseractMemoryAnalyzer) handleLocked(langKey string) (*C.TessBaseAPI, error) {
+	if a.closed {
+		return nil, ErrSessionClosed
 	}
-	pix := C.pixReadMem((*C.l_uint8)(unsafe.Pointer(&data[0])), C.size_t(len(data)))
-	if pix == nil {
-		return nil, fmt.Errorf("decode in-memory OCR image")
+	if api, ok := a.handles[langKey]; ok && api != nil {
+		return api, nil
 	}
-	defer C.robotgoDestroyPix(pix)
-	clear(data)
 	api := C.TessBaseAPICreate()
 	if api == nil {
 		return nil, fmt.Errorf("initialize in-memory OCR backend")
 	}
-	defer func() {
+	language := C.CString(langKey)
+	status := C.TessBaseAPIInit3(api, nil, language)
+	C.free(unsafe.Pointer(language))
+	if status != 0 {
 		C.TessBaseAPIEnd(api)
 		C.TessBaseAPIDelete(api)
-	}()
-	language := C.CString(strings.Join(languages, "+"))
-	defer C.free(unsafe.Pointer(language))
-	if status := C.TessBaseAPIInit3(api, nil, language); status != 0 {
 		return nil, fmt.Errorf("initialize in-memory OCR language model")
+	}
+	a.handles[langKey] = api
+	return api, nil
+}
+
+func (a *tesseractMemoryAnalyzer) Analyze(ctx context.Context, source *image.RGBA, languages []string) ([]rawOCRBox, error) {
+	defer wipeMutableImage(source)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if source == nil || source.Bounds().Dx() <= 0 || source.Bounds().Dy() <= 0 || len(source.Pix) == 0 {
+		return nil, errors.New("invalid in-memory OCR source image")
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	langKey := strings.Join(languages, "+")
+	api, err := a.handleLocked(langKey)
+	if err != nil {
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	C.TessBaseAPISetImage2(api, pix)
+
+	// Pass raw RGBA bytes directly to Tesseract without PNG encode/decode.
+	width := source.Bounds().Dx()
+	height := source.Bounds().Dy()
+	C.TessBaseAPISetImage(
+		api,
+		(*C.uchar)(unsafe.Pointer(&source.Pix[0])),
+		C.int(width),
+		C.int(height),
+		4,
+		C.int(source.Stride),
+	)
+	wipeMutableImage(source)
+	defer C.TessBaseAPIClear(api)
+
 	if status := C.TessBaseAPIRecognize(api, nil); status != 0 {
 		return nil, fmt.Errorf("run in-memory OCR recognition")
 	}

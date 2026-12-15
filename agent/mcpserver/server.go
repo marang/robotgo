@@ -495,6 +495,8 @@ func (s *Server) registerTools() {
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive, OpenWorldHint: &openWorld},
 	}, s.act)
 
+	s.registerBatchAndInterruptTools()
+
 	mcp.AddTool(s.protocol, &mcp.Tool{
 		Name:        ToolClose,
 		Title:       "Close RobotGo agent session",

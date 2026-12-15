@@ -173,10 +173,18 @@ type MoveRelativeAction struct {
 	RequireHoldID  string `json:"require_hold_id,omitempty"`
 }
 
-// ClickAction clicks one validated pointer button.
+// ClickAction clicks one validated pointer button. Optional X, Y, and
+// DisplayID position the pointer atomically before clicking (all three must be
+// set together). Optional DwellMillis holds the button down synchronously for
+// the requested duration (up to 2000ms) so 30/60 FPS games and remote streams
+// reliably register the press.
 type ClickAction struct {
-	Button MouseButton `json:"button"`
-	Double bool        `json:"double,omitempty"`
+	Button      MouseButton `json:"button"`
+	Double      bool        `json:"double,omitempty"`
+	X           *int        `json:"x,omitempty"`
+	Y           *int        `json:"y,omitempty"`
+	DisplayID   *int        `json:"display_id,omitempty"`
+	DwellMillis int         `json:"dwell_ms,omitempty"`
 }
 
 // TypeTextAction types UTF-8 text. The text is never copied into results.
@@ -249,9 +257,12 @@ const (
 // app-identity matcher or requires explicit policy AllowUnscopedFocus. It is
 // input, not text entry.
 type KeyChordAction struct {
-	Key       string        `json:"key"`
-	Modifiers []KeyModifier `json:"modifiers,omitempty"`
-	TargetPID int           `json:"target_pid,omitempty"`
+	Key                  string        `json:"key"`
+	Modifiers            []KeyModifier `json:"modifiers,omitempty"`
+	TargetPID            int           `json:"target_pid,omitempty"`
+	DwellMillis          int           `json:"dwell_ms,omitempty"`
+	Repeat               uint32        `json:"repeat,omitempty"`
+	RepeatIntervalMillis int           `json:"repeat_interval_ms,omitempty"`
 }
 
 // WindowTargetKind identifies whether a window target is a process ID, a
@@ -469,6 +480,7 @@ const (
 	ErrorAuditDelivery         ErrorCode = "audit-delivery-failed"
 	ErrorConditionNotMet       ErrorCode = "condition-not-met"
 	ErrorCleanupFailed         ErrorCode = "cleanup-failed"
+	ErrorInterrupted           ErrorCode = "interrupted"
 	ErrorTargetNotFound        ErrorCode = "target-not-found"
 	ErrorAmbiguousTarget       ErrorCode = "ambiguous-target"
 	ErrorIncompleteObservation ErrorCode = "incomplete-observation"
@@ -539,6 +551,7 @@ var (
 	ErrRecorderActive        = errors.New("agent semantic recorder is already active")
 	ErrRecorderStopped       = errors.New("agent semantic recorder is stopped")
 	ErrRecorderExpired       = errors.New("agent semantic recorder expired")
+	ErrInterrupted           = errors.New("agent operation interrupted")
 )
 
 func newActionError(code ErrorCode, operation Operation, message string, cause error) *ActionError {

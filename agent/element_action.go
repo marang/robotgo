@@ -665,11 +665,14 @@ func (s *Session) consumeUIElementRead(ctx context.Context) error {
 	if err := s.elementActionContextError(ctx); err != nil {
 		return err
 	}
+	s.quotaMu.Lock()
 	if s.usedQueries >= s.policy.MaxQueries || s.usedObservations >= s.policy.MaxObservations {
+		s.quotaMu.Unlock()
 		return ErrPolicyDenied
 	}
 	s.usedQueries++
 	s.usedObservations++
+	s.quotaMu.Unlock()
 	s.lastUIQuery = now
 	return nil
 }
@@ -685,11 +688,15 @@ func (s *Session) elementActionContextError(ctx context.Context) error {
 }
 
 func (s *Session) hasUIElementReadCapacity(required uint64) bool {
-	if s.usedQueries > s.policy.MaxQueries || s.usedObservations > s.policy.MaxObservations {
+	s.quotaMu.Lock()
+	usedQueries := s.usedQueries
+	usedObservations := s.usedObservations
+	s.quotaMu.Unlock()
+	if usedQueries > s.policy.MaxQueries || usedObservations > s.policy.MaxObservations {
 		return false
 	}
-	return required <= s.policy.MaxQueries-s.usedQueries &&
-		required <= s.policy.MaxObservations-s.usedObservations
+	return required <= s.policy.MaxQueries-usedQueries &&
+		required <= s.policy.MaxObservations-usedObservations
 }
 
 func (s *Session) elementActionContext(ctx context.Context, timeoutMillis int) (context.Context, context.CancelFunc) {

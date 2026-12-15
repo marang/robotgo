@@ -112,6 +112,14 @@ func saturatingMultiply(left, right uint64) uint64 {
 	return left * right
 }
 
+func clickHasPoint(action ClickAction) bool {
+	return action.X != nil || action.Y != nil || action.DisplayID != nil
+}
+
+func clickCompletePoint(action ClickAction) bool {
+	return action.X != nil && action.Y != nil && action.DisplayID != nil
+}
+
 func (s *Session) validateActionRate() error {
 	if s.policy.MinActionIntervalMillis == 0 || s.lastAction.IsZero() {
 		return nil
@@ -121,6 +129,49 @@ func (s *Session) validateActionRate() error {
 		return ErrPolicyDenied
 	}
 	return nil
+}
+
+func (s *Session) waitOrValidateActionRate(ctx context.Context, dryRun bool, startGen uint64, interruptCh <-chan struct{}) error {
+	if s.policy.MinActionIntervalMillis == 0 || s.lastAction.IsZero() {
+		return nil
+	}
+	minimum := time.Duration(s.policy.MinActionIntervalMillis) * time.Millisecond
+	elapsed := s.now().Sub(s.lastAction)
+	if elapsed >= minimum {
+		return nil
+	}
+	if !s.policy.PaceActionInterval || dryRun {
+		return ErrPolicyDenied
+	}
+	if elapsed < 0 {
+		return ErrPolicyDenied
+	}
+	remaining := minimum - elapsed
+	return s.waitInterruptible(ctx, remaining, startGen, interruptCh)
+}
+
+func (s *Session) waitInterruptible(ctx context.Context, duration time.Duration, startGen uint64, interruptCh <-chan struct{}) error {
+	if err := s.checkInterrupted(startGen); err != nil {
+		return err
+	}
+	if duration <= 0 {
+		return s.executionError(ctx)
+	}
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.ctx.Done():
+		return s.executionError(ctx)
+	case <-interruptCh:
+		return ErrInterrupted
+	case <-timer.C:
+		if err := s.checkInterrupted(startGen); err != nil {
+			return err
+		}
+		return s.executionError(ctx)
+	}
 }
 
 func (s *Session) executionError(ctx context.Context) error {
@@ -136,7 +187,10 @@ func (s *Session) executionError(ctx context.Context) error {
 	return nil
 }
 
-func (s *Session) waitForExecution(ctx context.Context, duration time.Duration, requireHoldID string) error {
+func (s *Session) waitForExecution(ctx context.Context, duration time.Duration, requireHoldID string, startGen uint64, interruptCh <-chan struct{}) error {
+	if err := s.checkInterrupted(startGen); err != nil {
+		return err
+	}
 	s.expireDueHoldsLocked(s.now())
 	if s.inputTainted {
 		return ErrInputCleanup
@@ -149,6 +203,9 @@ func (s *Session) waitForExecution(ctx context.Context, duration time.Duration, 
 	}
 	deadline := s.now().Add(duration)
 	for {
+		if err := s.checkInterrupted(startGen); err != nil {
+			return err
+		}
 		now := s.now()
 		s.expireDueHoldsLocked(now)
 		if s.inputTainted {
@@ -179,12 +236,78 @@ func (s *Session) waitForExecution(ctx context.Context, duration time.Duration, 
 		case <-s.ctx.Done():
 			timer.Stop()
 			return s.executionError(ctx)
+		case <-interruptCh:
+			timer.Stop()
+			return ErrInterrupted
 		case <-timer.C:
 		}
 	}
 }
 
-func (s *Session) executeMoveRelative(ctx context.Context, action MoveRelativeAction, recheckFocus bool) error {
+func (s *Session) executeClick(ctx context.Context, action ClickAction, startGen uint64, interruptCh <-chan struct{}) (returnErr error) {
+	if err := s.checkInterrupted(startGen); err != nil {
+		return err
+	}
+	if err := s.executionError(ctx); err != nil {
+		return err
+	}
+	moved := false
+	if clickCompletePoint(action) {
+		if err := s.doBackendMutation(ctx, func() error {
+			return s.driver.MoveImmediate(*action.X, *action.Y, *action.DisplayID)
+		}); err != nil {
+			return ambiguousMutationError(err)
+		}
+		moved = true
+		if err := s.checkInterrupted(startGen); err != nil {
+			return errors.Join(errPartialAction, err)
+		}
+		if err := s.executionError(ctx); err != nil {
+			return errors.Join(errPartialAction, err)
+		}
+	}
+	if action.DwellMillis == 0 {
+		err := s.clickMutationError(
+			action.Button,
+			s.doBackendMutation(ctx, func() error {
+				return s.driver.ClickImmediate(action.Button, action.Double)
+			}),
+		)
+		if err != nil && moved {
+			return errors.Join(errPartialAction, err)
+		}
+		return err
+	}
+
+	clicks := 1
+	if action.Double {
+		clicks = 2
+	}
+	dwell := time.Duration(action.DwellMillis) * time.Millisecond
+	interClickGap := min(dwell, 50*time.Millisecond)
+	for i := 0; i < clicks; i++ {
+		if i > 0 {
+			if err := s.waitForExecution(ctx, interClickGap, "", startGen, interruptCh); err != nil {
+				return errors.Join(errPartialAction, err)
+			}
+		}
+		pressed, err := s.pressMouse(ctx, action.Button)
+		if err != nil {
+			if inputDownKnownNotApplied(err) && !moved && i == 0 {
+				return err
+			}
+			return errors.Join(errPartialAction, err, s.releasePressedInput(pressed))
+		}
+		waitErr := s.waitForExecution(ctx, dwell, "", startGen, interruptCh)
+		releaseErr := s.releasePressedInput(pressed)
+		if waitErr != nil || releaseErr != nil {
+			return errors.Join(errPartialAction, waitErr, releaseErr)
+		}
+	}
+	return nil
+}
+
+func (s *Session) executeMoveRelative(ctx context.Context, action MoveRelativeAction, recheckFocus bool, startGen uint64, interruptCh <-chan struct{}) error {
 	if err := s.executionError(ctx); err != nil {
 		return err
 	}
@@ -206,9 +329,11 @@ func (s *Session) executeMoveRelative(ctx context.Context, action MoveRelativeAc
 	for step := 1; step <= steps; step++ {
 		var err error
 		if step == 1 {
-			err = s.executionError(ctx)
+			if err = s.checkInterrupted(startGen); err == nil {
+				err = s.executionError(ctx)
+			}
 		} else {
-			err = s.waitForExecution(ctx, interval, action.RequireHoldID)
+			err = s.waitForExecution(ctx, interval, action.RequireHoldID, startGen, interruptCh)
 		}
 		if err != nil {
 			if !dispatched {
@@ -266,14 +391,20 @@ func (s *Session) executeScroll(ctx context.Context, action ScrollAction) error 
 	return nil
 }
 
-func (s *Session) executeDrag(ctx context.Context, action DragAction) (returnErr error) {
+func (s *Session) executeDrag(ctx context.Context, action DragAction, startGen uint64, interruptCh <-chan struct{}) (returnErr error) {
 	start := MoveAction{X: action.StartX, Y: action.StartY, DisplayID: action.DisplayID}
+	if err := s.checkInterrupted(startGen); err != nil {
+		return err
+	}
 	if err := s.executionError(ctx); err != nil {
 		return err
 	}
 	if err := s.doBackendMutation(ctx, func() error {
 		return s.driver.MoveImmediate(start.X, start.Y, start.DisplayID)
 	}); err != nil {
+		return errors.Join(errPartialAction, err)
+	}
+	if err := s.checkInterrupted(startGen); err != nil {
 		return errors.Join(errPartialAction, err)
 	}
 	if err := s.executionError(ctx); err != nil {
@@ -292,7 +423,7 @@ func (s *Session) executeDrag(ctx context.Context, action DragAction) (returnErr
 	steps := dragInterpolationSteps(action)
 	interval := time.Duration(action.DurationMillis) * time.Millisecond / time.Duration(steps)
 	for step := 1; step <= steps; step++ {
-		if err := s.waitForExecution(ctx, interval, ""); err != nil {
+		if err := s.waitForExecution(ctx, interval, "", startGen, interruptCh); err != nil {
 			return errors.Join(errPartialAction, err)
 		}
 		x := interpolateCoordinate(action.StartX, action.EndX, step, steps)
@@ -327,7 +458,10 @@ func interpolateCoordinate(start, end, step, steps int) int {
 	return start - (start-end)*step/steps
 }
 
-func (s *Session) executeKeyChord(ctx context.Context, action KeyChordAction, recheckFocus bool) (returnErr error) {
+func (s *Session) executeKeyChord(ctx context.Context, action KeyChordAction, recheckFocus bool, startGen uint64, interruptCh <-chan struct{}) (returnErr error) {
+	if err := s.checkInterrupted(startGen); err != nil {
+		return err
+	}
 	if err := s.executionError(ctx); err != nil {
 		return err
 	}
@@ -335,25 +469,42 @@ func (s *Session) executeKeyChord(ctx context.Context, action KeyChordAction, re
 		if err := s.validateActiveWindow(ctx, action); err != nil {
 			return err
 		}
+		if err := s.checkInterrupted(startGen); err != nil {
+			return err
+		}
 		if err := s.executionError(ctx); err != nil {
 			return err
 		}
 	}
-	pressed, err := s.pressKey(ctx, action.Key, action.Modifiers, action.TargetPID)
-	if err != nil {
-		if errors.Is(err, robotgo.ErrInputNotApplied) ||
-			errors.Is(err, robotgo.ErrInputOwnership) {
-			return err
+	repeat := max(uint32(1), action.Repeat)
+	dwell := time.Duration(action.DwellMillis) * time.Millisecond
+	repeatInterval := time.Duration(action.RepeatIntervalMillis) * time.Millisecond
+	dispatched := false
+	for index := uint32(0); index < repeat; index++ {
+		if index > 0 {
+			if err := s.waitForExecution(ctx, repeatInterval, "", startGen, interruptCh); err != nil {
+				return errors.Join(errPartialAction, err)
+			}
 		}
-		return errors.Join(errPartialAction, err, s.releasePressedInput(pressed))
-	}
-	defer func() {
-		if cleanupErr := s.releasePressedInput(pressed); cleanupErr != nil {
-			returnErr = errors.Join(errPartialAction, returnErr, cleanupErr)
+		pressed, err := s.pressKey(ctx, action.Key, action.Modifiers, action.TargetPID)
+		if err != nil {
+			if !dispatched && (errors.Is(err, robotgo.ErrInputNotApplied) ||
+				errors.Is(err, robotgo.ErrInputOwnership)) {
+				return err
+			}
+			return errors.Join(errPartialAction, err, s.releasePressedInput(pressed))
 		}
-	}()
-	if err := s.executionError(ctx); err != nil {
-		return errors.Join(errPartialAction, err)
+		dispatched = true
+		var waitErr error
+		if dwell > 0 {
+			waitErr = s.waitForExecution(ctx, dwell, "", startGen, interruptCh)
+		} else {
+			waitErr = s.executionError(ctx)
+		}
+		releaseErr := s.releasePressedInput(pressed)
+		if waitErr != nil || releaseErr != nil {
+			return errors.Join(errPartialAction, waitErr, releaseErr)
+		}
 	}
 	return nil
 }

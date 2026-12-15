@@ -20,6 +20,12 @@ const (
 	maxAgentHoldMillis               = 60_000
 	maxAgentConcurrentHolds          = 8
 	maxAgentChordKeys                = 5
+	maxAgentClickDwellMS             = 2_000
+	maxAgentChordDwellMS             = 2_000
+	maxAgentChordRepeat              = 50
+	maxAgentChordRepeatIntervalMS    = 5_000
+	maxAgentBatchSteps               = 64
+	maxAgentBatchWaitMS              = 30_000
 	maxAgentActionIntervalMS         = 60_000
 	maxAgentActionTimeoutMS          = 300_000
 	maxAgentUIQueryIntervalMS        = 60_000
@@ -113,6 +119,8 @@ type Policy struct {
 	MaxConcurrentHolds             uint32                   `json:"max_concurrent_holds,omitempty"`
 	MaxChordKeys                   uint32                   `json:"max_chord_keys,omitempty"`
 	MinActionIntervalMillis        int                      `json:"min_action_interval_ms,omitempty"`
+	PaceActionInterval             bool                     `json:"pace_action_interval,omitempty"`
+	MaxBatchSteps                  uint32                   `json:"max_batch_steps,omitempty"`
 	ActionTimeoutMillis            int                      `json:"action_timeout_ms,omitempty"`
 	MinUIQueryIntervalMillis       int                      `json:"min_ui_query_interval_ms,omitempty"`
 	SessionTimeoutMillis           int                      `json:"session_timeout_ms,omitempty"`
@@ -230,6 +238,9 @@ func preparePolicy(input Policy) (Policy, error) {
 	}
 	if input.ActionTimeoutMillis < 0 || input.ActionTimeoutMillis > maxAgentActionTimeoutMS {
 		return Policy{}, fmt.Errorf("agent: action timeout must be between 0 and %dms", maxAgentActionTimeoutMS)
+	}
+	if input.MaxBatchSteps > maxAgentBatchSteps {
+		return Policy{}, fmt.Errorf("agent: max batch steps exceeds hard limit %d", maxAgentBatchSteps)
 	}
 	if input.UIVerificationAttempts > maxAgentUIVerificationAttempts {
 		return Policy{}, fmt.Errorf("agent: UI verification attempts exceeds hard limit %d", maxAgentUIVerificationAttempts)
@@ -441,6 +452,8 @@ func preparePolicy(input Policy) (Policy, error) {
 		MaxConcurrentHolds:           input.MaxConcurrentHolds,
 		MaxChordKeys:                 input.MaxChordKeys,
 		MinActionIntervalMillis:      input.MinActionIntervalMillis,
+		PaceActionInterval:           input.PaceActionInterval,
+		MaxBatchSteps:                input.MaxBatchSteps,
 		ActionTimeoutMillis:          input.ActionTimeoutMillis,
 		MinUIQueryIntervalMillis:     input.MinUIQueryIntervalMillis,
 		SessionTimeoutMillis:         input.SessionTimeoutMillis,

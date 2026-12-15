@@ -79,7 +79,7 @@ type WaitColorResult struct {
 }
 
 // FindColor evaluates a color condition against an explicit session-owned
-// observation without touching the desktop.
+// observation without touching the desktop or blocking Session.actionGate.
 func (s *Session) FindColor(ctx context.Context, request FindColorRequest) (FindColorResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -93,10 +93,10 @@ func (s *Session) FindColor(ctx context.Context, request FindColorRequest) (Find
 		return result, conditionError(ErrorInvalidInput, OperationFindColor, "invalid color-search request", err)
 	}
 	result.ObservationID = request.ObservationID
-	if err := s.acquire(ctx); err != nil {
+	if err := s.enterDetachedRead(ctx); err != nil {
 		return result, conditionOperationError(OperationFindColor, err)
 	}
-	defer s.release()
+	defer s.readWG.Done()
 	if err := ctx.Err(); err != nil {
 		return result, conditionOperationError(OperationFindColor, observationContextError(ctx))
 	}
@@ -106,17 +106,25 @@ func (s *Session) FindColor(ctx context.Context, request FindColorRequest) (Find
 	if err := s.authorizeCondition(OperationFindColor, request.Confirmed); err != nil {
 		return result, err
 	}
-	if s.usedQueries >= s.policy.MaxQueries {
-		return result, conditionError(ErrorPolicyDenied, OperationFindColor, "agent policy query limit reached", ErrPolicyDenied)
-	}
 	record, ok := s.observation(request.ObservationID)
-	if !ok || !record.hasCapture || !record.capture.usable() {
+	if !ok || !record.hasCapture || record.capture == nil || !record.capture.usable() {
 		return result, conditionError(ErrorStaleTarget, OperationFindColor, "color-search observation is unavailable", ErrStaleTarget)
 	}
-	if err := s.emitConditionAudit(ctx, AuditConditionStarted, OperationFindColor, result.ConditionID, request.ObservationID, "", 0, ""); err != nil {
-		return result, conditionError(ErrorAuditDelivery, OperationFindColor, "audit sink rejected color-search intent", err)
+
+	s.quotaMu.Lock()
+	if s.usedQueries >= s.policy.MaxQueries {
+		s.quotaMu.Unlock()
+		return result, conditionError(ErrorPolicyDenied, OperationFindColor, "agent policy query limit reached", ErrPolicyDenied)
 	}
 	s.usedQueries++
+	s.quotaMu.Unlock()
+
+	if err := s.emitConditionAudit(ctx, AuditConditionStarted, OperationFindColor, result.ConditionID, request.ObservationID, "", 0, ""); err != nil {
+		s.quotaMu.Lock()
+		s.usedQueries--
+		s.quotaMu.Unlock()
+		return result, conditionError(ErrorAuditDelivery, OperationFindColor, "audit sink rejected color-search intent", err)
+	}
 	findCtx, cancel := context.WithCancel(ctx)
 	stopSessionCancel := context.AfterFunc(s.ctx, cancel)
 	defer func() {
@@ -158,6 +166,20 @@ func (s *Session) WaitColor(ctx context.Context, request WaitColorRequest) (Wait
 		return result, conditionOperationError(OperationWaitColor, err)
 	}
 	defer s.release()
+	startGen, interruptCh := s.currentInterruptState()
+	return s.waitColorWithActionGateHeld(ctx, request, result, startGen, interruptCh)
+}
+
+func (s *Session) waitColorWithActionGateHeld(
+	ctx context.Context,
+	request WaitColorRequest,
+	result WaitColorResult,
+	startGen uint64,
+	interruptCh <-chan struct{},
+) (WaitColorResult, error) {
+	if err := s.checkInterrupted(startGen); err != nil {
+		return result, conditionError(ErrorInterrupted, OperationWaitColor, "agent operation interrupted", err)
+	}
 	if err := ctx.Err(); err != nil {
 		return result, conditionOperationError(OperationWaitColor, observationContextError(ctx))
 	}
@@ -173,17 +195,24 @@ func (s *Session) WaitColor(ctx context.Context, request WaitColorRequest) (Wait
 	if err := validateCaptureRegion(request.Region, s.policy.MaxCapturePixels); err != nil {
 		return result, conditionError(ErrorPolicyDenied, OperationWaitColor, "agent policy denied the wait capture size", ErrPolicyDenied)
 	}
+	s.quotaMu.Lock()
 	if s.usedQueries >= s.policy.MaxQueries {
+		s.quotaMu.Unlock()
 		return result, conditionError(ErrorPolicyDenied, OperationWaitColor, "agent policy query limit reached", ErrPolicyDenied)
 	}
 	required := uint64(s.policy.WaitAttempts)
 	if s.usedObservations > s.policy.MaxObservations || required > s.policy.MaxObservations-s.usedObservations {
+		s.quotaMu.Unlock()
 		return result, conditionError(ErrorPolicyDenied, OperationWaitColor, "agent policy observation limit cannot satisfy bounded wait", ErrPolicyDenied)
 	}
+	s.usedQueries++
+	s.quotaMu.Unlock()
 	if err := s.emitConditionAudit(ctx, AuditConditionStarted, OperationWaitColor, result.ConditionID, "", "", 0, ""); err != nil {
+		s.quotaMu.Lock()
+		s.usedQueries--
+		s.quotaMu.Unlock()
 		return result, conditionError(ErrorAuditDelivery, OperationWaitColor, "audit sink rejected color-wait intent", err)
 	}
-	s.usedQueries++
 	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(s.policy.WaitTimeoutMillis)*time.Millisecond)
 	stopSessionCancel := context.AfterFunc(s.ctx, cancel)
 	defer func() {
@@ -192,6 +221,10 @@ func (s *Session) WaitColor(ctx context.Context, request WaitColorRequest) (Wait
 	}()
 
 	for attempt := uint32(1); attempt <= s.policy.WaitAttempts; attempt++ {
+		if err := s.checkInterrupted(startGen); err != nil {
+			err = conditionError(ErrorInterrupted, OperationWaitColor, "agent operation interrupted", err)
+			return result, s.finishConditionFailure(ctx, OperationWaitColor, result.ConditionID, "", result.Status, result.Attempts, err)
+		}
 		result.Attempts = attempt
 		frame, err := s.capture(waitCtx, request.Region, true)
 		if err != nil {
@@ -226,13 +259,41 @@ func (s *Session) WaitColor(ctx context.Context, request WaitColorRequest) (Wait
 			err = conditionError(ErrorConditionNotMet, OperationWaitColor, "color wait exhausted its bounded attempts", ErrConditionNotMet)
 			return result, s.finishConditionFailure(ctx, OperationWaitColor, result.ConditionID, "", result.Status, attempt, err)
 		}
-		if err := waitForCondition(waitCtx, time.Duration(s.policy.WaitIntervalMillis)*time.Millisecond); err != nil {
+		if err := waitForConditionInterruptible(waitCtx, time.Duration(s.policy.WaitIntervalMillis)*time.Millisecond, startGen, interruptCh, s.checkInterrupted); err != nil {
 			err = s.normalizeConditionError(OperationWaitColor, err)
 			return result, s.finishConditionFailure(ctx, OperationWaitColor, result.ConditionID, "", result.Status, attempt, err)
 		}
 	}
 	err := conditionError(ErrorConditionNotMet, OperationWaitColor, "color wait exhausted its bounded attempts", ErrConditionNotMet)
 	return result, s.finishConditionFailure(ctx, OperationWaitColor, result.ConditionID, "", result.Status, result.Attempts, err)
+}
+
+func waitForConditionInterruptible(
+	ctx context.Context,
+	interval time.Duration,
+	startGen uint64,
+	interruptCh <-chan struct{},
+	checkInterrupted func(uint64) error,
+) error {
+	if err := checkInterrupted(startGen); err != nil {
+		return err
+	}
+	if interval <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-interruptCh:
+		return ErrInterrupted
+	case <-timer.C:
+		if err := checkInterrupted(startGen); err != nil {
+			return err
+		}
+		return ctx.Err()
+	}
 }
 
 func validateFindColorRequest(request FindColorRequest) error {

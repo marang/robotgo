@@ -228,7 +228,10 @@ func (s *Session) InspectUI(ctx context.Context, request InspectUIRequest) (resu
 		}
 		return result, uiError(code, "semantic UI inspection is unavailable", cause)
 	}
-	if s.usedQueries >= s.policy.MaxQueries || s.usedObservations >= s.policy.MaxObservations {
+	s.quotaMu.Lock()
+	quotaExceeded := s.usedQueries >= s.policy.MaxQueries || s.usedObservations >= s.policy.MaxObservations
+	s.quotaMu.Unlock()
+	if quotaExceeded {
 		return result, uiError(ErrorPolicyDenied, "agent policy UI inspection quota reached", ErrPolicyDenied)
 	}
 	if err := s.emitAudit(ctx, AuditEvent{Kind: AuditObservationStarted, Operation: OperationInspectUI}); err != nil {
@@ -334,8 +337,10 @@ func (s *Session) beginUIQuery() error {
 			return ErrPolicyDenied
 		}
 	}
+	s.quotaMu.Lock()
 	s.usedQueries++
 	s.usedObservations++
+	s.quotaMu.Unlock()
 	s.lastUIQuery = now
 	return nil
 }

@@ -89,6 +89,8 @@ func (s *Session) emitAudit(ctx context.Context, event AuditEvent) error {
 	if s.auditSink == nil {
 		return nil
 	}
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
 	s.auditSequence++
 	event.SchemaVersion = AuditSchemaVersion
 	event.Sequence = s.auditSequence

@@ -149,6 +149,15 @@ type Session struct {
 
 	actionGate       chan struct{}
 	dispatchMu       sync.Mutex
+	auditMu          sync.Mutex
+	quotaMu          sync.Mutex
+	interruptMu      sync.Mutex
+	interruptGen     uint64
+	interruptCh      chan struct{}
+	readMu           sync.Mutex
+	readsClosed      bool
+	readWG           sync.WaitGroup
+	activeAnalyses   uint32
 	used             uint64
 	closeOnce        sync.Once
 	closeMu          sync.Mutex
@@ -247,6 +256,7 @@ func newSessionWithSinks(
 		catalog:           buildCatalogWithTraceExport(policy, capabilities, traceSink != nil),
 		cachedDiagnostics: diagnosticsFromCapabilities(capabilities),
 		ctx:               ctx, cancel: cancel, actionGate: make(chan struct{}, 1),
+		interruptCh:  make(chan struct{}),
 		observations: make(map[string]observationRecord), views: make(map[string]*View),
 		pngEncoderPool: &sessionPNGPool{},
 		leases:         make(map[[32]byte]capabilityLeaseRecord),
@@ -291,12 +301,18 @@ func (s *Session) Close() error {
 			s.stopHoldCleanup()
 		}
 		s.cancel()
+		s.triggerInterrupt()
+		s.readMu.Lock()
+		s.readsClosed = true
+		s.readMu.Unlock()
+		s.readWG.Wait()
 		<-s.actionGate
 		s.closeViews()
 		s.resetViewScratch()
 		s.closeRecorder()
 		s.closeCapabilityLeases()
 		s.closeObservations()
+		s.closeOCRAnalyzer()
 		s.actionGate <- struct{}{}
 	})
 
@@ -367,11 +383,33 @@ func (s *Session) run(ctx context.Context, request ActionRequest, dryRun bool) (
 	case <-s.actionGate:
 	}
 	defer func() {
+		s.actionGate <- struct{}{}
+	}()
+	startGen, interruptCh := s.currentInterruptState()
+	return s.runWithActionGateHeld(ctx, request, dryRun, id, started, startGen, interruptCh)
+}
+
+func (s *Session) runWithActionGateHeld(
+	ctx context.Context,
+	request ActionRequest,
+	dryRun bool,
+	id string,
+	started time.Time,
+	startGen uint64,
+	interruptCh <-chan struct{},
+) (result ActionResult, returnErr error) {
+	resultOperation := request.Operation
+	if !knownOperation(resultOperation) {
+		resultOperation = ""
+	}
+	defer func() {
 		if !dryRun {
 			s.recordNonSemanticAction(request, result, returnErr)
 		}
-		s.actionGate <- struct{}{}
 	}()
+	if err := s.checkInterrupted(startGen); err != nil {
+		return actionFailure(id, resultOperation, started, ErrorInterrupted, "agent operation interrupted", err)
+	}
 	if err := ctx.Err(); err != nil {
 		return contextFailure(ctx, id, resultOperation, started)
 	}
@@ -423,8 +461,12 @@ func (s *Session) run(ctx context.Context, request ActionRequest, dryRun bool) (
 		if s.used >= s.policy.MaxActions {
 			return actionFailure(id, request.Operation, started, ErrorPolicyDenied, "agent policy action limit reached", ErrPolicyDenied)
 		}
-		if err := s.validateActionRate(); err != nil {
-			return actionFailure(id, request.Operation, started, ErrorPolicyDenied, "agent policy action rate limit reached", err)
+		if err := s.waitOrValidateActionRate(ctx, dryRun, startGen, interruptCh); err != nil {
+			if errors.Is(err, ErrPolicyDenied) {
+				return actionFailure(id, request.Operation, started, ErrorPolicyDenied, "agent policy action rate limit reached", err)
+			}
+			code, message := classifyBackendError(err)
+			return actionFailure(id, request.Operation, started, code, message, err)
 		}
 	}
 	if err := s.emitAudit(ctx, AuditEvent{
@@ -493,7 +535,7 @@ func (s *Session) run(ctx context.Context, request ActionRequest, dryRun bool) (
 		}
 		return s.finishSuccessfulActionAudit(ctx, result)
 	}
-	holdLease, err := s.executeAuthorized(ctx, request, request.Precondition != nil)
+	holdLease, err := s.executeAuthorized(ctx, request, request.Precondition != nil, startGen, interruptCh)
 	if err != nil {
 		lineage.release()
 		code, message := classifyBackendError(err)
@@ -653,7 +695,15 @@ func (s *Session) validateActionTargets(ctx context.Context, request ActionReque
 	case OperationHoldRelease:
 		return s.validateRequiredHold(request.HoldRelease.HoldID)
 	case OperationClick:
-		return s.checkActiveHoldConflict(request)
+		if err := s.checkActiveHoldConflict(request); err != nil {
+			return err
+		}
+		if clickCompletePoint(*request.Click) {
+			return s.validateMoveTarget(ctx, MoveAction{
+				X: *request.Click.X, Y: *request.Click.Y, DisplayID: *request.Click.DisplayID,
+			})
+		}
+		return nil
 	case OperationScroll:
 		return s.validateMoveTarget(ctx, MoveAction{
 			X: request.Scroll.TargetX, Y: request.Scroll.TargetY,
@@ -828,6 +878,11 @@ func (s *Session) authorize(request ActionRequest) error {
 		if _, allowed := s.policy.allowButton[request.Click.Button]; !allowed {
 			return ErrPolicyDenied
 		}
+		if request.Click.DisplayID != nil {
+			if _, allowed := s.policy.allowDisplay[*request.Click.DisplayID]; !allowed {
+				return ErrPolicyDenied
+			}
+		}
 	}
 	if request.TypeText != nil && utf8.RuneCountInString(request.TypeText.Text) > s.policy.MaxTextRunes {
 		return ErrPolicyDenied
@@ -963,6 +1018,14 @@ func validateRequest(request ActionRequest) error {
 		if !validMouseButton(request.Click.Button) {
 			return errors.New("unsupported mouse button")
 		}
+		if clickHasPoint(*request.Click) {
+			if !clickCompletePoint(*request.Click) || *request.Click.DisplayID < 0 {
+				return errors.New("click target coordinates require x, y, and a non-negative display_id")
+			}
+		}
+		if request.Click.DwellMillis < 0 || request.Click.DwellMillis > maxAgentClickDwellMS {
+			return fmt.Errorf("click dwell_ms must be between 0 and %d", maxAgentClickDwellMS)
+		}
 	case OperationScroll:
 		if request.Scroll == nil || request.Scroll.DisplayID < 0 ||
 			request.Scroll.Events == 0 ||
@@ -984,6 +1047,18 @@ func validateRequest(request ActionRequest) error {
 		if request.KeyChord == nil || !validChordKey(request.KeyChord.Key) ||
 			request.KeyChord.TargetPID < 0 {
 			return errors.New("keyboard chord requires one canonical supported key and non-negative target PID")
+		}
+		if request.KeyChord.DwellMillis < 0 || request.KeyChord.DwellMillis > maxAgentChordDwellMS {
+			return fmt.Errorf("keyboard chord dwell_ms must be between 0 and %d", maxAgentChordDwellMS)
+		}
+		if request.KeyChord.Repeat > maxAgentChordRepeat {
+			return fmt.Errorf("keyboard chord repeat must be at most %d", maxAgentChordRepeat)
+		}
+		if request.KeyChord.RepeatIntervalMillis < 0 || request.KeyChord.RepeatIntervalMillis > maxAgentChordRepeatIntervalMS {
+			return fmt.Errorf("keyboard chord repeat_interval_ms must be between 0 and %d", maxAgentChordRepeatIntervalMS)
+		}
+		if request.KeyChord.Repeat <= 1 && request.KeyChord.RepeatIntervalMillis > 0 {
+			return errors.New("keyboard chord repeat_interval_ms requires repeat > 1")
 		}
 		seen := make(map[KeyModifier]struct{}, len(request.KeyChord.Modifiers))
 		for _, modifier := range request.KeyChord.Modifiers {
@@ -1014,7 +1089,7 @@ func validateRequest(request ActionRequest) error {
 	return nil
 }
 
-func (s *Session) execute(ctx context.Context, request ActionRequest, recheckFocus bool) (*HoldLease, error) {
+func (s *Session) execute(ctx context.Context, request ActionRequest, recheckFocus bool, startGen uint64, interruptCh <-chan struct{}) (*HoldLease, error) {
 	switch request.Operation {
 	case OperationMove:
 		if err := s.validateRequiredHoldLocked(request.Move.RequireHoldID); err != nil {
@@ -1029,24 +1104,19 @@ func (s *Session) execute(ctx context.Context, request ActionRequest, recheckFoc
 		if err := s.validateRequiredHoldLocked(request.MoveRelative.RequireHoldID); err != nil {
 			return nil, err
 		}
-		return nil, s.executeMoveRelative(ctx, *request.MoveRelative, recheckFocus)
+		return nil, s.executeMoveRelative(ctx, *request.MoveRelative, recheckFocus, startGen, interruptCh)
 	case OperationClick:
 		if err := s.checkActiveHoldConflictLocked(request); err != nil {
 			return nil, err
 		}
-		return nil, s.clickMutationError(
-			request.Click.Button,
-			s.doBackendMutation(ctx, func() error {
-				return s.driver.ClickImmediate(request.Click.Button, request.Click.Double)
-			}),
-		)
+		return nil, s.executeClick(ctx, *request.Click, startGen, interruptCh)
 	case OperationScroll:
 		return nil, s.executeScroll(ctx, *request.Scroll)
 	case OperationDrag:
 		if err := s.checkActiveHoldConflictLocked(request); err != nil {
 			return nil, err
 		}
-		return nil, s.executeDrag(ctx, *request.Drag)
+		return nil, s.executeDrag(ctx, *request.Drag, startGen, interruptCh)
 	case OperationTypeText:
 		return nil, ambiguousMutationError(
 			s.doBackendMutation(ctx, func() error {
@@ -1057,7 +1127,7 @@ func (s *Session) execute(ctx context.Context, request ActionRequest, recheckFoc
 		if err := s.checkActiveHoldConflictLocked(request); err != nil {
 			return nil, err
 		}
-		return nil, s.executeKeyChord(ctx, *request.KeyChord, recheckFocus)
+		return nil, s.executeKeyChord(ctx, *request.KeyChord, recheckFocus, startGen, interruptCh)
 	case OperationHoldAcquire:
 		return s.executeHoldAcquire(ctx, *request.HoldAcquire, recheckFocus)
 	case OperationHoldRelease:
@@ -1069,24 +1139,29 @@ func (s *Session) execute(ctx context.Context, request ActionRequest, recheckFoc
 	}
 }
 
-func (s *Session) executeAuthorized(ctx context.Context, request ActionRequest, recheckFocus bool) (*HoldLease, error) {
+func (s *Session) executeAuthorized(ctx context.Context, request ActionRequest, recheckFocus bool, startGen uint64, interruptCh <-chan struct{}) (*HoldLease, error) {
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
 	s.expireDueHoldsLocked(s.now())
 	if s.inputTainted {
 		return nil, ErrInputCleanup
 	}
+	if err := s.checkInterrupted(startGen); err != nil {
+		return nil, err
+	}
 	if err := s.executionError(ctx); err != nil {
 		return nil, err
 	}
 	if request.Operation != OperationHoldRelease {
-		if err := s.validateActionRate(); err != nil {
-			return nil, err
+		if !s.policy.PaceActionInterval {
+			if err := s.validateActionRate(); err != nil {
+				return nil, err
+			}
 		}
 		s.used++
 		s.lastAction = s.now()
 	}
-	return s.execute(ctx, request, recheckFocus)
+	return s.execute(ctx, request, recheckFocus, startGen, interruptCh)
 }
 
 func classifyBackendError(err error) (ErrorCode, string) {
@@ -1115,6 +1190,8 @@ func classifyBackendError(err error) (ErrorCode, string) {
 		return ErrorHoldReleased, "input hold lease is already released"
 	case errors.Is(err, ErrInputCleanup):
 		return ErrorCleanupFailed, "pressed input cleanup failed; do not retry the action"
+	case errors.Is(err, ErrInterrupted):
+		return ErrorInterrupted, "agent operation interrupted"
 	case errors.Is(err, ErrWorkerWedged):
 		return ErrorTimedOut, "native backend worker timed out; close the session before continuing"
 	case errors.Is(err, context.DeadlineExceeded):

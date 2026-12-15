@@ -93,18 +93,42 @@ type ocrAnalyzer interface {
 	Analyze(context.Context, *image.RGBA, []string) ([]rawOCRBox, error)
 }
 
+func (s *Session) enterDetachedRead(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return observationContextError(ctx)
+	}
+	s.readMu.Lock()
+	if s.readsClosed || s.ctx.Err() != nil {
+		s.readMu.Unlock()
+		return s.ensureOpen()
+	}
+	s.readWG.Add(1)
+	s.readMu.Unlock()
+	return nil
+}
+
+type closableOCRAnalyzer interface {
+	Close()
+}
+
+func (s *Session) closeOCRAnalyzer() {
+	if closer, ok := s.ocrAnalyzer.(closableOCRAnalyzer); ok {
+		closer.Close()
+	}
+}
+
 // OCR extracts bounded, sanitized word boxes from one explicit subregion of a
-// live desktop.view observation.
+// live desktop.view observation without blocking Session.actionGate.
 func (s *Session) OCR(ctx context.Context, request OCRRequest) (OCRResult, error) {
 	var result OCRResult
 	result.Metadata = analysisMetadata(request.ObservationID, request.Region, s.ocrBackend, s.ocrModel)
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := s.acquire(ctx); err != nil {
+	if err := s.enterDetachedRead(ctx); err != nil {
 		return result, analysisOperationError(OperationOCR, err)
 	}
-	defer s.release()
+	defer s.readWG.Done()
 	if err := s.ensureOpen(); err != nil {
 		return result, analysisOperationError(OperationOCR, err)
 	}
@@ -122,15 +146,17 @@ func (s *Session) OCR(ctx context.Context, request OCRRequest) (OCRResult, error
 		return result, analysisError(OperationOCR, ErrorPolicyDenied, "agent policy denied the available OCR backend", ErrPolicyDenied)
 	}
 	started := s.now()
-	analysisCtx, cancel, err := s.beginAnalysis(ctx, OperationOCR, request.ObservationID)
+	analysisCtx, cancel, releaseSlot, err := s.beginAnalysis(ctx, OperationOCR, request.ObservationID)
 	if err != nil {
 		return result, err
 	}
+	defer releaseSlot()
 	defer cancel()
 	img, redacted, err := s.analysisImage(analysisCtx, OperationOCR, request.ObservationID, request.Region)
 	if err != nil {
 		return result, s.finishAnalysisFailure(ctx, OperationOCR, request.ObservationID, err)
 	}
+	defer wipeMutableImage(img)
 	boxes, err := runOCRAnalyzer(analysisCtx, s.ocrAnalyzer, img, append([]string(nil), request.Languages...))
 	if err != nil {
 		clearRawOCRBoxes(boxes)
@@ -168,17 +194,18 @@ func (s *Session) OCR(ctx context.Context, request OCRRequest) (OCRResult, error
 }
 
 // DetectVisualElements returns bounded deterministic geometry proposals from
-// one explicit subregion of a live desktop.view observation.
+// one explicit subregion of a live desktop.view observation without blocking
+// Session.actionGate.
 func (s *Session) DetectVisualElements(ctx context.Context, request VisualElementsRequest) (VisualElementsResult, error) {
 	var result VisualElementsResult
 	result.Metadata = analysisMetadata(request.ObservationID, request.Region, VisualAnalysisBackend, VisualAnalysisModel)
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := s.acquire(ctx); err != nil {
+	if err := s.enterDetachedRead(ctx); err != nil {
 		return result, analysisOperationError(OperationDetectElements, err)
 	}
-	defer s.release()
+	defer s.readWG.Done()
 	if err := s.ensureOpen(); err != nil {
 		return result, analysisOperationError(OperationDetectElements, err)
 	}
@@ -190,10 +217,11 @@ func (s *Session) DetectVisualElements(ctx context.Context, request VisualElemen
 		return result, analysisError(OperationDetectElements, ErrorPolicyDenied, "agent policy denied visual element detection", ErrPolicyDenied)
 	}
 	started := s.now()
-	analysisCtx, cancel, err := s.beginAnalysis(ctx, OperationDetectElements, request.ObservationID)
+	analysisCtx, cancel, releaseSlot, err := s.beginAnalysis(ctx, OperationDetectElements, request.ObservationID)
 	if err != nil {
 		return result, err
 	}
+	defer releaseSlot()
 	defer cancel()
 	if err := acquireAnalysisWorker(analysisCtx); err != nil {
 		return result, s.finishAnalysisFailure(ctx, OperationDetectElements, request.ObservationID, analysisOperationError(OperationDetectElements, err))
@@ -341,26 +369,52 @@ func (s *Session) authorizeOCRLanguages(languages []string) error {
 	return nil
 }
 
-func (s *Session) beginAnalysis(ctx context.Context, operation Operation, observationID string) (context.Context, context.CancelFunc, error) {
+func (s *Session) beginAnalysis(ctx context.Context, operation Operation, observationID string) (context.Context, context.CancelFunc, func(), error) {
+	s.quotaMu.Lock()
 	if s.usedAnalyses >= s.policy.MaxAnalyses {
-		return nil, nil, analysisError(operation, ErrorPolicyDenied, "agent policy image analysis quota reached", ErrPolicyDenied)
+		s.quotaMu.Unlock()
+		return nil, nil, nil, analysisError(operation, ErrorPolicyDenied, "agent policy image analysis quota reached", ErrPolicyDenied)
+	}
+	if s.policy.MaxConcurrentAnalyses > 0 && s.activeAnalyses >= s.policy.MaxConcurrentAnalyses {
+		s.quotaMu.Unlock()
+		return nil, nil, nil, analysisError(operation, ErrorPolicyDenied, "agent policy concurrent image analysis limit reached", ErrPolicyDenied)
 	}
 	now := s.now()
 	if !s.lastAnalysis.IsZero() {
 		minimum := time.Duration(s.policy.MinAnalysisIntervalMillis) * time.Millisecond
 		elapsed := now.Sub(s.lastAnalysis)
 		if elapsed < 0 || elapsed < minimum {
-			return nil, nil, analysisError(operation, ErrorPolicyDenied, "agent policy image analysis rate limit reached", ErrPolicyDenied)
+			s.quotaMu.Unlock()
+			return nil, nil, nil, analysisError(operation, ErrorPolicyDenied, "agent policy image analysis rate limit reached", ErrPolicyDenied)
 		}
 	}
-	if err := s.emitAudit(ctx, AuditEvent{Kind: AuditObservationStarted, Operation: operation, ObservationID: observationID}); err != nil {
-		return nil, nil, analysisError(operation, ErrorAuditDelivery, "audit sink rejected image analysis intent", err)
-	}
+	prevLastAnalysis := s.lastAnalysis
 	s.usedAnalyses++
 	s.lastAnalysis = now
+	s.activeAnalyses++
+	s.quotaMu.Unlock()
+
+	releaseSlot := func() {
+		s.quotaMu.Lock()
+		if s.activeAnalyses > 0 {
+			s.activeAnalyses--
+		}
+		s.quotaMu.Unlock()
+	}
+
+	if err := s.emitAudit(ctx, AuditEvent{Kind: AuditObservationStarted, Operation: operation, ObservationID: observationID}); err != nil {
+		s.quotaMu.Lock()
+		s.usedAnalyses--
+		s.lastAnalysis = prevLastAnalysis
+		if s.activeAnalyses > 0 {
+			s.activeAnalyses--
+		}
+		s.quotaMu.Unlock()
+		return nil, nil, nil, analysisError(operation, ErrorAuditDelivery, "audit sink rejected image analysis intent", err)
+	}
 	analysisCtx, cancel := context.WithTimeout(ctx, time.Duration(s.policy.AnalysisTimeoutMillis)*time.Millisecond)
 	stopSessionCancel := context.AfterFunc(s.ctx, cancel)
-	return analysisCtx, func() { stopSessionCancel(); cancel() }, nil
+	return analysisCtx, func() { stopSessionCancel(); cancel() }, releaseSlot, nil
 }
 
 func (s *Session) analysisImage(ctx context.Context, operation Operation, id string, region CaptureRegion) (*image.RGBA, bool, error) {

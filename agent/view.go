@@ -483,6 +483,10 @@ func (s *Session) View(ctx context.Context, request ViewRequest) (*View, error) 
 		return nil, viewOperationError(err)
 	}
 	defer s.release()
+	return s.viewWithActionGateHeld(ctx, request)
+}
+
+func (s *Session) viewWithActionGateHeld(ctx context.Context, request ViewRequest) (*View, error) {
 	if err := s.ensureOpen(); err != nil {
 		return nil, viewOperationError(err)
 	}
