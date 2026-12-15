@@ -10,8 +10,10 @@ import (
 	"hash/crc32"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"io"
+	"math"
 	"os"
 	"runtime"
 	"sync"
@@ -23,7 +25,102 @@ import (
 const (
 	ViewSchemaVersion = "1"
 	ViewMIMEType      = "image/png"
+	ViewMIMETypeJPEG  = "image/jpeg"
+
+	defaultViewJPEGQuality = 75
+	minViewJPEGQuality     = 1
+	maxViewJPEGQuality     = 100
 )
+
+// ViewFormat selects the encoded image format returned by desktop.view.
+type ViewFormat string
+
+const (
+	ViewFormatPNG  ViewFormat = "png"
+	ViewFormatJPEG ViewFormat = "jpeg"
+)
+
+var allViewFormats = []ViewFormat{
+	ViewFormatPNG,
+	ViewFormatJPEG,
+}
+
+func validViewFormat(format ViewFormat) bool {
+	return format == ViewFormatPNG || format == ViewFormatJPEG
+}
+
+func normalizeViewFormat(format ViewFormat) ViewFormat {
+	if format == "" {
+		return ViewFormatPNG
+	}
+	return format
+}
+
+func viewMIMETypeForFormat(format ViewFormat) string {
+	if normalizeViewFormat(format) == ViewFormatJPEG {
+		return ViewMIMETypeJPEG
+	}
+	return ViewMIMEType
+}
+
+type sessionPNGPool struct {
+	mu  sync.Mutex
+	buf *png.EncoderBuffer
+}
+
+func (p *sessionPNGPool) Get() *png.EncoderBuffer {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	buf := p.buf
+	p.buf = nil
+	p.mu.Unlock()
+	return buf
+}
+
+func (p *sessionPNGPool) Put(buf *png.EncoderBuffer) {
+	if p == nil || buf == nil {
+		return
+	}
+	p.mu.Lock()
+	p.buf = buf
+	p.mu.Unlock()
+}
+
+func (p *sessionPNGPool) reset() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.buf = nil
+	p.mu.Unlock()
+}
+
+func (s *Session) acquireViewScaleScratch(width, height int) *image.RGBA {
+	needed := width * height * 4
+	if s.viewScaleScratch != nil && cap(s.viewScaleScratch.Pix) >= needed {
+		s.viewScaleScratch.Pix = s.viewScaleScratch.Pix[:needed]
+		s.viewScaleScratch.Stride = width * 4
+		s.viewScaleScratch.Rect = image.Rect(0, 0, width, height)
+		return s.viewScaleScratch
+	}
+	if s.viewScaleScratch != nil {
+		clear(s.viewScaleScratch.Pix)
+	}
+	s.viewScaleScratch = image.NewRGBA(image.Rect(0, 0, width, height))
+	return s.viewScaleScratch
+}
+
+func (s *Session) resetViewScratch() {
+	if s.viewScaleScratch != nil {
+		clear(s.viewScaleScratch.Pix)
+		s.viewScaleScratch = nil
+	}
+	if s.pngEncoderPool != nil {
+		s.pngEncoderPool.reset()
+	}
+}
 
 var errViewEncodedLimit = errors.New("agent: encoded view exceeds policy limit")
 
@@ -32,10 +129,18 @@ var errViewEncodedLimit = errors.New("agent: encoded view exceeds policy limit")
 // must be present. Optional RequireHoldID binds the view to an active hold
 // lease and fails closed if that lease has expired or been released.
 type ViewRequest struct {
-	Region        *CaptureRegion `json:"region,omitempty"`
-	FullDisplayID *int           `json:"full_display_id,omitempty"`
-	Confirmed     bool           `json:"confirmed,omitempty"`
-	RequireHoldID string         `json:"require_hold_id,omitempty"`
+	Region            *CaptureRegion `json:"region,omitempty"`
+	FullDisplayID     *int           `json:"full_display_id,omitempty"`
+	Confirmed         bool           `json:"confirmed,omitempty"`
+	RequireHoldID     string         `json:"require_hold_id,omitempty"`
+	Format            ViewFormat     `json:"format,omitempty"`
+	Quality           int            `json:"quality,omitempty"`
+	FastCompression   bool           `json:"fast_compression,omitempty"`
+	MaxWidth          int            `json:"max_width,omitempty"`
+	MaxHeight         int            `json:"max_height,omitempty"`
+	IfChangedSince    string         `json:"if_changed_since,omitempty"`
+	DiffThreshold     float64        `json:"diff_threshold,omitempty"`
+	RetainObservation *bool          `json:"retain_observation,omitempty"`
 }
 
 // ViewMetadata is the sanitized structured portion of an image observation.
@@ -47,11 +152,17 @@ type ViewMetadata struct {
 	Region                CaptureRegion `json:"region"`
 	Width                 int           `json:"width"`
 	Height                int           `json:"height"`
+	SourceWidth           int           `json:"source_width,omitempty"`
+	SourceHeight          int           `json:"source_height,omitempty"`
+	ScaleX                float64       `json:"scale_x,omitempty"`
+	ScaleY                float64       `json:"scale_y,omitempty"`
 	Backend               string        `json:"backend"`
 	MIMEType              string        `json:"mime_type"`
 	CaptureDurationMillis int64         `json:"capture_duration_ms"`
 	Downscaled            bool          `json:"downscaled,omitempty"`
 	Redacted              bool          `json:"redacted,omitempty"`
+	Unchanged             bool          `json:"unchanged,omitempty"`
+	MatchedObservationID  string        `json:"matched_observation_id,omitempty"`
 }
 
 // View owns one encoded, metadata-free image until TakePNG transfers that
@@ -70,37 +181,165 @@ type View struct {
 // implementation. The caller relinquishes the byte slice on success. Normal
 // RobotGo callers should use Session.View instead.
 func NewImageView(metadata ViewMetadata, encodedPNG []byte) (*View, error) {
+	if metadata.MIMEType != ViewMIMEType {
+		return nil, errors.New("agent: invalid image view envelope")
+	}
+	return NewEncodedImageView(metadata, encodedPNG)
+}
+
+// NewEncodedImageView adopts one metadata-free PNG or JPEG produced by a
+// custom Session implementation. The caller relinquishes the byte slice on
+// success. Normal RobotGo callers should use Session.View instead.
+func NewEncodedImageView(metadata ViewMetadata, encoded []byte) (*View, error) {
+	if err := validateViewMetadataEnvelope(metadata, len(encoded)); err != nil {
+		return nil, err
+	}
+	switch metadata.MIMEType {
+	case ViewMIMEType:
+		if err := validateMetadataFreeViewPNG(encoded); err != nil {
+			return nil, errors.New("agent: image view PNG contains invalid or unsupported chunks")
+		}
+		configuration, err := png.DecodeConfig(bytes.NewReader(encoded))
+		if err != nil || configuration.Width != metadata.Width || configuration.Height != metadata.Height {
+			return nil, errors.New("agent: image view PNG does not match its metadata")
+		}
+		decoded, err := png.Decode(bytes.NewReader(encoded))
+		if err != nil {
+			return nil, errors.New("agent: image view PNG does not match its metadata")
+		}
+		defer wipeMutableImage(decoded)
+		if decoded.Bounds().Dx() != metadata.Width || decoded.Bounds().Dy() != metadata.Height {
+			return nil, errors.New("agent: image view PNG does not match its metadata")
+		}
+	case ViewMIMETypeJPEG:
+		if err := validateMetadataFreeViewJPEG(encoded); err != nil {
+			return nil, errors.New("agent: image view JPEG contains invalid or unsupported segments")
+		}
+		configuration, err := jpeg.DecodeConfig(bytes.NewReader(encoded))
+		if err != nil || configuration.Width != metadata.Width || configuration.Height != metadata.Height {
+			return nil, errors.New("agent: image view JPEG does not match its metadata")
+		}
+		decoded, err := jpeg.Decode(bytes.NewReader(encoded))
+		if err != nil {
+			return nil, errors.New("agent: image view JPEG does not match its metadata")
+		}
+		defer wipeMutableImage(decoded)
+		if decoded.Bounds().Dx() != metadata.Width || decoded.Bounds().Dy() != metadata.Height {
+			return nil, errors.New("agent: image view JPEG does not match its metadata")
+		}
+	default:
+		return nil, errors.New("agent: unsupported image view MIME type")
+	}
+	return &View{Metadata: metadata, data: encoded}, nil
+}
+
+// newTrustedImageView constructs a View from bytes just produced by
+// encodeViewImage inside Session.View, avoiding redundant full image decoding
+// and chunk re-scanning while still enforcing all envelope bounds.
+func newTrustedImageView(metadata ViewMetadata, encoded []byte) (*View, error) {
+	if err := validateViewMetadataEnvelope(metadata, len(encoded)); err != nil {
+		return nil, err
+	}
+	return &View{Metadata: metadata, data: encoded}, nil
+}
+
+func validateViewMetadataEnvelope(metadata ViewMetadata, encodedLen int) error {
 	if metadata.SchemaVersion != ViewSchemaVersion ||
 		!validObservationID(metadata.ObservationID) || metadata.Backend == "" ||
 		len(metadata.Backend) > 128 || sanitizeUIText(metadata.Backend) != metadata.Backend ||
-		metadata.MIMEType != ViewMIMEType || metadata.Width <= 0 || metadata.Height <= 0 ||
+		(metadata.MIMEType != ViewMIMEType && metadata.MIMEType != ViewMIMETypeJPEG) ||
+		metadata.Width <= 0 || metadata.Height <= 0 ||
 		metadata.Width > maxAgentViewDimension || metadata.Height > maxAgentViewDimension ||
 		metadata.Width > metadata.Region.Width || metadata.Height > metadata.Region.Height ||
 		metadata.Downscaled != (metadata.Width != metadata.Region.Width || metadata.Height != metadata.Region.Height) ||
 		metadata.CreatedAt.IsZero() || metadata.CaptureDurationMillis < 0 ||
 		metadata.CaptureDurationMillis > maxAgentViewTimeoutMS ||
-		len(encodedPNG) == 0 || len(encodedPNG) > maxAgentViewEncodedBytes {
-		return nil, errors.New("agent: invalid image view envelope")
+		encodedLen == 0 || encodedLen > maxAgentViewEncodedBytes {
+		return errors.New("agent: invalid image view envelope")
+	}
+	if metadata.SourceWidth != 0 && metadata.SourceWidth != metadata.Region.Width {
+		return errors.New("agent: invalid image view envelope")
+	}
+	if metadata.SourceHeight != 0 && metadata.SourceHeight != metadata.Region.Height {
+		return errors.New("agent: invalid image view envelope")
 	}
 	if err := validateCaptureRegion(metadata.Region, maxAgentCapturePixels); err != nil {
-		return nil, errors.New("agent: invalid image view region")
+		return errors.New("agent: invalid image view region")
 	}
-	if err := validateMetadataFreeViewPNG(encodedPNG); err != nil {
-		return nil, errors.New("agent: image view PNG contains invalid or unsupported chunks")
+	return nil
+}
+
+func validateMetadataFreeViewJPEG(data []byte) error {
+	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+		return errors.New("agent: invalid JPEG signature")
 	}
-	configuration, err := png.DecodeConfig(bytes.NewReader(encodedPNG))
-	if err != nil || configuration.Width != metadata.Width || configuration.Height != metadata.Height {
-		return nil, errors.New("agent: image view PNG does not match its metadata")
+	seenSOF, seenSOS := false, false
+	offset := 2
+	for offset < len(data) {
+		if data[offset] != 0xFF {
+			return errors.New("agent: invalid JPEG marker framing")
+		}
+		for offset < len(data) && data[offset] == 0xFF {
+			offset++
+		}
+		if offset >= len(data) {
+			return errors.New("agent: truncated JPEG marker")
+		}
+		marker := data[offset]
+		offset++
+		switch marker {
+		case 0xD9: // EOI
+			if !seenSOF || !seenSOS || offset != len(data) {
+				return errors.New("agent: invalid JPEG end")
+			}
+			return nil
+		case 0xC0, 0xC2, 0xC4, 0xDB, 0xDD: // SOF0, SOF2, DHT, DQT, DRI
+			if marker == 0xC0 || marker == 0xC2 {
+				seenSOF = true
+			}
+			if offset+2 > len(data) {
+				return errors.New("agent: truncated JPEG segment")
+			}
+			segLen := int(binary.BigEndian.Uint16(data[offset : offset+2]))
+			if segLen < 2 || offset+segLen > len(data) {
+				return errors.New("agent: invalid JPEG segment length")
+			}
+			offset += segLen
+		case 0xDA: // SOS followed by entropy-coded scan until EOI/next marker
+			if !seenSOF || offset+2 > len(data) {
+				return errors.New("agent: invalid JPEG scan header")
+			}
+			segLen := int(binary.BigEndian.Uint16(data[offset : offset+2]))
+			if segLen < 2 || offset+segLen > len(data) {
+				return errors.New("agent: invalid JPEG scan length")
+			}
+			offset += segLen
+			seenSOS = true
+			for offset < len(data) {
+				if data[offset] != 0xFF {
+					offset++
+					continue
+				}
+				if offset+1 >= len(data) {
+					return errors.New("agent: truncated JPEG entropy stream")
+				}
+				next := data[offset+1]
+				if next == 0x00 || (next >= 0xD0 && next <= 0xD7) {
+					offset += 2
+					continue
+				}
+				if next == 0xFF {
+					offset++
+					continue
+				}
+				break
+			}
+		default:
+			// Reject all APP0..APP15 (EXIF/XMP/ICC/JFIF) and COM segments.
+			return errors.New("agent: JPEG ancillary metadata segments are not accepted")
+		}
 	}
-	decoded, err := png.Decode(bytes.NewReader(encodedPNG))
-	if err != nil {
-		return nil, errors.New("agent: image view PNG does not match its metadata")
-	}
-	defer wipeMutableImage(decoded)
-	if decoded.Bounds().Dx() != metadata.Width || decoded.Bounds().Dy() != metadata.Height {
-		return nil, errors.New("agent: image view PNG does not match its metadata")
-	}
-	return &View{Metadata: metadata, data: encodedPNG}, nil
+	return errors.New("agent: missing JPEG end")
 }
 
 func validateMetadataFreeViewPNG(data []byte) error {
@@ -157,9 +396,20 @@ func validateMetadataFreeViewPNG(data []byte) error {
 	return nil
 }
 
-// TakePNG transfers the encoded image to the caller exactly once. The caller
-// must clear the returned bytes after its transport or consumer is finished.
+// TakePNG transfers the encoded PNG image to the caller exactly once. Callers
+// that request non-PNG formats should use TakeBytes. The caller must clear the
+// returned bytes after its transport or consumer is finished.
 func (view *View) TakePNG() ([]byte, error) {
+	if view == nil || view.Metadata.MIMEType != ViewMIMEType {
+		return nil, ErrObservationClosed
+	}
+	return view.TakeBytes()
+}
+
+// TakeBytes transfers the encoded image (PNG or JPEG) to the caller exactly
+// once. The caller must clear the returned bytes after its transport or
+// consumer is finished.
+func (view *View) TakeBytes() ([]byte, error) {
 	if view == nil {
 		return nil, ErrObservationClosed
 	}
@@ -208,7 +458,7 @@ func (robotGoDriver) CaptureView(
 	allowPortal bool,
 ) (image.Image, string, error) {
 	if runtime.GOOS == goOSLinux && robotgo.DetectDisplayServer() == robotgo.DisplayServerWayland {
-		return captureWaylandAgentWithBackend(
+		img, backend, err := captureWaylandAgentWithBackend(
 			ctx,
 			region,
 			!allowPortal || os.Getenv(disablePortalEnv) != "",
@@ -216,6 +466,7 @@ func (robotGoDriver) CaptureView(
 			robotgo.ScreenCastCaptureReady,
 			robotgo.CaptureScreenCastDisplay,
 		)
+		return wrapOwnedCapture(img), backend, err
 	}
 	img, err := (robotGoDriver{}).Capture(ctx, region)
 	return img, string(robotgo.LastBackend()), err
@@ -294,12 +545,57 @@ func (s *Session) View(ctx context.Context, request ViewRequest) (*View, error) 
 	if err != nil {
 		return s.finishViewFailure(ctx, nil, viewOperationError(err))
 	}
-	encoded, width, height, downscaled, err := encodeViewPNG(
+	format := normalizeViewFormat(request.Format)
+	mimeType := viewMIMETypeForFormat(format)
+	maxWidth, maxHeight := s.effectiveViewBounds(request)
+	if request.IfChangedSince != "" {
+		unchanged, diffErr := s.viewFrameUnchanged(viewCtx, request.IfChangedSince, request.DiffThreshold, frame, redacted)
+		if diffErr != nil {
+			return s.finishViewFailure(ctx, nil, viewOperationError(diffErr))
+		}
+		if unchanged {
+			if err := s.viewExecutionError(viewCtx); err != nil {
+				return s.finishViewFailure(ctx, nil, err)
+			}
+			if err := s.validateRequiredHold(request.RequireHoldID); err != nil {
+				return s.finishViewFailure(ctx, nil, viewOperationError(err))
+			}
+			width, height := boundedViewDimensions(region.Width, region.Height, maxWidth, maxHeight)
+			metadata := ViewMetadata{
+				SchemaVersion: ViewSchemaVersion, ObservationID: request.IfChangedSince,
+				CreatedAt: s.now().UTC(), Region: region, Width: width, Height: height,
+				SourceWidth: region.Width, SourceHeight: region.Height,
+				ScaleX: float64(width) / float64(region.Width),
+				ScaleY: float64(height) / float64(region.Height),
+				Backend: backend, MIMEType: mimeType,
+				CaptureDurationMillis: max(int64(0), s.now().Sub(started).Milliseconds()),
+				Downscaled:            width != region.Width || height != region.Height,
+				Redacted:              redacted,
+				Unchanged:             true,
+				MatchedObservationID:  request.IfChangedSince,
+			}
+			if metadata.Backend == "" {
+				metadata.Backend = capability.Backend
+			}
+			view := &View{Metadata: metadata, closed: true}
+			if err := s.emitAudit(ctx, AuditEvent{
+				Kind: AuditObservationFinished, Operation: OperationView,
+				ObservationID: view.Metadata.ObservationID,
+			}); err != nil {
+				return view, viewError(ErrorAuditDelivery, "image view completed but audit delivery failed", err)
+			}
+			return view, nil
+		}
+	}
+	encoded, width, height, downscaled, err := s.encodeViewImage(
 		viewCtx,
 		frame.buffer,
-		s.policy.MaxViewWidth,
-		s.policy.MaxViewHeight,
+		maxWidth,
+		maxHeight,
 		s.policy.MaxViewEncodedBytes,
+		format,
+		request.Quality,
+		request.FastCompression,
 	)
 	if err != nil {
 		if errors.Is(err, errViewEncodedLimit) {
@@ -311,14 +607,17 @@ func (s *Session) View(ctx context.Context, request ViewRequest) (*View, error) 
 	metadata := ViewMetadata{
 		SchemaVersion: ViewSchemaVersion, ObservationID: newObservationID(),
 		CreatedAt: s.now().UTC(), Region: region, Width: width, Height: height,
-		Backend: backend, MIMEType: ViewMIMEType,
+		SourceWidth: region.Width, SourceHeight: region.Height,
+		ScaleX: float64(width) / float64(region.Width),
+		ScaleY: float64(height) / float64(region.Height),
+		Backend: backend, MIMEType: mimeType,
 		CaptureDurationMillis: max(int64(0), s.now().Sub(started).Milliseconds()),
 		Downscaled:            downscaled, Redacted: redacted,
 	}
 	if metadata.Backend == "" {
 		metadata.Backend = capability.Backend
 	}
-	view, err := NewImageView(metadata, encoded)
+	view, err := newTrustedImageView(metadata, encoded)
 	if err != nil {
 		clear(encoded)
 		return s.finishViewFailure(ctx, nil, viewOperationError(err))
@@ -331,9 +630,11 @@ func (s *Session) View(ctx context.Context, request ViewRequest) (*View, error) 
 		_ = view.Close()
 		return s.finishViewFailure(ctx, nil, viewOperationError(err))
 	}
-	s.storeViewObservation(view.Metadata, frame, redacted)
+	if request.RetainObservation == nil || *request.RetainObservation {
+		s.storeViewObservation(view.Metadata, frame, redacted)
+		retained = true
+	}
 	s.trackView(view)
-	retained = true
 	if err := s.emitAudit(ctx, AuditEvent{
 		Kind: AuditObservationFinished, Operation: OperationView,
 		ObservationID: view.Metadata.ObservationID,
@@ -355,6 +656,42 @@ func (s *Session) authorizeView(request ViewRequest) error {
 	}
 	if request.RequireHoldID != "" && !validHoldID(request.RequireHoldID) {
 		return viewError(ErrorInvalidInput, "image view require_hold_id must be a valid hold lease ID", nil)
+	}
+	format := normalizeViewFormat(request.Format)
+	if !validViewFormat(format) {
+		return viewError(ErrorInvalidInput, "unsupported image view format", nil)
+	}
+	if _, allowed := s.policy.allowViewFormat[format]; !allowed {
+		return viewError(ErrorPolicyDenied, "agent policy denied the image view format", ErrPolicyDenied)
+	}
+	if request.Quality != 0 {
+		if format != ViewFormatJPEG {
+			return viewError(ErrorInvalidInput, "image view quality is supported only for jpeg format", nil)
+		}
+		if request.Quality < minViewJPEGQuality || request.Quality > maxViewJPEGQuality {
+			return viewError(ErrorInvalidInput, "image view quality must be between 1 and 100", nil)
+		}
+	}
+	if request.FastCompression && format != ViewFormatPNG {
+		return viewError(ErrorInvalidInput, "image view fast_compression is supported only for png format", nil)
+	}
+	if request.MaxWidth < 0 || request.MaxHeight < 0 {
+		return viewError(ErrorInvalidInput, "image view dimensions must be non-negative", nil)
+	}
+	if request.MaxWidth > s.policy.MaxViewWidth || request.MaxHeight > s.policy.MaxViewHeight {
+		return viewError(ErrorPolicyDenied, "image view dimensions exceed policy limits", ErrPolicyDenied)
+	}
+	if request.IfChangedSince != "" && !validObservationID(request.IfChangedSince) {
+		return viewError(ErrorInvalidInput, "image view if_changed_since must be a valid observation ID", nil)
+	}
+	if request.DiffThreshold != 0 {
+		if request.IfChangedSince == "" {
+			return viewError(ErrorInvalidInput, "image view diff_threshold requires if_changed_since", nil)
+		}
+		if math.IsNaN(request.DiffThreshold) || math.IsInf(request.DiffThreshold, 0) ||
+			request.DiffThreshold < 0 || request.DiffThreshold > 1 {
+			return viewError(ErrorInvalidInput, "image view diff_threshold must be between 0 and 1", nil)
+		}
 	}
 	if request.FullDisplayID != nil {
 		if *request.FullDisplayID < 0 {
@@ -531,11 +868,100 @@ func fillRGBA(ctx context.Context, target *image.RGBA, rect image.Rectangle, val
 	return nil
 }
 
-func encodeViewPNG(
+func (s *Session) effectiveViewBounds(request ViewRequest) (int, int) {
+	maxWidth := s.policy.MaxViewWidth
+	if request.MaxWidth > 0 && request.MaxWidth < maxWidth {
+		maxWidth = request.MaxWidth
+	}
+	maxHeight := s.policy.MaxViewHeight
+	if request.MaxHeight > 0 && request.MaxHeight < maxHeight {
+		maxHeight = request.MaxHeight
+	}
+	return maxWidth, maxHeight
+}
+
+func (s *Session) viewFrameUnchanged(
+	ctx context.Context,
+	previousID string,
+	threshold float64,
+	frame *capturedFrame,
+	redacted bool,
+) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	prev, ok := s.observation(previousID)
+	if !ok || !prev.hasCapture || prev.region != frame.metadata.Region || prev.redacted != redacted {
+		return false, nil
+	}
+	if prev.digest == frame.metadata.SHA256 {
+		return true, nil
+	}
+	if threshold <= 0 {
+		return false, nil
+	}
+	return captureBuffersWithinDiffThreshold(ctx, prev.capture, frame.buffer, threshold)
+}
+
+func captureBuffersWithinDiffThreshold(
+	ctx context.Context,
+	previous, current *captureBuffer,
+	threshold float64,
+) (bool, error) {
+	if previous == nil || current == nil || !previous.acquireUse() {
+		return false, nil
+	}
+	defer previous.releaseUse()
+	if !current.acquireUse() {
+		return false, ErrObservationClosed
+	}
+	defer current.releaseUse()
+	prevImg := previous.pixels
+	currImg := current.pixels
+	if prevImg == nil || currImg == nil || prevImg.Bounds() != currImg.Bounds() {
+		return false, nil
+	}
+	width, height := currImg.Bounds().Dx(), currImg.Bounds().Dy()
+	if width <= 0 || height <= 0 {
+		return false, nil
+	}
+	maxDiff := uint64(math.Floor(threshold * float64(uint64(width)*uint64(height)*3*255)))
+	var totalDiff uint64
+	for y := 0; y < height; y++ {
+		if y&63 == 0 {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+		}
+		prevRow := prevImg.Pix[y*prevImg.Stride : y*prevImg.Stride+width*4]
+		currRow := currImg.Pix[y*currImg.Stride : y*currImg.Stride+width*4]
+		for x := 0; x < len(currRow); x += 4 {
+			totalDiff += absDiffU8(prevRow[x], currRow[x]) +
+				absDiffU8(prevRow[x+1], currRow[x+1]) +
+				absDiffU8(prevRow[x+2], currRow[x+2])
+		}
+		if totalDiff > maxDiff {
+			return false, nil
+		}
+	}
+	return totalDiff <= maxDiff, nil
+}
+
+func absDiffU8(a, b uint8) uint64 {
+	if a >= b {
+		return uint64(a - b)
+	}
+	return uint64(b - a)
+}
+
+func (s *Session) encodeViewImage(
 	ctx context.Context,
 	source *captureBuffer,
 	maxWidth, maxHeight int,
 	maxBytes uint64,
+	format ViewFormat,
+	quality int,
+	fastCompression bool,
 ) ([]byte, int, int, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, 0, false, err
@@ -544,31 +970,48 @@ func encodeViewPNG(
 		return nil, 0, 0, false, ErrObservationClosed
 	}
 	defer source.releaseUse()
-	width, height := boundedViewDimensions(source.pixels.Bounds().Dx(), source.pixels.Bounds().Dy(), maxWidth, maxHeight)
+	srcWidth, srcHeight := source.pixels.Bounds().Dx(), source.pixels.Bounds().Dy()
+	width, height := boundedViewDimensions(srcWidth, srcHeight, maxWidth, maxHeight)
 	if width <= 0 || height <= 0 {
 		return nil, 0, 0, false, errors.New("agent: invalid bounded view dimensions")
 	}
-	output := image.NewRGBA(image.Rect(0, 0, width, height))
-	defer clear(output.Pix)
-	downscaled := width != source.pixels.Bounds().Dx() || height != source.pixels.Bounds().Dy()
+	downscaled := width != srcWidth || height != srcHeight
+	target := source.pixels
 	if downscaled {
-		if err := scaleNearestRGBA(ctx, output, source.pixels); err != nil {
+		scratch := s.acquireViewScaleScratch(width, height)
+		defer clear(scratch.Pix)
+		if err := scaleAreaRGBA(ctx, scratch, source.pixels); err != nil {
 			return nil, 0, 0, false, err
 		}
-	} else {
-		copy(output.Pix, source.pixels.Pix)
+		target = scratch
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, 0, 0, false, err
 	}
 	buffer := &boundedViewBuffer{ctx: ctx, maximum: maxBytes}
-	encoder := png.Encoder{CompressionLevel: png.DefaultCompression}
-	if err := encoder.Encode(buffer, output); err != nil {
+	var encodeErr error
+	if normalizeViewFormat(format) == ViewFormatJPEG {
+		if quality == 0 {
+			quality = defaultViewJPEGQuality
+		}
+		encodeErr = jpeg.Encode(buffer, target, &jpeg.Options{Quality: quality})
+	} else {
+		level := png.DefaultCompression
+		if fastCompression {
+			level = png.BestSpeed
+		}
+		encoder := png.Encoder{
+			CompressionLevel: level,
+			BufferPool:       s.pngEncoderPool,
+		}
+		encodeErr = encoder.Encode(buffer, target)
+	}
+	if encodeErr != nil {
 		buffer.close()
 		if contextErr := ctx.Err(); contextErr != nil {
 			return nil, 0, 0, false, contextErr
 		}
-		if errors.Is(err, errViewEncodedLimit) {
+		if errors.Is(encodeErr, errViewEncodedLimit) {
 			return nil, 0, 0, false, errViewEncodedLimit
 		}
 		return nil, 0, 0, false, errors.New("agent: encode image view")
@@ -596,18 +1039,83 @@ func boundedViewDimensions(width, height, maxWidth, maxHeight int) (int, int) {
 	return resultWidth, resultHeight
 }
 
-func scaleNearestRGBA(ctx context.Context, destination, source *image.RGBA) error {
-	sourceWidth, sourceHeight := source.Bounds().Dx(), source.Bounds().Dy()
-	for y := 0; y < destination.Bounds().Dy(); y++ {
+// scaleAreaRGBA downscales source into destination using box/area averaging
+// directly on Pix slices with zero inner-loop divisions.
+func scaleAreaRGBA(ctx context.Context, destination, source *image.RGBA) error {
+	srcBounds := source.Bounds()
+	dstBounds := destination.Bounds()
+	srcW, srcH := srcBounds.Dx(), srcBounds.Dy()
+	dstW, dstH := dstBounds.Dx(), dstBounds.Dy()
+	if dstW <= 0 || dstH <= 0 || srcW <= 0 || srcH <= 0 {
+		return nil
+	}
+	// Fast path: exact 2x box downscale (e.g. 1920x1080 -> 960x540).
+	if srcW == dstW*2 && srcH == dstH*2 {
+		for y := 0; y < dstH; y++ {
+			if y&63 == 0 {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+			}
+			sy := y * 2
+			row0 := source.Pix[sy*source.Stride : sy*source.Stride+srcW*4]
+			row1 := source.Pix[(sy+1)*source.Stride : (sy+1)*source.Stride+srcW*4]
+			dstRow := destination.Pix[y*destination.Stride : y*destination.Stride+dstW*4]
+			for x := 0; x < dstW; x++ {
+				si := x * 8
+				di := x * 4
+				dstRow[di] = uint8((uint32(row0[si]) + uint32(row0[si+4]) + uint32(row1[si]) + uint32(row1[si+4]) + 2) >> 2)
+				dstRow[di+1] = uint8((uint32(row0[si+1]) + uint32(row0[si+5]) + uint32(row1[si+1]) + uint32(row1[si+5]) + 2) >> 2)
+				dstRow[di+2] = uint8((uint32(row0[si+2]) + uint32(row0[si+6]) + uint32(row1[si+2]) + uint32(row1[si+6]) + 2) >> 2)
+				dstRow[di+3] = uint8((uint32(row0[si+3]) + uint32(row0[si+7]) + uint32(row1[si+3]) + uint32(row1[si+7]) + 2) >> 2)
+			}
+		}
+		return nil
+	}
+	// General box/area downscale with precomputed horizontal spans.
+	xStart := make([]int, dstW)
+	xEnd := make([]int, dstW)
+	for x := 0; x < dstW; x++ {
+		x0 := x * srcW / dstW
+		x1 := (x + 1) * srcW / dstW
+		if x1 <= x0 {
+			x1 = min(srcW, x0+1)
+		}
+		xStart[x] = x0
+		xEnd[x] = x1
+	}
+	for y := 0; y < dstH; y++ {
 		if y&63 == 0 {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 		}
-		sourceY := source.Bounds().Min.Y + y*sourceHeight/destination.Bounds().Dy()
-		for x := 0; x < destination.Bounds().Dx(); x++ {
-			sourceX := source.Bounds().Min.X + x*sourceWidth/destination.Bounds().Dx()
-			destination.SetRGBA(x, y, source.RGBAAt(sourceX, sourceY))
+		y0 := y * srcH / dstH
+		y1 := (y + 1) * srcH / dstH
+		if y1 <= y0 {
+			y1 = min(srcH, y0+1)
+		}
+		dstRow := destination.Pix[y*destination.Stride : y*destination.Stride+dstW*4]
+		for x := 0; x < dstW; x++ {
+			x0, x1 := xStart[x], xEnd[x]
+			var r, g, b, a, count uint32
+			for sy := y0; sy < y1; sy++ {
+				rowOff := sy * source.Stride
+				for sx := x0; sx < x1; sx++ {
+					off := rowOff + sx*4
+					r += uint32(source.Pix[off])
+					g += uint32(source.Pix[off+1])
+					b += uint32(source.Pix[off+2])
+					a += uint32(source.Pix[off+3])
+					count++
+				}
+			}
+			half := count >> 1
+			di := x * 4
+			dstRow[di] = uint8((r + half) / count)
+			dstRow[di+1] = uint8((g + half) / count)
+			dstRow[di+2] = uint8((b + half) / count)
+			dstRow[di+3] = uint8((a + half) / count)
 		}
 	}
 	return nil
@@ -645,14 +1153,12 @@ func (buffer *boundedViewBuffer) close() {
 var _ io.Writer = (*boundedViewBuffer)(nil)
 
 func (s *Session) storeViewObservation(metadata ViewMetadata, frame *capturedFrame, redacted bool) {
-	s.observationMu.Lock()
-	s.observations[metadata.ObservationID] = observationRecord{
+	s.storeObservationRecord(metadata.ObservationID, observationRecord{
 		capture: frame.buffer, region: frame.metadata.Region,
 		digest: frame.metadata.SHA256, hasCapture: true, source: OperationView, redacted: redacted,
 		createdAt: metadata.CreatedAt, viewDownscaled: metadata.Downscaled,
 		targetEvidence: make(map[string]retainedTargetEvidence),
-	}
-	s.observationMu.Unlock()
+	})
 }
 
 func (s *Session) trackView(view *View) {

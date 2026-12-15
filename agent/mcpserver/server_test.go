@@ -7,6 +7,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"slices"
 	"strings"
@@ -1855,5 +1856,121 @@ func TestHoldLeaseAcquireFollowUpReleaseAndDisconnectCleanupOverMCP(t *testing.T
 	_, _, closes := fake.counts()
 	if closes != 1 {
 		t.Fatalf("session Close calls on MCP disconnect = %d, want 1", closes)
+	}
+}
+
+func TestMCPViewJPEGUnchangedAndPendingImageAbortCleanup(t *testing.T) {
+	var jpegBuf bytes.Buffer
+	if err := jpeg.Encode(&jpegBuf, image.NewRGBA(image.Rect(0, 0, 2, 2)), &jpeg.Options{Quality: 80}); err != nil {
+		t.Fatal(err)
+	}
+	expectedJPEG := append([]byte(nil), jpegBuf.Bytes()...)
+
+	callCount := 0
+	fake := &fakeSession{
+		catalog: agent.OperationCatalog{SchemaVersion: agent.CatalogSchemaVersion},
+		viewFunc: func(_ context.Context, request agent.ViewRequest) (*agent.View, error) {
+			callCount++
+			if request.IfChangedSince != "" {
+				return &agent.View{
+					Metadata: agent.ViewMetadata{
+						SchemaVersion:        agent.ViewSchemaVersion,
+						ObservationID:        request.IfChangedSince,
+						CreatedAt:            time.Unix(10, 0).UTC(),
+						Region:               agent.CaptureRegion{Width: 2, Height: 2, DisplayID: 0},
+						Width:                2,
+						Height:               2,
+						SourceWidth:          2,
+						SourceHeight:         2,
+						ScaleX:               1,
+						ScaleY:               1,
+						Backend:              "fixture-capture",
+						MIMEType:             agent.ViewMIMETypeJPEG,
+						Unchanged:            true,
+						MatchedObservationID: request.IfChangedSince,
+					},
+				}, nil
+			}
+			encoded := append([]byte(nil), expectedJPEG...)
+			return agent.NewEncodedImageView(agent.ViewMetadata{
+				SchemaVersion: agent.ViewSchemaVersion,
+				ObservationID: "observation-601",
+				CreatedAt:     time.Unix(10, 0).UTC(),
+				Region:        agent.CaptureRegion{Width: 2, Height: 2, DisplayID: 0},
+				Width:         2,
+				Height:        2,
+				SourceWidth:   2,
+				SourceHeight:  2,
+				ScaleX:        1,
+				ScaleY:        1,
+				Backend:       "fixture-capture",
+				MIMEType:      agent.ViewMIMETypeJPEG,
+			}, encoded)
+		},
+	}
+
+	server, err := NewWithOptions(fake, Options{AllowImageContent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientSession := connectProtocol(t, server)
+
+	// 1. JPEG view delivers image/jpeg MCP ImageContent and zeroes pending image.
+	res := callTool(t, clientSession, ToolView, map[string]any{
+		"region":  map[string]any{"x": 0, "y": 0, "width": 2, "height": 2, "display_id": 0},
+		"format":  "jpeg",
+		"quality": 80,
+	})
+	out := decodeOutput[ViewOutput](t, res)
+	if res.IsError || out.View == nil || out.View.MIMEType != agent.ViewMIMETypeJPEG {
+		t.Fatalf("JPEG MCP view = %+v (isError=%v)", out, res.IsError)
+	}
+	if len(res.Content) != 1 {
+		t.Fatalf("JPEG MCP content count = %d, want 1", len(res.Content))
+	}
+	imgContent, ok := res.Content[0].(*mcp.ImageContent)
+	if !ok || imgContent.MIMEType != agent.ViewMIMETypeJPEG || !bytes.Equal(imgContent.Data, expectedJPEG) {
+		t.Fatalf("JPEG MCP ImageContent mismatch: ok=%v mime=%q len=%d", ok, imgContent.MIMEType, len(imgContent.Data))
+	}
+
+	// 2. Unchanged view transfers zero ImageContent blocks.
+	unchangedRes := callTool(t, clientSession, ToolView, map[string]any{
+		"region":           map[string]any{"x": 0, "y": 0, "width": 2, "height": 2, "display_id": 0},
+		"format":           "jpeg",
+		"if_changed_since": "observation-601",
+	})
+	unchangedOut := decodeOutput[ViewOutput](t, unchangedRes)
+	if unchangedRes.IsError || unchangedOut.View == nil || !unchangedOut.View.Unchanged ||
+		unchangedOut.View.MatchedObservationID != "observation-601" {
+		t.Fatalf("unchanged MCP view = %+v (isError=%v)", unchangedOut, unchangedRes.IsError)
+	}
+	for _, item := range unchangedRes.Content {
+		if _, isImg := item.(*mcp.ImageContent); isImg {
+			t.Fatal("unchanged view unexpectedly transferred ImageContent bytes")
+		}
+	}
+
+	// 3. Aborted receiving middleware clears pending images deterministically.
+	secret := []byte("sensitive-png-bytes")
+	mw := server.clearAbortedPendingImagesMiddleware(func(ctx context.Context, _ string, _ mcp.Request) (mcp.Result, error) {
+		c := server.newClearingImageContent(secret, agent.ViewMIMEType)
+		if tracker, ok := ctx.Value(pendingImageTrackerKey{}).(*pendingImageTracker); ok {
+			tracker.add(c)
+		}
+		return nil, errors.New("simulated schema validation failure")
+	})
+	if _, err := mw(context.Background(), "tools/call", nil); err == nil {
+		t.Fatal("expected simulated middleware error")
+	}
+	for i, b := range secret {
+		if b != 0 {
+			t.Fatalf("aborted pending image byte %d = %d, want 0", i, b)
+		}
+	}
+	server.pendingImageMu.Lock()
+	remaining := len(server.pendingImages)
+	server.pendingImageMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("pendingImages after aborted call = %d, want 0", remaining)
 	}
 }

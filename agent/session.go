@@ -146,6 +146,7 @@ type Session struct {
 	cleanupComplete  bool
 	observationMu    sync.Mutex
 	observations     map[string]observationRecord
+	observationOrder []string
 	leaseMu          sync.Mutex
 	leases           map[[32]byte]capabilityLeaseRecord
 	usedLeases       uint64
@@ -153,6 +154,8 @@ type Session struct {
 	policyDigest     [32]byte
 	viewMu           sync.Mutex
 	views            map[string]*View
+	viewScaleScratch *image.RGBA
+	pngEncoderPool   *sessionPNGPool
 	usedObservations uint64
 	usedQueries      uint64
 	auditSink        AuditSink
@@ -235,7 +238,8 @@ func newSessionWithSinks(
 		catalog: buildCatalogWithTraceExport(policy, capabilities, traceSink != nil),
 		ctx:     ctx, cancel: cancel, actionGate: make(chan struct{}, 1),
 		observations: make(map[string]observationRecord), views: make(map[string]*View),
-		leases:       make(map[[32]byte]capabilityLeaseRecord),
+		pngEncoderPool: &sessionPNGPool{},
+		leases:         make(map[[32]byte]capabilityLeaseRecord),
 		activeHolds:  make(map[string]*holdLeaseRecord),
 		holdHistory:  make(map[string]holdLeaseState),
 		policyDigest: policyCapabilityDigest(policy),
@@ -278,6 +282,7 @@ func (s *Session) Close() error {
 		s.cancel()
 		<-s.actionGate
 		s.closeViews()
+		s.resetViewScratch()
 		s.closeRecorder()
 		s.closeCapabilityLeases()
 		s.closeObservations()

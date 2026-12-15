@@ -10,7 +10,7 @@ import (
 )
 
 // CatalogSchemaVersion identifies the operation catalog JSON contract.
-const CatalogSchemaVersion = "19"
+const CatalogSchemaVersion = "20"
 
 // ActionProofSchemaVersion identifies the privacy-reduced semantic-action
 // proof contract. Proofs deliberately contain no request or desktop payload.
@@ -78,6 +78,8 @@ type OperationCapability struct {
 	CapturePolicyAllowed         bool                       `json:"capture_policy_allowed,omitempty"`
 	CaptureFallback              bool                       `json:"capture_fallback,omitempty"`
 	CaptureBackend               string                     `json:"capture_backend,omitempty"`
+	ViewFormats                  []ViewFormat               `json:"view_formats,omitempty"`
+	MaxRetainedObservations      uint32                     `json:"max_retained_observations,omitempty"`
 	ScrollAxes                   []ScrollAxis               `json:"scroll_axes,omitempty"`
 	FocusScopeModes              []FocusScopeMode           `json:"focus_scope_modes,omitempty"`
 	WindowTitleMatchModes        []WindowTitleMatchMode     `json:"window_title_match_modes,omitempty"`

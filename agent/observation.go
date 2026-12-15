@@ -255,6 +255,19 @@ func (robotGoDriver) RuntimeCapabilities() robotgo.RuntimeCapabilities {
 	return robotgo.GetRuntimeCapabilities()
 }
 
+// ownedRGBA marks a freshly allocated *image.RGBA exclusively owned by RobotGo
+// so captureWith can adopt its pixel buffer directly without an extra copy.
+type ownedRGBA struct {
+	*image.RGBA
+}
+
+func wrapOwnedCapture(img image.Image) image.Image {
+	if rgba, ok := img.(*image.RGBA); ok && rgba != nil && rgba.Bounds().Min == (image.Point{}) {
+		return ownedRGBA{RGBA: rgba}
+	}
+	return img
+}
+
 func (robotGoDriver) Capture(ctx context.Context, region CaptureRegion) (image.Image, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -263,7 +276,7 @@ func (robotGoDriver) Capture(ctx context.Context, region CaptureRegion) (image.I
 		return nil, err
 	}
 	if runtime.GOOS == "linux" && robotgo.DetectDisplayServer() == robotgo.DisplayServerWayland {
-		return captureWaylandAgent(
+		img, err := captureWaylandAgent(
 			ctx,
 			region,
 			os.Getenv(disablePortalEnv) != "",
@@ -271,10 +284,12 @@ func (robotGoDriver) Capture(ctx context.Context, region CaptureRegion) (image.I
 			robotgo.ScreenCastCaptureReady,
 			robotgo.CaptureScreenCastDisplay,
 		)
+		return wrapOwnedCapture(img), err
 	}
-	return captureImageWithContext(ctx, func() (image.Image, error) {
+	img, err := captureImageWithContext(ctx, func() (image.Image, error) {
 		return robotgo.CaptureImg(region.X, region.Y, region.Width, region.Height, region.DisplayID)
 	})
+	return wrapOwnedCapture(img), err
 }
 
 type captureImageResult struct {
@@ -644,11 +659,17 @@ func (s *Session) captureWith(
 		code, message := classifyBackendError(err)
 		return nil, observationActionError(code, message, err)
 	}
-	defer wipeMutableImage(img)
-	frame, err := newCaptureObservation(region, img, maxPixels)
+	adopted := false
+	defer func() {
+		if !adopted {
+			wipeMutableImage(img)
+		}
+	}()
+	frame, didAdopt, err := newCaptureObservationWithOwnership(region, img, maxPixels)
 	if err != nil {
 		return nil, observationActionError(ErrorBackendFailure, "desktop backend returned an invalid capture", err)
 	}
+	adopted = didAdopt
 	if err := ctx.Err(); err != nil {
 		_ = frame.buffer.close()
 		return nil, observationContextError(ctx)
@@ -688,19 +709,34 @@ func containsSpan(start, size, minimum, extent int) bool {
 }
 
 func newCaptureObservation(region CaptureRegion, source image.Image, maxPixels uint64) (*capturedFrame, error) {
+	frame, _, err := newCaptureObservationWithOwnership(region, source, maxPixels)
+	return frame, err
+}
+
+func newCaptureObservationWithOwnership(region CaptureRegion, source image.Image, maxPixels uint64) (*capturedFrame, bool, error) {
 	if source == nil {
-		return nil, errors.New("capture image is nil")
+		return nil, false, errors.New("capture image is nil")
 	}
 	bounds := source.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
 	if width != region.Width || height != region.Height {
-		return nil, fmt.Errorf("capture size %dx%d does not match requested %dx%d", width, height, region.Width, region.Height)
+		return nil, false, fmt.Errorf("capture size %dx%d does not match requested %dx%d", width, height, region.Width, region.Height)
 	}
 	if err := validateCaptureRegion(CaptureRegion{Width: width, Height: height, DisplayID: region.DisplayID}, maxPixels); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	pixels := image.NewRGBA(image.Rect(0, 0, width, height))
-	draw.Draw(pixels, pixels.Bounds(), source, bounds.Min, draw.Src)
+	var (
+		pixels  *image.RGBA
+		adopted bool
+	)
+	if owned, ok := source.(ownedRGBA); ok && owned.RGBA != nil && owned.Bounds().Min == (image.Point{}) &&
+		owned.Stride == width*4 && len(owned.Pix) == width*height*4 {
+		pixels = owned.RGBA
+		adopted = true
+	} else {
+		pixels = image.NewRGBA(image.Rect(0, 0, width, height))
+		draw.Draw(pixels, pixels.Bounds(), source, bounds.Min, draw.Src)
+	}
 	digest := sha256.Sum256(pixels.Pix)
 	return &capturedFrame{
 		metadata: CaptureMetadata{
@@ -708,7 +744,7 @@ func newCaptureObservation(region CaptureRegion, source image.Image, maxPixels u
 			Width: width, Height: height,
 		},
 		buffer: &captureBuffer{pixels: pixels},
-	}, nil
+	}, adopted, nil
 }
 
 func cloneRGBA(source *image.RGBA) *image.RGBA {
@@ -719,6 +755,10 @@ func cloneRGBA(source *image.RGBA) *image.RGBA {
 
 func wipeMutableImage(img image.Image) {
 	switch typed := img.(type) {
+	case ownedRGBA:
+		if typed.RGBA != nil {
+			clear(typed.Pix)
+		}
 	case *image.RGBA:
 		clear(typed.Pix)
 	case *image.NRGBA:
@@ -751,6 +791,13 @@ func wipeMutableImage(img image.Image) {
 	}
 }
 
+func effectiveMaxRetainedObservations(policy Policy) uint32 {
+	if policy.MaxRetainedObservations > 0 {
+		return policy.MaxRetainedObservations
+	}
+	return defaultMaxRetainedObservations
+}
+
 func (s *Session) storeObservation(observation *Observation) {
 	record := observationRecord{capture: observation.capture, source: observation.source}
 	if record.source == "" {
@@ -761,15 +808,70 @@ func (s *Session) storeObservation(observation *Observation) {
 		record.digest = observation.Capture.SHA256
 		record.hasCapture = true
 	}
+	s.storeObservationRecord(observation.ObservationID, record)
+}
+
+func (s *Session) storeObservationRecord(id string, record observationRecord) {
+	limit := int(effectiveMaxRetainedObservations(s.policy))
+	var (
+		evictedIDs     []string
+		evictedRecords []observationRecord
+	)
 	s.observationMu.Lock()
-	s.observations[observation.ObservationID] = record
+	if _, exists := s.observations[id]; exists {
+		s.removeObservationOrderLocked(id)
+	}
+	s.observations[id] = record
+	s.observationOrder = append(s.observationOrder, id)
+	for len(s.observations) > limit {
+		evictedIndex := -1
+		for index, candidateID := range s.observationOrder {
+			if candidateID == id {
+				continue
+			}
+			// Preserve observationMu -> leaseMu nested lock order.
+			if s.hasActiveObservationLease(candidateID) {
+				continue
+			}
+			evictedIndex = index
+			break
+		}
+		if evictedIndex < 0 {
+			break
+		}
+		candidateID := s.observationOrder[evictedIndex]
+		s.observationOrder = append(s.observationOrder[:evictedIndex], s.observationOrder[evictedIndex+1:]...)
+		if old, ok := s.observations[candidateID]; ok {
+			delete(s.observations, candidateID)
+			evictedIDs = append(evictedIDs, candidateID)
+			evictedRecords = append(evictedRecords, old)
+		}
+	}
 	s.observationMu.Unlock()
+	for index := range evictedRecords {
+		s.releaseView(evictedIDs[index])
+		_ = evictedRecords[index].close()
+	}
+}
+
+func (s *Session) removeObservationOrderLocked(id string) {
+	for index, existing := range s.observationOrder {
+		if existing == id {
+			s.observationOrder = append(s.observationOrder[:index], s.observationOrder[index+1:]...)
+			return
+		}
+	}
 }
 
 func (s *Session) observation(id string) (observationRecord, bool) {
 	s.observationMu.Lock()
 	defer s.observationMu.Unlock()
 	record, ok := s.observations[id]
+	if ok {
+		// Touch for LRU recency so actively referenced observations stay warm.
+		s.removeObservationOrderLocked(id)
+		s.observationOrder = append(s.observationOrder, id)
+	}
 	return record, ok
 }
 
@@ -785,6 +887,7 @@ func (s *Session) ReleaseObservation(id string) error {
 	record, ok := s.observations[id]
 	if ok {
 		delete(s.observations, id)
+		s.removeObservationOrderLocked(id)
 		// Keep observation -> lease as the sole nested lock order. Issuance
 		// performs its liveness check and publication under the same order.
 		s.invalidateObservationLeases(id)
@@ -803,6 +906,8 @@ func (s *Session) closeObservations() {
 		_ = record.close()
 	}
 	clear(s.observations)
+	clear(s.observationOrder)
+	s.observationOrder = nil
 }
 
 func diagnosticsFromCapabilities(capabilities robotgo.RuntimeCapabilities) RuntimeDiagnostics {

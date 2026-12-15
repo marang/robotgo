@@ -321,6 +321,18 @@ func (s *Session) invalidateCapabilityLease(reservation *capabilityLeaseReservat
 	reservation.active = false
 }
 
+func (s *Session) hasActiveObservationLease(observationID string) bool {
+	s.leaseMu.Lock()
+	defer s.leaseMu.Unlock()
+	for _, record := range s.leases {
+		if (record.observationID == observationID || record.evidenceObservationID == observationID) &&
+			(record.status == CapabilityLeaseIssued || record.status == CapabilityLeaseReserved) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Session) invalidateObservationLeases(observationID string) {
 	s.leaseMu.Lock()
 	defer s.leaseMu.Unlock()

@@ -51,6 +51,37 @@ const (
 	errorMessageFailed = "RobotGo agent operation failed"
 )
 
+var sharedSchemaCache = mcp.NewSchemaCache()
+
+type pendingImageTrackerKey struct{}
+
+type pendingImageTracker struct {
+	mu    sync.Mutex
+	items []*clearingImageContent
+}
+
+func (t *pendingImageTracker) add(content *clearingImageContent) {
+	if t == nil || content == nil {
+		return
+	}
+	t.mu.Lock()
+	t.items = append(t.items, content)
+	t.mu.Unlock()
+}
+
+func (t *pendingImageTracker) clearAll() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	items := t.items
+	t.items = nil
+	t.mu.Unlock()
+	for _, item := range items {
+		item.clear()
+	}
+}
+
 // Session is the protocol-independent behavior consumed by the adapter.
 // *agent.Session implements Session.
 type Session interface {
@@ -155,11 +186,26 @@ func NewWithOptions(session Session, options Options) (*Server, error) {
 		protocol: mcp.NewServer(&mcp.Implementation{
 			Name:    serverName,
 			Version: robotgo.Version,
-		}, nil),
+		}, &mcp.ServerOptions{
+			SchemaCache: sharedSchemaCache,
+		}),
 		allowImageContent: options.AllowImageContent,
 	}
+	s.protocol.AddReceivingMiddleware(s.clearAbortedPendingImagesMiddleware)
 	s.registerTools()
 	return s, nil
+}
+
+func (s *Server) clearAbortedPendingImagesMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		tracker := &pendingImageTracker{}
+		callCtx := context.WithValue(ctx, pendingImageTrackerKey{}, tracker)
+		res, err := next(callCtx, method, req)
+		if err != nil || callCtx.Err() != nil {
+			tracker.clearAll()
+		}
+		return res, err
+	}
 }
 
 // Run serves one persistent transport until the peer disconnects or ctx is
@@ -571,13 +617,11 @@ func marshalPlanFlowOutput(result *mcp.CallToolResult, output PlanFlowOutput) *m
 		payload = []byte(`{"error":{"code":"backend-failure","message":"RobotGo agent operation failed"}}`)
 		result = errorResult()
 	}
-	var structured map[string]any
-	_ = json.Unmarshal(payload, &structured)
 	if result == nil {
 		result = &mcp.CallToolResult{}
 	}
 	result.Content = []mcp.Content{&mcp.TextContent{Text: string(payload)}}
-	result.StructuredContent = structured
+	result.StructuredContent = json.RawMessage(payload)
 	return result
 }
 
@@ -649,7 +693,21 @@ func (s *Server) view(ctx context.Context, _ *mcp.CallToolRequest, input agent.V
 	if view == nil {
 		return errorResult(), ViewOutput{Error: safeToolError(errors.New("nil image view"))}, nil
 	}
-	content := s.newClearingImageContent(nil, agent.ViewMIMEType)
+	if view.Metadata.Unchanged {
+		if err := ctx.Err(); err != nil {
+			return errorResult(), ViewOutput{Error: safeToolError(err)}, nil
+		}
+		metadata := view.Metadata
+		return &mcp.CallToolResult{}, ViewOutput{View: &metadata}, nil
+	}
+	mimeType := view.Metadata.MIMEType
+	if mimeType == "" {
+		mimeType = agent.ViewMIMEType
+	}
+	content := s.newClearingImageContent(nil, mimeType)
+	if tracker, ok := ctx.Value(pendingImageTrackerKey{}).(*pendingImageTracker); ok {
+		tracker.add(content)
+	}
 	if err := content.take(view); err != nil {
 		content.clear()
 		return s.finishViewError(viewer, view, err)
@@ -706,7 +764,7 @@ func (s *Server) newClearingImageContent(data []byte, mimeType string) *clearing
 // Server shutdown uses the same lock, so it either prevents TakePNG entirely
 // or waits until the bytes are owned and can be cleared synchronously.
 func (content *clearingImageContent) take(view *agent.View) error {
-	return content.takeWith(view.TakePNG)
+	return content.takeWith(view.TakeBytes)
 }
 
 func (content *clearingImageContent) takeWith(take func() ([]byte, error)) error {

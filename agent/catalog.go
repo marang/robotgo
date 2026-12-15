@@ -192,6 +192,10 @@ func viewCapability(policy Policy, capabilities robotgo.RuntimeCapabilities) Ope
 	if !available && unavailableCode == "" {
 		unavailableCode = ErrorUnsupported
 	}
+	viewFormats := []ViewFormat{ViewFormatPNG}
+	if len(policy.AllowedViewFormats) > 0 {
+		viewFormats = append([]ViewFormat(nil), policy.AllowedViewFormats...)
+	}
 	return OperationCapability{
 		Operation: OperationView, Available: available, PolicyAllowed: policyAllowed,
 		Backend: backend, Fallback: fallback, Risk: RiskSensitiveRead,
@@ -201,6 +205,8 @@ func viewCapability(policy Policy, capabilities robotgo.RuntimeCapabilities) Ope
 		Remediation: remediation, UnavailableCode: unavailableCode,
 		CaptureAvailable: available, CapturePolicyAllowed: policyAllowed,
 		CaptureFallback: fallback, CaptureBackend: backend,
+		ViewFormats:             viewFormats,
+		MaxRetainedObservations: effectiveMaxRetainedObservations(policy),
 	}
 }
 
@@ -571,6 +577,9 @@ func cloneCatalog(source OperationCatalog) OperationCatalog {
 		)
 		cloned.Operations[index].TracePrivacyTiers = append(
 			[]TracePrivacyTier(nil), cloned.Operations[index].TracePrivacyTiers...,
+		)
+		cloned.Operations[index].ViewFormats = append(
+			[]ViewFormat(nil), cloned.Operations[index].ViewFormats...,
 		)
 	}
 	return cloned

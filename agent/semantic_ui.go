@@ -702,12 +702,10 @@ func (s *Session) storeUIObservation(
 			expected:         expectationFromUIElement(element),
 		}
 	}
-	s.observationMu.Lock()
-	s.observations[id] = observationRecord{
+	s.storeObservationRecord(id, observationRecord{
 		uiElements: references, uiExpected: expected, uiTarget: &target, uiBackend: backend,
 		uiTree: tree, uiActionable: actionable, uiResolutionIncomplete: resolutionIncomplete,
-	}
-	s.observationMu.Unlock()
+	})
 }
 
 func closeUIReferences(references map[string][]byte) {

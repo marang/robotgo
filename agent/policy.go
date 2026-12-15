@@ -37,6 +37,8 @@ const (
 	maxAgentViewDimension            = 8192
 	maxAgentViewIntervalMS           = 60_000
 	maxAgentViewTimeoutMS            = 300_000
+	defaultMaxRetainedObservations   = 16
+	maxAgentRetainedObservations     = 1024
 	maxAgentAnalysisBoxes            = 10_000
 	maxAgentAnalysisTextBytes        = 1 << 20
 	maxAgentAnalysisLanguages        = 16
@@ -94,6 +96,7 @@ type Policy struct {
 	AllowedTargetEvidenceProviders []TargetEvidenceProvider `json:"allowed_target_evidence_providers,omitempty"`
 	AllowedTargetEvidenceRegions   []CaptureRegion          `json:"allowed_target_evidence_regions,omitempty"`
 	AllowedViewRegions             []CaptureRegion          `json:"allowed_view_regions,omitempty"`
+	AllowedViewFormats             []ViewFormat             `json:"allowed_view_formats,omitempty"`
 	ViewRedactionMasks             []CaptureRegion          `json:"view_redaction_masks,omitempty"`
 	MaxActions                     uint64                   `json:"max_actions"`
 	MaxTextRunes                   int                      `json:"max_text_runes"`
@@ -112,6 +115,7 @@ type Policy struct {
 	MinUIQueryIntervalMillis       int                      `json:"min_ui_query_interval_ms,omitempty"`
 	SessionTimeoutMillis           int                      `json:"session_timeout_ms,omitempty"`
 	MaxObservations                uint64                   `json:"max_observations,omitempty"`
+	MaxRetainedObservations        uint32                   `json:"max_retained_observations,omitempty"`
 	MaxCapturePixels               uint64                   `json:"max_capture_pixels,omitempty"`
 	MaxQueries                     uint64                   `json:"max_queries,omitempty"`
 	MaxUIElements                  uint32                   `json:"max_ui_elements,omitempty"`
@@ -180,6 +184,7 @@ type Policy struct {
 	allowTargetEvidenceProvider    map[TargetEvidenceProvider]struct{}
 	allowTraceTier                 map[TracePrivacyTier]struct{}
 	allowOCRLanguage               map[string]struct{}
+	allowViewFormat                map[ViewFormat]struct{}
 }
 
 type windowTargetIdentity struct {
@@ -303,6 +308,12 @@ func preparePolicy(input Policy) (Policy, error) {
 	if input.ViewTimeoutMillis < 0 || input.ViewTimeoutMillis > maxAgentViewTimeoutMS {
 		return Policy{}, fmt.Errorf("agent: view timeout must be between 0 and %dms", maxAgentViewTimeoutMS)
 	}
+	if input.MaxRetainedObservations > maxAgentRetainedObservations {
+		return Policy{}, fmt.Errorf("agent: max retained observations exceeds hard limit %d", maxAgentRetainedObservations)
+	}
+	if len(input.AllowedViewFormats) > len(allViewFormats) {
+		return Policy{}, fmt.Errorf("agent: allowed view format count exceeds hard limit %d", len(allViewFormats))
+	}
 	if input.MaxAnalysisPixels > maxAgentCapturePixels {
 		return Policy{}, fmt.Errorf("agent: max analysis pixels exceeds hard limit %d", maxAgentCapturePixels)
 	}
@@ -410,6 +421,7 @@ func preparePolicy(input Policy) (Policy, error) {
 		AllowedTargetEvidenceProviders: append([]TargetEvidenceProvider(nil), input.AllowedTargetEvidenceProviders...),
 		AllowedTargetEvidenceRegions:   append([]CaptureRegion(nil), input.AllowedTargetEvidenceRegions...),
 		AllowedViewRegions:             append([]CaptureRegion(nil), input.AllowedViewRegions...),
+		AllowedViewFormats:             append([]ViewFormat(nil), input.AllowedViewFormats...),
 		ViewRedactionMasks:             append([]CaptureRegion(nil), input.ViewRedactionMasks...),
 		MaxActions:                     input.MaxActions, MaxTextRunes: input.MaxTextRunes,
 		AllowDoubleClick:             input.AllowDoubleClick,
@@ -427,6 +439,7 @@ func preparePolicy(input Policy) (Policy, error) {
 		MinUIQueryIntervalMillis:     input.MinUIQueryIntervalMillis,
 		SessionTimeoutMillis:         input.SessionTimeoutMillis,
 		MaxObservations:              input.MaxObservations,
+		MaxRetainedObservations:      input.MaxRetainedObservations,
 		MaxCapturePixels:             input.MaxCapturePixels,
 		MaxQueries:                   input.MaxQueries,
 		MaxUIElements:                input.MaxUIElements,
@@ -494,6 +507,20 @@ func preparePolicy(input Policy) (Policy, error) {
 		allowTargetEvidenceProvider:  make(map[TargetEvidenceProvider]struct{}),
 		allowTraceTier:               make(map[TracePrivacyTier]struct{}),
 		allowOCRLanguage:             make(map[string]struct{}),
+		allowViewFormat:              make(map[ViewFormat]struct{}),
+	}
+	if len(prepared.AllowedViewFormats) == 0 {
+		prepared.allowViewFormat[ViewFormatPNG] = struct{}{}
+	} else {
+		for _, format := range prepared.AllowedViewFormats {
+			if !validViewFormat(format) {
+				return Policy{}, fmt.Errorf("agent: unsupported allowed view format %q", format)
+			}
+			if _, exists := prepared.allowViewFormat[format]; exists {
+				return Policy{}, fmt.Errorf("agent: duplicate allowed view format %q", format)
+			}
+			prepared.allowViewFormat[format] = struct{}{}
+		}
 	}
 	for _, operation := range prepared.AllowedOperations {
 		if !knownOperation(operation) {
