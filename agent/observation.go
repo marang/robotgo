@@ -301,11 +301,6 @@ type captureImageResult struct {
 	err   error
 }
 
-type displayBoundsResult struct {
-	bounds displayBounds
-	err    error
-}
-
 var synchronousDesktopReadSlot = make(chan struct{}, 1)
 
 // captureImageWithContext bounds synchronous native capture APIs that cannot
@@ -363,54 +358,6 @@ func captureImageWithContext(
 		return captured.image, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	}
-}
-
-// displayBoundsWithContext applies the same single-flight cancellation
-// boundary as synchronous capture. The native lookup may finish after the
-// caller returns, but it cannot retain sensitive pixels or start additional
-// synchronous desktop reads while it remains blocked.
-func displayBoundsWithContext(
-	ctx context.Context,
-	lookup func() (displayBounds, error),
-) (displayBounds, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return displayBounds{}, err
-	}
-	select {
-	case synchronousDesktopReadSlot <- struct{}{}:
-	case <-ctx.Done():
-		return displayBounds{}, ctx.Err()
-	}
-	if ctx.Done() == nil {
-		defer func() { <-synchronousDesktopReadSlot }()
-		return lookup()
-	}
-
-	result := make(chan displayBoundsResult)
-	go func() {
-		defer func() { <-synchronousDesktopReadSlot }()
-		if ctx.Err() != nil {
-			return
-		}
-		bounds, err := lookup()
-		select {
-		case result <- displayBoundsResult{bounds: bounds, err: err}:
-		case <-ctx.Done():
-		}
-	}()
-
-	select {
-	case resolved := <-result:
-		if err := ctx.Err(); err != nil {
-			return displayBounds{}, err
-		}
-		return resolved.bounds, resolved.err
-	case <-ctx.Done():
-		return displayBounds{}, ctx.Err()
 	}
 }
 
@@ -730,11 +677,6 @@ func containsSpan(start, size, minimum, extent int) bool {
 	}
 	offset := uint(start) - uint(minimum)
 	return offset <= uint(extent) && uint(size) <= uint(extent)-offset
-}
-
-func newCaptureObservation(region CaptureRegion, source image.Image, maxPixels uint64) (*capturedFrame, error) {
-	frame, _, err := newCaptureObservationWithOwnership(region, source, maxPixels)
-	return frame, err
 }
 
 func newCaptureObservationWithOwnership(region CaptureRegion, source image.Image, maxPixels uint64) (*capturedFrame, bool, error) {

@@ -19,14 +19,6 @@ func buildCatalog(policy Policy, capabilities robotgo.RuntimeCapabilities) Opera
 	return buildCatalogWithOptions(policy, capabilities, false, nil)
 }
 
-func buildCatalogWithTraceExport(
-	policy Policy,
-	capabilities robotgo.RuntimeCapabilities,
-	traceExportConfigured bool,
-) OperationCatalog {
-	return buildCatalogWithOptions(policy, capabilities, traceExportConfigured, nil)
-}
-
 func buildCatalogWithOptions(
 	policy Policy,
 	capabilities robotgo.RuntimeCapabilities,

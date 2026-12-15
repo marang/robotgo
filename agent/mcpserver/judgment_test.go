@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -62,7 +63,9 @@ func TestJudgeVisualMCPToolGatedByAllowImageContent(t *testing.T) {
 	}
 	_ = cs1.Close()
 	cancel()
-	<-done1
+	if err := <-done1; err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("serverDisabled.Run: %v", err)
+	}
 
 	// 2. With AllowImageContent, robotgo_judge_visual is advertised and forwards cleanly.
 	serverEnabled, err := NewWithOptions(sess, Options{AllowImageContent: true})
@@ -75,7 +78,9 @@ func TestJudgeVisualMCPToolGatedByAllowImageContent(t *testing.T) {
 	go func() { done2 <- serverEnabled.Run(ctx2, sT2) }()
 	defer func() {
 		cancel2()
-		<-done2
+		if err := <-done2; err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("serverEnabled.Run: %v", err)
+		}
 	}()
 	client2 := mcp.NewClient(&mcp.Implementation{Name: "c2", Version: "1"}, nil)
 	cs2, err := client2.Connect(ctx2, cT2, nil)

@@ -79,7 +79,7 @@ func (s *mockSwayIPCServer) serve() {
 }
 
 func (s *mockSwayIPCServer) handleConn(conn net.Conn) {
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	for {
 		var hdr [swayIPCHeaderSize]byte
 		if _, err := io.ReadFull(conn, hdr[:]); err != nil {

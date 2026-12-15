@@ -244,7 +244,9 @@ func serveStreamableHTTP(
 		if err := httpServer.Shutdown(shutdownCtx); err != nil {
 			_ = httpServer.Close()
 		}
-		<-errCh
+		if serveErr := <-errCh; serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			return errors.Join(ctx.Err(), serveErr)
+		}
 		return ctx.Err()
 	case serveErr := <-errCh:
 		if errors.Is(serveErr, http.ErrServerClosed) {

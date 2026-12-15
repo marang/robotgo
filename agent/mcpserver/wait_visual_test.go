@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -75,7 +76,9 @@ func TestWaitChangeAndWaitStableMCPTools(t *testing.T) {
 	go func() { serverErr <- server.Run(ctx, serverTransport) }()
 	defer func() {
 		cancel()
-		<-serverErr
+		if err := <-serverErr; err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("server.Run: %v", err)
+		}
 	}()
 
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, nil)

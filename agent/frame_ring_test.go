@@ -386,7 +386,7 @@ func TestWaitChangeAndWaitStablePollingFallbackAndInterrupt(t *testing.T) {
 	// Verify Interrupt cancels WaitChange promptly.
 	go func() {
 		time.Sleep(20 * time.Millisecond)
-		session.Interrupt()
+		_, _ = session.Interrupt()
 	}()
 	_, err = session.WaitChange(context.Background(), WaitChangeRequest{
 		Region:        region,

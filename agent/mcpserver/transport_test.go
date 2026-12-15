@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -300,7 +301,9 @@ func TestServeListenerUnixSocketWarmReconnect(t *testing.T) {
 	}
 
 	cancel()
-	<-serveDone
+	if err := <-serveDone; err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("ServeListener: %v", err)
+	}
 	sess.mu.Lock()
 	closedCount := sess.closed
 	sess.mu.Unlock()
