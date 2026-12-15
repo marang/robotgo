@@ -796,3 +796,79 @@ func TestScreencopyCaptureOutputRegion(t *testing.T) {
 	robotgo.CloseWaylandCapture()
 	assertNoScreencopyMapping(t)
 }
+
+func TestScreencopyCopyWithDamageStream(t *testing.T) {
+	dir := t.TempDir()
+	const socket = "robotgo-wl-damage-stream"
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	t.Setenv("WAYLAND_DISPLAY", socket)
+	t.Setenv("DISPLAY", "")
+	t.Setenv("ROBOTGO_DISABLE_PORTAL", "1")
+	t.Cleanup(func() {
+		robotgo.CloseWaylandCapture()
+	})
+
+	done := make(chan struct{})
+	startMockServerMode(socket, 0, 0, 0, mockModeDamageStream, done)
+	t.Cleanup(func() {
+		stopMockServer()
+		cleanupMockServer(t, done)
+	})
+	waitForMockServer(t, dir, socket)
+
+	stream, err := robotgo.OpenWaylandDamageStream(0)
+	if err != nil {
+		t.Fatalf("OpenWaylandDamageStream(0): %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+
+	// 1. Initial frame arrives immediately without waiting for damage.
+	f1, ok, err := stream.NextFrame(false, time.Second)
+	if err != nil || !ok || f1.Image == nil || f1.Image.Bounds().Dx() != 4 || f1.Sequence != 1 {
+		t.Fatalf("initial NextFrame = %+v, ok=%v, err=%v", f1, ok, err)
+	}
+
+	// 2. Idle output with copy_with_damage stays at 0 FPS (returns timeout ok=false).
+	_, ok, err = stream.NextFrame(true, 40*time.Millisecond)
+	if err != nil || ok {
+		t.Fatalf("idle copy_with_damage = ok=%v, err=%v; want ok=false, nil", ok, err)
+	}
+
+	// 3. Emit damage rect (1, 2, 2, 1) with pixel seed 10 -> wakes promptly with damage metadata.
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		mockEmitDamageFrame(1, 2, 2, 1, 10)
+	}()
+	f2, ok, err := stream.NextFrame(true, time.Second)
+	if err != nil || !ok || f2.Image == nil || f2.Sequence != 2 {
+		t.Fatalf("damaged NextFrame = %+v, ok=%v, err=%v", f2, ok, err)
+	}
+	if f2.FullFrame || f2.Damage.Min.X != 1 || f2.Damage.Min.Y != 2 || f2.Damage.Dx() != 2 || f2.Damage.Dy() != 1 {
+		t.Fatalf("damage rect = %v (full=%v), want (1,2)-(3,3) full=false", f2.Damage, f2.FullFrame)
+	}
+	gotPx := f2.Image.RGBAAt(0, 0)
+	wantPx := color.RGBA{R: 17 + 10, G: 5 + 10, B: 73 + 10, A: 0xff}
+	if gotPx != wantPx {
+		t.Fatalf("damaged frame pixel (0,0) = %v, want %v", gotPx, wantPx)
+	}
+	if got := mockDamageCopyCount(); got < 2 {
+		t.Fatalf("copy_with_damage requests = %d, want >= 2", got)
+	}
+
+	// 4. Close() wakes a blocked copy_with_damage call promptly and leaves zero SHM mappings.
+	closeDone := make(chan struct{})
+	go func() {
+		_, _, _ = stream.NextFrame(true, 5*time.Second)
+		close(closeDone)
+	}()
+	time.Sleep(20 * time.Millisecond)
+	closeStart := time.Now()
+	if err := stream.Close(); err != nil {
+		t.Fatalf("stream.Close(): %v", err)
+	}
+	if elapsed := time.Since(closeStart); elapsed > 200*time.Millisecond {
+		t.Fatalf("stream.Close() took %v, want prompt wakeup", elapsed)
+	}
+	<-closeDone
+	assertNoScreencopyMapping(t)
+}

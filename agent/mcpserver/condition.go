@@ -8,12 +8,17 @@ import (
 )
 
 var _ VisualConditionSession = (*agent.Session)(nil)
+var _ VisualWaitSession = (*agent.Session)(nil)
 
 const (
 	// ToolFind evaluates a visual condition against one explicit observation.
 	ToolFind = "robotgo_find"
 	// ToolWait performs one policy-bounded visual wait over an explicit region.
 	ToolWait = "robotgo_wait"
+	// ToolWaitChange waits for a region to change relative to a baseline.
+	ToolWaitChange = "robotgo_wait_change"
+	// ToolWaitStable waits for a region to remain stable within a noise floor.
+	ToolWaitStable = "robotgo_wait_stable"
 	// ToolReleaseObservation zeroes and removes one retained observation.
 	ToolReleaseObservation = "robotgo_release_observation"
 )
@@ -28,6 +33,13 @@ type FindOutput struct {
 type WaitOutput struct {
 	Result *agent.WaitColorResult `json:"result,omitempty"`
 	Error  *ToolError             `json:"error,omitempty"`
+}
+
+// WaitVisualOutput is the privacy-reduced output of robotgo_wait_change and
+// robotgo_wait_stable.
+type WaitVisualOutput struct {
+	Result *agent.WaitVisualResult `json:"result,omitempty"`
+	Error  *ToolError              `json:"error,omitempty"`
 }
 
 // ReleaseObservationInput identifies session-owned capture state to zero.
@@ -60,6 +72,21 @@ func (s *Server) registerConditionTools() {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &openWorld},
 	}, s.wait)
 
+	if _, ok := s.adapter.session.(VisualWaitSession); ok {
+		mcp.AddTool(s.protocol, &mcp.Tool{
+			Name:        ToolWaitChange,
+			Title:       "Wait for a visual change in a region",
+			Description: "Wait until pixels in one explicit display region change relative to a baseline observation or initial frame. Event-driven when the Wayland damage ring is enabled.",
+			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &openWorld},
+		}, s.waitChange)
+
+		mcp.AddTool(s.protocol, &mcp.Tool{
+			Name:        ToolWaitStable,
+			Title:       "Wait for a region to become visually stable",
+			Description: "Wait until pixels in one explicit display region remain within a noise floor for a consecutive duration. Event-driven when the Wayland damage ring is enabled.",
+			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &openWorld},
+		}, s.waitStable)
+	}
 }
 
 func (s *Server) registerReleaseTool() {
@@ -130,6 +157,50 @@ func observationReleaseSession(session Session) (ObservationReleaseSession, *Too
 		return nil, &ToolError{Code: agent.ErrorUnsupported, Message: "RobotGo observation release is unavailable for this session"}
 	}
 	return releaser, nil
+}
+
+func (s *Server) waitChange(ctx context.Context, _ *mcp.CallToolRequest, input agent.WaitChangeRequest) (*mcp.CallToolResult, WaitVisualOutput, error) {
+	session, toolErr := s.adapter.begin()
+	if toolErr != nil {
+		return errorResult(), WaitVisualOutput{Error: toolErr}, nil
+	}
+	visual, toolErr := visualWaitSession(session)
+	if toolErr != nil {
+		return errorResult(), WaitVisualOutput{Error: toolErr}, nil
+	}
+	result, err := visual.WaitChange(ctx, input)
+	output := WaitVisualOutput{Result: &result}
+	if err != nil {
+		output.Error = safeToolError(err)
+		return errorResult(), output, nil
+	}
+	return nil, output, nil
+}
+
+func (s *Server) waitStable(ctx context.Context, _ *mcp.CallToolRequest, input agent.WaitStableRequest) (*mcp.CallToolResult, WaitVisualOutput, error) {
+	session, toolErr := s.adapter.begin()
+	if toolErr != nil {
+		return errorResult(), WaitVisualOutput{Error: toolErr}, nil
+	}
+	visual, toolErr := visualWaitSession(session)
+	if toolErr != nil {
+		return errorResult(), WaitVisualOutput{Error: toolErr}, nil
+	}
+	result, err := visual.WaitStable(ctx, input)
+	output := WaitVisualOutput{Result: &result}
+	if err != nil {
+		output.Error = safeToolError(err)
+		return errorResult(), output, nil
+	}
+	return nil, output, nil
+}
+
+func visualWaitSession(session Session) (VisualWaitSession, *ToolError) {
+	visual, ok := session.(VisualWaitSession)
+	if !ok {
+		return nil, &ToolError{Code: agent.ErrorUnsupported, Message: "RobotGo visual change/stability waits are unavailable for this session"}
+	}
+	return visual, nil
 }
 
 func visualConditionSession(session Session) (VisualConditionSession, *ToolError) {

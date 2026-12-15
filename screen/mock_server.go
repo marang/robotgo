@@ -14,6 +14,7 @@ const (
 	mockModePointerGap         = uint32(C.MOCK_MODE_POINTER_GAP)
 	mockModeMultiCapture       = uint32(C.MOCK_MODE_MULTI_CAPTURE)
 	mockModeMultiCapturePixels = uint32(C.MOCK_MODE_MULTI_CAPTURE_PIXELS)
+	mockModeDamageStream       = uint32(C.MOCK_MODE_DAMAGE_STREAM)
 )
 
 func startMockServer(socket string, maj, min uint32, modifier uint64, done chan struct{}) {
@@ -52,6 +53,11 @@ func mockBufferRequestCounts() (pools, copies uint32) {
 
 func mockManagerBindCount() uint32   { return uint32(C.mock_manager_bind_count()) }
 func mockRegionCaptureCount() uint32 { return uint32(C.mock_region_capture_count()) }
+func mockDamageCopyCount() uint32    { return uint32(C.mock_damage_copy_request_count()) }
+
+func mockEmitDamageFrame(x, y, w, h, seed uint32) {
+	C.mock_emit_damage_frame(C.uint32_t(x), C.uint32_t(y), C.uint32_t(w), C.uint32_t(h), C.uint32_t(seed))
+}
 
 func mockPointerFrameCount() uint32 { return uint32(C.mock_pointer_frame_count()) }
 

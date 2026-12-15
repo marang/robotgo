@@ -216,10 +216,14 @@ func (observation *Observation) Image() (*image.RGBA, error) {
 	return observation.capture.image()
 }
 
-// ObservationPrecondition requires the target capture to remain byte-identical
-// immediately before mutation.
+// ObservationPrecondition requires the target capture to remain unchanged
+// immediately before mutation. By default (MaxDiff == 0), the capture must be
+// byte-identical. When MaxDiff > 0 (0..1), a normalized mean absolute RGB
+// channel difference at or below MaxDiff is accepted so noisy game/video
+// frames do not fail spuriously.
 type ObservationPrecondition struct {
-	ObservationID string `json:"observation_id"`
+	ObservationID string  `json:"observation_id"`
+	MaxDiff       float64 `json:"max_diff,omitempty"`
 }
 
 // VerificationCondition identifies a bounded post-action capture predicate.

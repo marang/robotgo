@@ -56,7 +56,16 @@ func (s *Session) prepareActionLineage(ctx context.Context, request ActionReques
 	}
 	defer func() { _ = current.buffer.close() }()
 	if current.metadata.SHA256 != record.digest {
-		return nil, actionLineageError(ErrorStaleTarget, "desktop target changed since the precondition observation", ErrStaleTarget)
+		if request.Precondition.MaxDiff <= 0 {
+			return nil, actionLineageError(ErrorStaleTarget, "desktop target changed since the precondition observation", ErrStaleTarget)
+		}
+		within, diffErr := captureBuffersWithinDiffThreshold(ctx, record.capture, current.buffer, request.Precondition.MaxDiff)
+		if diffErr != nil {
+			return nil, diffErr
+		}
+		if !within {
+			return nil, actionLineageError(ErrorStaleTarget, "desktop target changed beyond precondition max_diff tolerance", ErrStaleTarget)
+		}
 	}
 	// Keep the precondition capture valid until the mutation is dispatched.
 	// Observation.Close either linearizes before this acquisition and rejects

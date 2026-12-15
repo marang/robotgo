@@ -50,6 +50,25 @@ static inline MMBitmapRef capture_screen_wayland_timeout(
 static inline int robotgo_wayland_screencopy_ready(void) { return 0; }
 static inline uint32_t robotgo_wayland_screencopy_version(void) { return 0; }
 static inline void robotgo_wayland_capture_close(void) {}
+typedef struct robotgo_wl_damage_stream robotgo_wl_damage_stream;
+static inline robotgo_wl_damage_stream *robotgo_wayland_damage_stream_open(
+    int32_t display_id, int32_t *err) {
+  (void)display_id;
+  if (err) { *err = ScreengrabErrFailed; }
+  return NULL;
+}
+static inline int robotgo_wayland_damage_stream_next(
+    robotgo_wl_damage_stream *stream, int wait_damage, int32_t timeout_ms,
+    uint8_t **out_rgba, int32_t *out_w, int32_t *out_h, int32_t *out_dx,
+    int32_t *out_dy, int32_t *out_dw, int32_t *out_dh, int32_t *out_full,
+    int32_t *out_err) {
+  (void)stream; (void)wait_damage; (void)timeout_ms; (void)out_rgba; (void)out_w;
+  (void)out_h; (void)out_dx; (void)out_dy; (void)out_dw; (void)out_dh; (void)out_full;
+  if (out_err) { *out_err = ScreengrabErrFailed; }
+  return -1;
+}
+static inline void robotgo_wayland_damage_stream_wake(robotgo_wl_damage_stream *stream) { (void)stream; }
+static inline void robotgo_wayland_damage_stream_close(robotgo_wl_damage_stream *stream) { (void)stream; }
 #elif defined(IS_LINUX)
 #if !defined(DISPLAY_SERVER_WAYLAND)
 #include "../base/xdisplay_c.h"
@@ -84,6 +103,18 @@ uint32_t robotgo_wayland_screencopy_version(void);
 void robotgo_wayland_capture_close(void);
 int robotgo_wayland_cached_screen_rect(int32_t display_id, int32_t *x,
                                        int32_t *y, int32_t *w, int32_t *h);
+typedef struct robotgo_wl_damage_stream robotgo_wl_damage_stream;
+robotgo_wl_damage_stream *robotgo_wayland_damage_stream_open(int32_t display_id,
+                                                             int32_t *err);
+int robotgo_wayland_damage_stream_next(robotgo_wl_damage_stream *stream,
+                                       int wait_damage, int32_t timeout_ms,
+                                       uint8_t **out_rgba, int32_t *out_w,
+                                       int32_t *out_h, int32_t *out_dx,
+                                       int32_t *out_dy, int32_t *out_dw,
+                                       int32_t *out_dh, int32_t *out_full,
+                                       int32_t *out_err);
+void robotgo_wayland_damage_stream_wake(robotgo_wl_damage_stream *stream);
+void robotgo_wayland_damage_stream_close(robotgo_wl_damage_stream *stream);
 #endif
 // Portal capture is available on Linux regardless of Wayland build tag.
 MMBitmapRef capture_screen_portal(int32_t x, int32_t y, int32_t w, int32_t h,
@@ -110,6 +141,25 @@ static inline MMBitmapRef capture_screen_wayland_timeout(
 static inline int robotgo_wayland_screencopy_ready(void) { return 0; }
 static inline uint32_t robotgo_wayland_screencopy_version(void) { return 0; }
 static inline void robotgo_wayland_capture_close(void) {}
+typedef struct robotgo_wl_damage_stream robotgo_wl_damage_stream;
+static inline robotgo_wl_damage_stream *robotgo_wayland_damage_stream_open(
+    int32_t display_id, int32_t *err) {
+  (void)display_id;
+  if (err) { *err = ScreengrabErrFailed; }
+  return NULL;
+}
+static inline int robotgo_wayland_damage_stream_next(
+    robotgo_wl_damage_stream *stream, int wait_damage, int32_t timeout_ms,
+    uint8_t **out_rgba, int32_t *out_w, int32_t *out_h, int32_t *out_dx,
+    int32_t *out_dy, int32_t *out_dw, int32_t *out_dh, int32_t *out_full,
+    int32_t *out_err) {
+  (void)stream; (void)wait_damage; (void)timeout_ms; (void)out_rgba; (void)out_w;
+  (void)out_h; (void)out_dx; (void)out_dy; (void)out_dw; (void)out_dh; (void)out_full;
+  if (out_err) { *out_err = ScreengrabErrFailed; }
+  return -1;
+}
+static inline void robotgo_wayland_damage_stream_wake(robotgo_wl_damage_stream *stream) { (void)stream; }
+static inline void robotgo_wayland_damage_stream_close(robotgo_wl_damage_stream *stream) { (void)stream; }
 #endif
 #elif defined(IS_WINDOWS)
 #include <string.h>
@@ -165,6 +215,25 @@ static inline MMBitmapRef capture_screen_wayland_timeout(
 static inline int robotgo_wayland_screencopy_ready(void) { return 0; }
 static inline uint32_t robotgo_wayland_screencopy_version(void) { return 0; }
 static inline void robotgo_wayland_capture_close(void) {}
+typedef struct robotgo_wl_damage_stream robotgo_wl_damage_stream;
+static inline robotgo_wl_damage_stream *robotgo_wayland_damage_stream_open(
+    int32_t display_id, int32_t *err) {
+  (void)display_id;
+  if (err) { *err = ScreengrabErrFailed; }
+  return NULL;
+}
+static inline int robotgo_wayland_damage_stream_next(
+    robotgo_wl_damage_stream *stream, int wait_damage, int32_t timeout_ms,
+    uint8_t **out_rgba, int32_t *out_w, int32_t *out_h, int32_t *out_dx,
+    int32_t *out_dy, int32_t *out_dw, int32_t *out_dh, int32_t *out_full,
+    int32_t *out_err) {
+  (void)stream; (void)wait_damage; (void)timeout_ms; (void)out_rgba; (void)out_w;
+  (void)out_h; (void)out_dx; (void)out_dy; (void)out_dw; (void)out_dh; (void)out_full;
+  if (out_err) { *out_err = ScreengrabErrFailed; }
+  return -1;
+}
+static inline void robotgo_wayland_damage_stream_wake(robotgo_wl_damage_stream *stream) { (void)stream; }
+static inline void robotgo_wayland_damage_stream_close(robotgo_wl_damage_stream *stream) { (void)stream; }
 #endif
 
 #if defined(IS_MACOSX) && __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ > 140400

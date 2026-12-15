@@ -587,6 +587,48 @@ func nativeScreencopyReady() bool { return int(C.robotgo_wayland_screencopy_read
 
 func nativeCloseWaylandCapture() { C.robotgo_wayland_capture_close() }
 
+type nativeWaylandDamageHandle = *C.robotgo_wl_damage_stream
+
+func nativeOpenWaylandDamageStream(displayID int) (nativeWaylandDamageHandle, int32) {
+	var code C.int32_t
+	h := C.robotgo_wayland_damage_stream_open(C.int32_t(displayID), &code)
+	return h, int32(code)
+}
+
+func nativeNextWaylandDamageFrame(
+	handle nativeWaylandDamageHandle,
+	waitDamage bool,
+	timeoutMS int32,
+) (rgba []byte, w, h, dx, dy, dw, dh int, fullFrame bool, status int, code int32) {
+	var (
+		cRGBA                                       *C.uint8_t
+		cw, ch, cdx, cdy, cdw, cdh, cfull, cerrCode C.int32_t
+	)
+	wd := C.int(0)
+	if waitDamage {
+		wd = 1
+	}
+	res := C.robotgo_wayland_damage_stream_next(
+		handle, wd, C.int32_t(timeoutMS),
+		&cRGBA, &cw, &ch, &cdx, &cdy, &cdw, &cdh, &cfull, &cerrCode,
+	)
+	if res == 1 && cRGBA != nil && cw > 0 && ch > 0 {
+		n := int(cw) * int(ch) * 4
+		rgba = C.GoBytes(unsafe.Pointer(cRGBA), C.int(n))
+		C.memset(unsafe.Pointer(cRGBA), 0, C.size_t(n))
+		C.free(unsafe.Pointer(cRGBA))
+	}
+	return rgba, int(cw), int(ch), int(cdx), int(cdy), int(cdw), int(cdh), cfull != 0, int(res), int32(cerrCode)
+}
+
+func nativeWakeWaylandDamageStream(handle nativeWaylandDamageHandle) {
+	C.robotgo_wayland_damage_stream_wake(handle)
+}
+
+func nativeCloseWaylandDamageStream(handle nativeWaylandDamageHandle) {
+	C.robotgo_wayland_damage_stream_close(handle)
+}
+
 func nativeCaptureScreen(x, y, w, h int32, display, isPID int) CBitmap {
 	return C.capture_screen(C.int32_t(x), C.int32_t(y), C.int32_t(w), C.int32_t(h), C.int32_t(display), C.int8_t(isPID))
 }

@@ -18,14 +18,16 @@ const (
 var batchSerial atomic.Uint64
 
 // BatchStep describes one sequential step inside a BatchRequest. Exactly one
-// of Action, WaitMillis (>0), or WaitColor must be set. HoldAlias may be set
-// only on a hold.acquire action step so later steps in the same batch can
-// reference that lease via "$hold:<alias>".
+// of Action, WaitMillis (>0), WaitColor, WaitChange, or WaitStable must be set.
+// HoldAlias may be set only on a hold.acquire action step so later steps in the
+// same batch can reference that lease via "$hold:<alias>".
 type BatchStep struct {
-	Action     *ActionRequest    `json:"action,omitempty"`
-	HoldAlias  string            `json:"hold_alias,omitempty"`
-	WaitMillis int               `json:"wait_ms,omitempty"`
-	WaitColor  *WaitColorRequest `json:"wait_color,omitempty"`
+	Action     *ActionRequest     `json:"action,omitempty"`
+	HoldAlias  string             `json:"hold_alias,omitempty"`
+	WaitMillis int                `json:"wait_ms,omitempty"`
+	WaitColor  *WaitColorRequest  `json:"wait_color,omitempty"`
+	WaitChange *WaitChangeRequest `json:"wait_change,omitempty"`
+	WaitStable *WaitStableRequest `json:"wait_stable,omitempty"`
 }
 
 // BatchRequest executes a bounded sequence of actions and waits with an
@@ -38,11 +40,13 @@ type BatchRequest struct {
 // BatchStepResult reports the outcome of one completed or failed step inside
 // a BatchResult.
 type BatchStepResult struct {
-	Index      int              `json:"index"`
-	Action     *ActionResult    `json:"action,omitempty"`
-	WaitMillis int              `json:"wait_ms,omitempty"`
-	WaitColor  *WaitColorResult `json:"wait_color,omitempty"`
-	Error      *ActionError     `json:"error,omitempty"`
+	Index      int               `json:"index"`
+	Action     *ActionResult     `json:"action,omitempty"`
+	WaitMillis int               `json:"wait_ms,omitempty"`
+	WaitColor  *WaitColorResult  `json:"wait_color,omitempty"`
+	WaitChange *WaitVisualResult `json:"wait_change,omitempty"`
+	WaitStable *WaitVisualResult `json:"wait_stable,omitempty"`
+	Error      *ActionError      `json:"error,omitempty"`
 }
 
 // BatchResult summarizes a dry-run or executed compound batch.
@@ -95,11 +99,17 @@ func validateBatchRequestShape(request BatchRequest) error {
 		if step.WaitColor != nil {
 			kinds++
 		}
+		if step.WaitChange != nil {
+			kinds++
+		}
+		if step.WaitStable != nil {
+			kinds++
+		}
 		if step.WaitMillis < 0 || step.WaitMillis > maxAgentBatchWaitMS {
 			return fmt.Errorf("batch step %d wait_ms must be between 0 and %d", index, maxAgentBatchWaitMS)
 		}
 		if kinds != 1 {
-			return fmt.Errorf("batch step %d must specify exactly one of action, wait_ms, or wait_color", index)
+			return fmt.Errorf("batch step %d must specify exactly one of action, wait_ms, wait_color, wait_change, or wait_stable", index)
 		}
 		if step.HoldAlias != "" {
 			if step.Action == nil || step.Action.Operation != OperationHoldAcquire {
@@ -445,6 +455,96 @@ func (s *Session) runBatch(ctx context.Context, request BatchRequest, dryRun boo
 			}
 			waitRes, err := s.waitColorWithActionGateHeld(ctx, *step.WaitColor, condResult, startGen, interruptCh)
 			stepResult := BatchStepResult{Index: idx, WaitColor: &waitRes}
+			if err != nil {
+				stepResult.Error = extractActionError(err)
+				result.Steps = append(result.Steps, stepResult)
+				return failBatch(idx, ActionFailed, err)
+			}
+			result.Steps = append(result.Steps, stepResult)
+
+		case step.WaitChange != nil:
+			if err := validateWaitChangeRequest(*step.WaitChange); err != nil {
+				actionErr := conditionError(ErrorInvalidInput, OperationWaitChange, "invalid change-wait request", err)
+				result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
+				return failBatch(idx, ActionFailed, actionErr)
+			}
+			if dryRun {
+				if err := s.authorizeCondition(OperationWaitChange, step.WaitChange.Confirmed); err != nil {
+					result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: extractActionError(err)})
+					return failBatch(idx, ActionFailed, err)
+				}
+				if _, allowed := s.policy.allowDisplay[step.WaitChange.Region.DisplayID]; !allowed {
+					actionErr := conditionError(ErrorPolicyDenied, OperationWaitChange, "agent policy denied the wait display", ErrPolicyDenied)
+					result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
+					return failBatch(idx, ActionFailed, actionErr)
+				}
+				if err := validateCaptureRegion(step.WaitChange.Region, s.policy.MaxCapturePixels); err != nil {
+					actionErr := conditionError(ErrorPolicyDenied, OperationWaitChange, "agent policy denied the wait capture size", ErrPolicyDenied)
+					result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
+					return failBatch(idx, ActionFailed, actionErr)
+				}
+				planned := WaitVisualResult{
+					SchemaVersion: ConditionSchemaVersion,
+					ConditionID:   newConditionID(),
+					Operation:     OperationWaitChange,
+					Status:        ConditionNotMatched,
+				}
+				result.Steps = append(result.Steps, BatchStepResult{Index: idx, WaitChange: &planned})
+				continue
+			}
+			condResult := WaitVisualResult{
+				SchemaVersion: ConditionSchemaVersion,
+				ConditionID:   newConditionID(),
+				Operation:     OperationWaitChange,
+				Status:        ConditionNotMatched,
+			}
+			waitRes, err := s.waitChangeWithActionGateHeld(ctx, *step.WaitChange, condResult, startGen, interruptCh)
+			stepResult := BatchStepResult{Index: idx, WaitChange: &waitRes}
+			if err != nil {
+				stepResult.Error = extractActionError(err)
+				result.Steps = append(result.Steps, stepResult)
+				return failBatch(idx, ActionFailed, err)
+			}
+			result.Steps = append(result.Steps, stepResult)
+
+		case step.WaitStable != nil:
+			if err := validateWaitStableRequest(*step.WaitStable); err != nil {
+				actionErr := conditionError(ErrorInvalidInput, OperationWaitStable, "invalid stability-wait request", err)
+				result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
+				return failBatch(idx, ActionFailed, actionErr)
+			}
+			if dryRun {
+				if err := s.authorizeCondition(OperationWaitStable, step.WaitStable.Confirmed); err != nil {
+					result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: extractActionError(err)})
+					return failBatch(idx, ActionFailed, err)
+				}
+				if _, allowed := s.policy.allowDisplay[step.WaitStable.Region.DisplayID]; !allowed {
+					actionErr := conditionError(ErrorPolicyDenied, OperationWaitStable, "agent policy denied the wait display", ErrPolicyDenied)
+					result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
+					return failBatch(idx, ActionFailed, actionErr)
+				}
+				if err := validateCaptureRegion(step.WaitStable.Region, s.policy.MaxCapturePixels); err != nil {
+					actionErr := conditionError(ErrorPolicyDenied, OperationWaitStable, "agent policy denied the wait capture size", ErrPolicyDenied)
+					result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
+					return failBatch(idx, ActionFailed, actionErr)
+				}
+				planned := WaitVisualResult{
+					SchemaVersion: ConditionSchemaVersion,
+					ConditionID:   newConditionID(),
+					Operation:     OperationWaitStable,
+					Status:        ConditionNotMatched,
+				}
+				result.Steps = append(result.Steps, BatchStepResult{Index: idx, WaitStable: &planned})
+				continue
+			}
+			condResult := WaitVisualResult{
+				SchemaVersion: ConditionSchemaVersion,
+				ConditionID:   newConditionID(),
+				Operation:     OperationWaitStable,
+				Status:        ConditionNotMatched,
+			}
+			waitRes, err := s.waitStableWithActionGateHeld(ctx, *step.WaitStable, condResult, startGen, interruptCh)
+			stepResult := BatchStepResult{Index: idx, WaitStable: &waitRes}
 			if err != nil {
 				stepResult.Error = extractActionError(err)
 				result.Steps = append(result.Steps, stepResult)

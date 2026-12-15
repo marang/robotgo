@@ -36,6 +36,8 @@ func buildCatalogWithTraceExport(
 			elementActCapability(policy, capabilities, traceExportConfigured),
 			findColorCapability(policy, capabilities),
 			waitColorCapability(policy, capabilities),
+			waitVisualCapability(OperationWaitChange, policy, capabilities),
+			waitVisualCapability(OperationWaitStable, policy, capabilities),
 			operationCapability(OperationMove, policy, capabilities.Mouse),
 			moveRelativeCapability(policy, capabilities),
 			operationCapability(OperationClick, policy, capabilities.Mouse),
@@ -433,13 +435,17 @@ func findColorCapability(policy Policy, capabilities robotgo.RuntimeCapabilities
 }
 
 func waitColorCapability(policy Policy, capabilities robotgo.RuntimeCapabilities) OperationCapability {
-	_, confirmationRequired := policy.requireConfirmation[OperationWaitColor]
-	_, policyAllowed := policy.allowOperation[OperationWaitColor]
+	return waitVisualCapability(OperationWaitColor, policy, capabilities)
+}
+
+func waitVisualCapability(operation Operation, policy Policy, capabilities robotgo.RuntimeCapabilities) OperationCapability {
+	_, confirmationRequired := policy.requireConfirmation[operation]
+	_, policyAllowed := policy.allowOperation[operation]
 	captureAvailable, captureBackend, captureFallback, remediation := agentCaptureCapability(capabilities)
 	capturePolicyAllowed := policyAllowed && policy.MaxQueries > 0 && policy.WaitAttempts > 0 &&
 		policy.MaxCapturePixels > 0 && len(policy.allowDisplay) > 0
 	return OperationCapability{
-		Operation: OperationWaitColor, Available: captureAvailable,
+		Operation: operation, Available: captureAvailable,
 		PolicyAllowed: capturePolicyAllowed,
 		Backend:       captureBackend, Fallback: captureFallback, Risk: RiskSensitiveRead,
 		ConfirmationRequired: confirmationRequired,

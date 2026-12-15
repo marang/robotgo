@@ -379,6 +379,7 @@ func TestCatalogIsStableAndDefensive(t *testing.T) {
 	want := []Operation{
 		OperationObserve, OperationView, OperationOCR, OperationDetectElements,
 		OperationInspectUI, OperationResolveUI, OperationElementAct, OperationFindColor, OperationWaitColor,
+		OperationWaitChange, OperationWaitStable,
 		OperationMove, OperationMoveRelative, OperationClick, OperationScroll, OperationDrag,
 		OperationTypeText, OperationKeyChord, OperationHoldAcquire, OperationHoldRelease, OperationActivate,
 	}
@@ -391,6 +392,7 @@ func TestCatalogIsStableAndDefensive(t *testing.T) {
 		wantCancellation := CancellationPreflightOnly
 		if operation == OperationView || operation == OperationOCR || operation == OperationDetectElements ||
 			operation == OperationFindColor || operation == OperationWaitColor ||
+			operation == OperationWaitChange || operation == OperationWaitStable ||
 			operation == OperationInspectUI || operation == OperationResolveUI || operation == OperationElementAct ||
 			operation == OperationMoveRelative || operation == OperationScroll || operation == OperationDrag ||
 			operation == OperationKeyChord {
@@ -403,8 +405,8 @@ func TestCatalogIsStableAndDefensive(t *testing.T) {
 			t.Fatalf("process-global operation[%d] = %+v", index, got)
 		}
 	}
-	catalog.Operations[9].Backend = "mutated"
-	if got := session.Catalog().Operations[9].Backend; got != "fake-mouse" {
+	catalog.Operations[11].Backend = "mutated"
+	if got := session.Catalog().Operations[11].Backend; got != "fake-mouse" {
 		t.Fatalf("catalog mutation leaked into session: %q", got)
 	}
 }

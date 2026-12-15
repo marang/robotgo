@@ -2100,4 +2100,495 @@ MMBitmapRef capture_screen_wayland_impl(int32_t x, int32_t y, int32_t w,
   return bitmap;
 }
 
+// --- Damage-driven continuous Wayland screencopy stream (copy_with_damage) ---
+
+struct robotgo_wl_damage_stream {
+  struct persistent_wl_client client;
+  struct output *out;
+  int display_id;
+  int wake_fd[2];
+  _Atomic int stopped;
+};
+
+struct damage_frame_state {
+  struct persistent_wl_client *client;
+  struct zwlr_screencopy_frame_v1 *frame;
+  int wait_damage;
+  int width;
+  int height;
+  int stride;
+  uint32_t format;
+  uint32_t flags;
+  int done;
+  int failed;
+  int err_code;
+  int has_damage;
+  int dmg_x1;
+  int dmg_y1;
+  int dmg_x2;
+  int dmg_y2;
+};
+
+static void damage_stream_alloc_and_copy(struct damage_frame_state *st,
+                                         struct zwlr_screencopy_frame_v1 *frame) {
+  size_t size = 0;
+  struct persistent_wl_client *client = st->client;
+  if (!client || !client->shm ||
+      !screencopy_buffer_layout(st->width, st->height, st->stride, INT_MAX,
+                                &size)) {
+    st->failed = 1;
+    st->err_code = ScreengrabErrFailed;
+    return;
+  }
+  if (!(client->shm_buffer && client->shm_data && client->shm_size == size &&
+        client->shm_width == st->width && client->shm_height == st->height &&
+        client->shm_stride == st->stride && client->shm_format == st->format)) {
+    persistent_wl_client_destroy_shm_locked(client);
+    int fd = robotgo_memfd_create("robotgo-wl", MFD_CLOEXEC);
+    if (fd < 0) {
+      st->failed = 1;
+      st->err_code = ScreengrabErrFailed;
+      return;
+    }
+    if (ftruncate(fd, (off_t)size) < 0) {
+      close(fd);
+      st->failed = 1;
+      st->err_code = ScreengrabErrFailed;
+      return;
+    }
+    void *mapped = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (mapped == MAP_FAILED) {
+      close(fd);
+      st->failed = 1;
+      st->err_code = ScreengrabErrFailed;
+      return;
+    }
+    struct wl_shm_pool *pool = wl_shm_create_pool(client->shm, fd, (int)size);
+    if (!pool) {
+      munmap(mapped, size);
+      close(fd);
+      st->failed = 1;
+      st->err_code = ScreengrabErrFailed;
+      return;
+    }
+    struct wl_buffer *buf = wl_shm_pool_create_buffer(
+        pool, 0, st->width, st->height, st->stride, st->format);
+    wl_shm_pool_destroy(pool);
+    close(fd);
+    if (!buf) {
+      munmap(mapped, size);
+      st->failed = 1;
+      st->err_code = ScreengrabErrFailed;
+      return;
+    }
+    client->shm_buffer = buf;
+    client->shm_data = mapped;
+    client->shm_size = size;
+    client->shm_width = st->width;
+    client->shm_height = st->height;
+    client->shm_stride = st->stride;
+    client->shm_format = st->format;
+  }
+  if (st->wait_damage && zwlr_screencopy_frame_v1_get_version(frame) >= 2) {
+    zwlr_screencopy_frame_v1_copy_with_damage(frame, client->shm_buffer);
+  } else {
+    zwlr_screencopy_frame_v1_copy(frame, client->shm_buffer);
+  }
+}
+
+static void damage_frame_buffer(void *data,
+                                struct zwlr_screencopy_frame_v1 *frame,
+                                uint32_t format, uint32_t width,
+                                uint32_t height, uint32_t stride) {
+  struct damage_frame_state *st = data;
+  if (st->failed) {
+    return;
+  }
+  size_t size = 0;
+  if (st->width != 0 ||
+      !screencopy_buffer_layout(width, height, stride, INT_MAX, &size)) {
+    st->failed = 1;
+    st->err_code = ScreengrabErrFailed;
+    return;
+  }
+  if (!screencopy_pixel_format_supported(format, 0)) {
+    st->failed = 1;
+    st->err_code = ScreengrabErrPixelFormat;
+    return;
+  }
+  st->width = (int)width;
+  st->height = (int)height;
+  st->stride = (int)stride;
+  st->format = format;
+  if (zwlr_screencopy_frame_v1_get_version(frame) < 3) {
+    damage_stream_alloc_and_copy(st, frame);
+  }
+}
+
+static void damage_frame_flags(void *data,
+                               struct zwlr_screencopy_frame_v1 *frame,
+                               uint32_t flags) {
+  (void)frame;
+  struct damage_frame_state *st = data;
+  st->flags = flags;
+}
+
+static void damage_frame_damage(void *data,
+                                struct zwlr_screencopy_frame_v1 *frame,
+                                uint32_t x, uint32_t y, uint32_t width,
+                                uint32_t height) {
+  (void)frame;
+  struct damage_frame_state *st = data;
+  if (width == 0 || height == 0) {
+    return;
+  }
+  int x1 = x > (uint32_t)INT_MAX ? INT_MAX : (int)x;
+  int y1 = y > (uint32_t)INT_MAX ? INT_MAX : (int)y;
+  long long x2l = (long long)x1 + (long long)width;
+  long long y2l = (long long)y1 + (long long)height;
+  int x2 = x2l > INT_MAX ? INT_MAX : (int)x2l;
+  int y2 = y2l > INT_MAX ? INT_MAX : (int)y2l;
+  if (!st->has_damage) {
+    st->has_damage = 1;
+    st->dmg_x1 = x1;
+    st->dmg_y1 = y1;
+    st->dmg_x2 = x2;
+    st->dmg_y2 = y2;
+  } else {
+    if (x1 < st->dmg_x1) st->dmg_x1 = x1;
+    if (y1 < st->dmg_y1) st->dmg_y1 = y1;
+    if (x2 > st->dmg_x2) st->dmg_x2 = x2;
+    if (y2 > st->dmg_y2) st->dmg_y2 = y2;
+  }
+}
+
+static void damage_frame_linux_dmabuf(void *data,
+                                      struct zwlr_screencopy_frame_v1 *frame,
+                                      uint32_t format, uint32_t width,
+                                      uint32_t height) {
+  (void)data;
+  (void)frame;
+  (void)format;
+  (void)width;
+  (void)height;
+}
+
+static void damage_frame_buffer_done(void *data,
+                                     struct zwlr_screencopy_frame_v1 *frame) {
+  struct damage_frame_state *st = data;
+  if (st->failed) {
+    return;
+  }
+  damage_stream_alloc_and_copy(st, frame);
+}
+
+static void damage_frame_ready(void *data,
+                               struct zwlr_screencopy_frame_v1 *frame,
+                               uint32_t tv_sec_hi, uint32_t tv_sec_lo,
+                               uint32_t tv_nsec) {
+  (void)frame;
+  (void)tv_sec_hi;
+  (void)tv_sec_lo;
+  (void)tv_nsec;
+  struct damage_frame_state *st = data;
+  st->done = 1;
+}
+
+static void damage_frame_failed(void *data,
+                                struct zwlr_screencopy_frame_v1 *frame) {
+  (void)frame;
+  struct damage_frame_state *st = data;
+  st->failed = 1;
+  st->err_code = ScreengrabErrFailed;
+}
+
+static const struct zwlr_screencopy_frame_v1_listener damage_frame_listener = {
+    .buffer = damage_frame_buffer,
+    .flags = damage_frame_flags,
+    .damage = damage_frame_damage,
+    .linux_dmabuf = damage_frame_linux_dmabuf,
+    .buffer_done = damage_frame_buffer_done,
+    .ready = damage_frame_ready,
+    .failed = damage_frame_failed,
+};
+
+static int dispatch_stream_until(struct wl_display *display, int wake_fd,
+                                 _Atomic int *stopped, long deadline_ms) {
+  if (atomic_load(stopped)) {
+    return -2;
+  }
+  while (wl_display_prepare_read(display) != 0) {
+    if (wl_display_dispatch_pending(display) < 0) {
+      return -1;
+    }
+    if (atomic_load(stopped)) {
+      return -2;
+    }
+  }
+  if (wl_display_flush(display) < 0 && errno != EAGAIN) {
+    wl_display_cancel_read(display);
+    return -1;
+  }
+  long now = monotonic_millis();
+  if (now < 0 || now >= deadline_ms) {
+    wl_display_cancel_read(display);
+    return 0;
+  }
+  long remaining = deadline_ms - now;
+  if (remaining > INT_MAX) {
+    remaining = INT_MAX;
+  }
+  struct pollfd pfds[2];
+  pfds[0].fd = wl_display_get_fd(display);
+  pfds[0].events = POLLIN;
+  pfds[0].revents = 0;
+  pfds[1].fd = wake_fd;
+  pfds[1].events = POLLIN;
+  pfds[1].revents = 0;
+  int ready;
+  do {
+    ready = poll(pfds, 2, (int)remaining);
+  } while (ready < 0 && errno == EINTR);
+  if (ready <= 0) {
+    wl_display_cancel_read(display);
+    return ready == 0 ? 0 : -1;
+  }
+  if ((pfds[1].revents & POLLIN) || atomic_load(stopped)) {
+    wl_display_cancel_read(display);
+    char drain[16];
+    while (read(wake_fd, drain, sizeof(drain)) > 0) {
+    }
+    return -2;
+  }
+  if (pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+    wl_display_cancel_read(display);
+    return -1;
+  }
+  if (wl_display_read_events(display) < 0) {
+    return -1;
+  }
+  if (wl_display_dispatch_pending(display) < 0) {
+    return -1;
+  }
+  return 1;
+}
+
+robotgo_wl_damage_stream *robotgo_wayland_damage_stream_open(int32_t display_id,
+                                                             int32_t *err) {
+  if (err) {
+    *err = ScreengrabOK;
+  }
+  robotgo_wl_damage_stream *stream = calloc(1, sizeof(*stream));
+  if (!stream) {
+    if (err) *err = ScreengrabErrFailed;
+    return NULL;
+  }
+  stream->display_id = display_id;
+  stream->wake_fd[0] = -1;
+  stream->wake_fd[1] = -1;
+  atomic_store(&stream->stopped, 0);
+  wl_list_init(&stream->client.outputs);
+  if (pipe(stream->wake_fd) != 0) {
+    free(stream);
+    if (err) *err = ScreengrabErrFailed;
+    return NULL;
+  }
+  for (int i = 0; i < 2; ++i) {
+    int flags = fcntl(stream->wake_fd[i], F_GETFD);
+    if (flags >= 0) {
+      fcntl(stream->wake_fd[i], F_SETFD, flags | FD_CLOEXEC);
+    }
+    int fl = fcntl(stream->wake_fd[i], F_GETFL);
+    if (fl >= 0) {
+      fcntl(stream->wake_fd[i], F_SETFL, fl | O_NONBLOCK);
+    }
+  }
+  long now = monotonic_millis();
+  long deadline_ms = now >= 0 ? now + 2000L : 2000L;
+  int ensure_err = ScreengrabOK;
+  if (!persistent_wl_client_ensure_locked(&stream->client, deadline_ms,
+                                          &ensure_err)) {
+    close(stream->wake_fd[0]);
+    close(stream->wake_fd[1]);
+    free(stream);
+    if (err) *err = ensure_err ? ensure_err : ScreengrabErrFailed;
+    return NULL;
+  }
+  if (!stream->client.manager || !stream->client.shm ||
+      zwlr_screencopy_manager_v1_get_version(stream->client.manager) < 2) {
+    persistent_wl_client_reset_locked(&stream->client);
+    close(stream->wake_fd[0]);
+    close(stream->wake_fd[1]);
+    free(stream);
+    if (err) *err = ScreengrabErrNoManager;
+    return NULL;
+  }
+  struct output *out = NULL;
+  if (display_id >= 0) {
+    out = output_by_stable_index(&stream->client.outputs, display_id);
+  } else if (!wl_list_empty(&stream->client.outputs)) {
+    out = wl_container_of(stream->client.outputs.next, out, link);
+  }
+  if (!out) {
+    persistent_wl_client_reset_locked(&stream->client);
+    close(stream->wake_fd[0]);
+    close(stream->wake_fd[1]);
+    free(stream);
+    if (err) *err = ScreengrabErrNoOutputs;
+    return NULL;
+  }
+  stream->out = out;
+  return stream;
+}
+
+int robotgo_wayland_damage_stream_next(robotgo_wl_damage_stream *stream,
+                                       int wait_damage, int32_t timeout_ms,
+                                       uint8_t **out_rgba, int32_t *out_w,
+                                       int32_t *out_h, int32_t *out_dx,
+                                       int32_t *out_dy, int32_t *out_dw,
+                                       int32_t *out_dh, int32_t *out_full,
+                                       int32_t *out_err) {
+  if (out_err) *out_err = ScreengrabOK;
+  if (out_rgba) *out_rgba = NULL;
+  if (!stream || !stream->client.display || !stream->client.manager ||
+      !stream->out) {
+    if (out_err) *out_err = ScreengrabErrFailed;
+    return -1;
+  }
+  if (atomic_load(&stream->stopped) || stream->client.invalidated) {
+    if (out_err) *out_err = ScreengrabErrFailed;
+    return -1;
+  }
+  long now = monotonic_millis();
+  if (timeout_ms <= 0) {
+    timeout_ms = 1000;
+  }
+  long deadline_ms = now >= 0 ? now + (long)timeout_ms : (long)timeout_ms;
+
+  struct damage_frame_state st = {0};
+  st.client = &stream->client;
+  st.wait_damage = wait_damage;
+  st.frame = zwlr_screencopy_manager_v1_capture_output(
+      stream->client.manager, 0, stream->out->wl_output);
+  if (!st.frame) {
+    if (out_err) *out_err = ScreengrabErrFailed;
+    return -1;
+  }
+  zwlr_screencopy_frame_v1_add_listener(st.frame, &damage_frame_listener, &st);
+
+  while (!st.done && !st.failed) {
+    int dres = dispatch_stream_until(stream->client.display, stream->wake_fd[0],
+                                     &stream->stopped, deadline_ms);
+    if (dres == 0) {
+      zwlr_screencopy_frame_v1_destroy(st.frame);
+      wl_display_flush(stream->client.display);
+      if (out_err) *out_err = ScreengrabErrTimeout;
+      return 0;
+    }
+    if (dres == -2) {
+      zwlr_screencopy_frame_v1_destroy(st.frame);
+      wl_display_flush(stream->client.display);
+      if (out_err) *out_err = ScreengrabErrFailed;
+      return -1;
+    }
+    if (dres < 0) {
+      st.failed = 1;
+      st.err_code = ScreengrabErrFailed;
+      break;
+    }
+  }
+  zwlr_screencopy_frame_v1_destroy(st.frame);
+  wl_display_flush(stream->client.display);
+
+  if (st.failed || !stream->client.shm_data) {
+    if (out_err) *out_err = st.err_code ? st.err_code : ScreengrabErrFailed;
+    return -1;
+  }
+
+  size_t out_size = 0;
+  if (!screencopy_buffer_layout(st.width, st.height, (uint32_t)st.width * 4,
+                                SIZE_MAX, &out_size)) {
+    if (out_err) *out_err = ScreengrabErrFailed;
+    return -1;
+  }
+  uint8_t *rgba = malloc(out_size);
+  if (!rgba) {
+    if (out_err) *out_err = ScreengrabErrFailed;
+    return -1;
+  }
+  // Convert directly to Go image.RGBA byte order (R, G, B, A).
+  const uint8_t *src = (const uint8_t *)stream->client.shm_data;
+  size_t dst_stride = (size_t)st.width * 4;
+  for (int row = 0; row < st.height; ++row) {
+    for (int col = 0; col < st.width; ++col) {
+      size_t sidx =
+          screencopy_pixel_offset(st.height, st.stride, col, row, st.flags);
+      uint8_t bgra[4];
+      if (!screencopy_pixel_to_bitmap_bgra(bgra, src + sidx, st.format, 0)) {
+        robotgo_secure_zero(rgba, out_size);
+        free(rgba);
+        if (out_err) *out_err = ScreengrabErrPixelFormat;
+        return -1;
+      }
+      uint8_t *dst = rgba + (size_t)row * dst_stride + (size_t)col * 4;
+      dst[0] = bgra[2];
+      dst[1] = bgra[1];
+      dst[2] = bgra[0];
+      dst[3] = bgra[3];
+    }
+  }
+  robotgo_secure_zero(stream->client.shm_data, stream->client.shm_size);
+
+  if (out_rgba) *out_rgba = rgba;
+  if (out_w) *out_w = (int32_t)st.width;
+  if (out_h) *out_h = (int32_t)st.height;
+  if (st.has_damage) {
+    if (st.dmg_x1 < 0) st.dmg_x1 = 0;
+    if (st.dmg_y1 < 0) st.dmg_y1 = 0;
+    if (st.dmg_x2 > st.width) st.dmg_x2 = st.width;
+    if (st.dmg_y2 > st.height) st.dmg_y2 = st.height;
+    if (out_dx) *out_dx = (int32_t)st.dmg_x1;
+    if (out_dy) *out_dy = (int32_t)st.dmg_y1;
+    if (out_dw) *out_dw = (int32_t)(st.dmg_x2 > st.dmg_x1 ? st.dmg_x2 - st.dmg_x1 : 0);
+    if (out_dh) *out_dh = (int32_t)(st.dmg_y2 > st.dmg_y1 ? st.dmg_y2 - st.dmg_y1 : 0);
+    if (out_full) *out_full = 0;
+  } else {
+    if (out_dx) *out_dx = 0;
+    if (out_dy) *out_dy = 0;
+    if (out_dw) *out_dw = (int32_t)st.width;
+    if (out_dh) *out_dh = (int32_t)st.height;
+    if (out_full) *out_full = 1;
+  }
+  return 1;
+}
+
+void robotgo_wayland_damage_stream_wake(robotgo_wl_damage_stream *stream) {
+  if (!stream) {
+    return;
+  }
+  atomic_store(&stream->stopped, 1);
+  if (stream->wake_fd[1] >= 0) {
+    char b = 1;
+    ssize_t unused = write(stream->wake_fd[1], &b, 1);
+    (void)unused;
+  }
+}
+
+void robotgo_wayland_damage_stream_close(robotgo_wl_damage_stream *stream) {
+  if (!stream) {
+    return;
+  }
+  robotgo_wayland_damage_stream_wake(stream);
+  persistent_wl_client_reset_locked(&stream->client);
+  if (stream->wake_fd[0] >= 0) {
+    close(stream->wake_fd[0]);
+    stream->wake_fd[0] = -1;
+  }
+  if (stream->wake_fd[1] >= 0) {
+    close(stream->wake_fd[1]);
+    stream->wake_fd[1] = -1;
+  }
+  free(stream);
+}
+
 #endif // IS_LINUX

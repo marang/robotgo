@@ -39,6 +39,8 @@ const (
 	OperationElementAct     Operation = "desktop.element-act"
 	OperationFindColor      Operation = "desktop.find-color"
 	OperationWaitColor      Operation = "desktop.wait-color"
+	OperationWaitChange     Operation = "desktop.wait-change"
+	OperationWaitStable     Operation = "desktop.wait-stable"
 )
 
 // RiskClass describes the policy impact of an operation.

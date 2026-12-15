@@ -102,6 +102,14 @@ type VisualConditionSession interface {
 	WaitColor(context.Context, agent.WaitColorRequest) (agent.WaitColorResult, error)
 }
 
+// VisualWaitSession is the additive session extension for event-driven region
+// change and stability waits. *agent.Session implements VisualWaitSession.
+type VisualWaitSession interface {
+	ObservationReleaseSession
+	WaitChange(context.Context, agent.WaitChangeRequest) (agent.WaitVisualResult, error)
+	WaitStable(context.Context, agent.WaitStableRequest) (agent.WaitVisualResult, error)
+}
+
 // ObservationReleaseSession owns observation lifecycle independently of which
 // observation producer a custom session implements.
 type ObservationReleaseSession interface {

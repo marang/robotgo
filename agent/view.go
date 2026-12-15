@@ -101,9 +101,10 @@ type ViewRequest struct {
 	FastCompression   bool           `json:"fast_compression,omitempty"`
 	MaxWidth          int            `json:"max_width,omitempty"`
 	MaxHeight         int            `json:"max_height,omitempty"`
-	IfChangedSince    string         `json:"if_changed_since,omitempty"`
-	DiffThreshold     float64        `json:"diff_threshold,omitempty"`
-	RetainObservation *bool          `json:"retain_observation,omitempty"`
+	IfChangedSince          string         `json:"if_changed_since,omitempty"`
+	DiffThreshold           float64        `json:"diff_threshold,omitempty"`
+	RetainObservation       *bool          `json:"retain_observation,omitempty"`
+	RequireFreshAfterAction bool           `json:"require_fresh_after_action,omitempty"`
 }
 
 // ViewMetadata is the sanitized structured portion of an image observation.
@@ -498,7 +499,7 @@ func (s *Session) viewWithActionGateHeld(ctx context.Context, request ViewReques
 		return s.finishViewFailure(ctx, nil, err)
 	}
 	started := s.now()
-	frame, backend, err := s.captureViewFrame(viewCtx, region, resolvedBounds)
+	frame, backend, err := s.captureViewFrameWithOptions(viewCtx, region, resolvedBounds, request.RequireFreshAfterAction)
 	if err != nil {
 		return s.finishViewFailure(ctx, nil, err)
 	}
@@ -723,6 +724,38 @@ func (s *Session) resolveViewRegion(ctx context.Context, request ViewRequest) (C
 }
 
 func (s *Session) captureViewFrame(ctx context.Context, region CaptureRegion, knownBounds *displayBounds) (*capturedFrame, string, error) {
+	return s.captureViewFrameWithOptions(ctx, region, knownBounds, false)
+}
+
+func (s *Session) captureViewFrameWithOptions(
+	ctx context.Context,
+	region CaptureRegion,
+	knownBounds *displayBounds,
+	requireFreshAfterAction bool,
+) (*capturedFrame, string, error) {
+	if ring := s.ensureDamageRing(ctx, region.DisplayID); ring != nil {
+		var after time.Time
+		if requireFreshAfterAction {
+			after = s.lastAction
+		}
+		if img, _, _, ringBackend, ok := ring.latestSnapshot(region, after); ok {
+			ringBounds := ring.bounds
+			frame, err := s.captureWithResolvedBounds(
+				ctx,
+				region,
+				s.policy.MaxViewSourcePixels,
+				true,
+				func(context.Context, CaptureRegion) (image.Image, error) {
+					return wrapOwnedCapture(img), nil
+				},
+				&ringBounds,
+			)
+			if err != nil {
+				return nil, "", viewOperationError(err)
+			}
+			return frame, ringBackend, nil
+		}
+	}
 	backend := ""
 	capture := s.driver.Capture
 	if driver, ok := s.driver.(viewCaptureDriver); ok {

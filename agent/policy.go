@@ -69,6 +69,8 @@ const (
 	maxAgentWaitAttempts             = 100
 	maxAgentWaitIntervalMS           = 60_000
 	maxAgentWaitTimeoutMS            = 300_000
+	defaultAgentDamageRingSlots      = 3
+	maxAgentDamageRingSlots          = 4
 )
 
 // WindowTarget is one immutable window allow-list entry. Numeric targets
@@ -162,6 +164,9 @@ type Policy struct {
 	MaxConcurrentViews             uint32                   `json:"max_concurrent_views,omitempty"`
 	MinViewIntervalMillis          int                      `json:"min_view_interval_ms,omitempty"`
 	ViewTimeoutMillis              int                      `json:"view_timeout_ms,omitempty"`
+	EnableDamageRing               bool                     `json:"enable_damage_ring,omitempty"`
+	DamageRingSlots                uint32                   `json:"damage_ring_slots,omitempty"`
+	DamageRingDisplayID            int                      `json:"damage_ring_display_id,omitempty"`
 	AllowedOCRLanguages            []string                 `json:"allowed_ocr_languages,omitempty"`
 	AllowFullViewAnalysis          bool                     `json:"allow_full_view_analysis,omitempty"`
 	MaxAnalysisPixels              uint64                   `json:"max_analysis_pixels,omitempty"`
@@ -241,6 +246,12 @@ func preparePolicy(input Policy) (Policy, error) {
 	}
 	if input.MaxBatchSteps > maxAgentBatchSteps {
 		return Policy{}, fmt.Errorf("agent: max batch steps exceeds hard limit %d", maxAgentBatchSteps)
+	}
+	if input.DamageRingSlots > maxAgentDamageRingSlots {
+		return Policy{}, fmt.Errorf("agent: damage ring slots exceeds hard limit %d", maxAgentDamageRingSlots)
+	}
+	if input.DamageRingDisplayID < 0 {
+		return Policy{}, fmt.Errorf("agent: damage ring display_id must be non-negative")
 	}
 	if input.UIVerificationAttempts > maxAgentUIVerificationAttempts {
 		return Policy{}, fmt.Errorf("agent: UI verification attempts exceeds hard limit %d", maxAgentUIVerificationAttempts)
@@ -495,6 +506,9 @@ func preparePolicy(input Policy) (Policy, error) {
 		MaxConcurrentViews:           input.MaxConcurrentViews,
 		MinViewIntervalMillis:        input.MinViewIntervalMillis,
 		ViewTimeoutMillis:            input.ViewTimeoutMillis,
+		EnableDamageRing:             input.EnableDamageRing,
+		DamageRingSlots:              input.DamageRingSlots,
+		DamageRingDisplayID:          input.DamageRingDisplayID,
 		AllowedOCRLanguages:          append([]string(nil), input.AllowedOCRLanguages...),
 		AllowFullViewAnalysis:        input.AllowFullViewAnalysis,
 		MaxAnalysisPixels:            input.MaxAnalysisPixels,
@@ -971,9 +985,20 @@ func preparePolicy(input Policy) (Policy, error) {
 		}
 	}
 	_, findAllowed := prepared.allowOperation[OperationFindColor]
-	_, waitAllowed := prepared.allowOperation[OperationWaitColor]
+	_, waitColorAllowed := prepared.allowOperation[OperationWaitColor]
+	_, waitChangeAllowed := prepared.allowOperation[OperationWaitChange]
+	_, waitStableAllowed := prepared.allowOperation[OperationWaitStable]
+	waitAllowed := waitColorAllowed || waitChangeAllowed || waitStableAllowed
 	if (findAllowed || waitAllowed) && prepared.MaxQueries == 0 {
 		return Policy{}, fmt.Errorf("agent: max queries must be positive when a visual query is allowed")
+	}
+	if prepared.EnableDamageRing {
+		if prepared.DamageRingSlots == 0 {
+			prepared.DamageRingSlots = defaultAgentDamageRingSlots
+		}
+		if _, allowed := prepared.allowDisplay[prepared.DamageRingDisplayID]; !allowed {
+			return Policy{}, fmt.Errorf("agent: damage ring display_id must be allow-listed in allowed_display_ids")
+		}
 	}
 	if findAllowed {
 		if _, observeAllowed := prepared.allowOperation[OperationObserve]; !observeAllowed {
@@ -1040,7 +1065,8 @@ func knownOperation(operation Operation) bool {
 	case OperationMove, OperationMoveRelative, OperationClick, OperationScroll, OperationDrag,
 		OperationTypeText, OperationKeyChord, OperationHoldAcquire, OperationHoldRelease, OperationActivate,
 		OperationObserve, OperationView, OperationOCR, OperationDetectElements,
-		OperationInspectUI, OperationResolveUI, OperationFindColor, OperationWaitColor:
+		OperationInspectUI, OperationResolveUI, OperationFindColor, OperationWaitColor,
+		OperationWaitChange, OperationWaitStable:
 		return true
 	case OperationElementAct:
 		return true

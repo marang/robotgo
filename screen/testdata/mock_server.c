@@ -20,6 +20,7 @@
 #define ZWLR_SCREENCOPY_FRAME_V1_BUFFER_DONE 6
 #define ZWLR_SCREENCOPY_FRAME_V1_READY 2
 #define ZWLR_SCREENCOPY_FRAME_V1_FAILED 3
+#define ZWLR_SCREENCOPY_FRAME_V1_DAMAGE 4
 #define ZWLR_SCREENCOPY_FRAME_V1_FLAGS 1
 #define WL_BUFFER_RELEASE 0
 #define MOCK_DRM_FORMAT_ARGB8888 0x34325241u
@@ -43,6 +44,7 @@
 #define MOCK_MODE_POINTER_GAP 16
 #define MOCK_MODE_MULTI_CAPTURE 17
 #define MOCK_MODE_MULTI_CAPTURE_PIXELS 18
+#define MOCK_MODE_DAMAGE_STREAM 19
 
 
 static struct wl_display *mock_display;
@@ -54,13 +56,20 @@ static int mock_pointer_mode(void) {
     return mock_mode == MOCK_MODE_POINTER || mock_mode == MOCK_MODE_POINTER_GAP;
 }
 static int mock_multi_capture_mode(void) {
-    return mock_mode == MOCK_MODE_MULTI_CAPTURE || mock_mode == MOCK_MODE_MULTI_CAPTURE_PIXELS;
+    return mock_mode == MOCK_MODE_MULTI_CAPTURE ||
+        mock_mode == MOCK_MODE_MULTI_CAPTURE_PIXELS ||
+        mock_mode == MOCK_MODE_DAMAGE_STREAM;
 }
 static int mock_legacy_shm(void) {
     return mock_mode == MOCK_MODE_SHM_VERSION_ONE || mock_mode == MOCK_MODE_SHM_VERSION_TWO;
 }
 static uint32_t mock_buffer_width, mock_buffer_height, mock_buffer_stride;
 static _Atomic uint32_t mock_pool_requests, mock_copy_requests, mock_manager_binds, mock_region_captures;
+static _Atomic uint32_t mock_damage_copy_requests;
+static _Atomic int mock_damage_trigger;
+static _Atomic uint32_t mock_damage_x, mock_damage_y, mock_damage_w, mock_damage_h, mock_damage_seed;
+static struct wl_resource *mock_pending_damage_frame;
+static struct wl_resource *mock_pending_damage_buffer;
 static _Atomic int mock_stop_requested;
 static _Atomic uint32_t mock_pointer_frames;
 static _Atomic uint32_t mock_drag_sequence, mock_drag_down, mock_drag_up, mock_drag_x, mock_drag_y;
@@ -73,7 +82,8 @@ static _Atomic int32_t mock_pointer_discrete[2];
 
 static int mock_has_pixels(void) {
     return (mock_mode >= MOCK_MODE_PIXELS && mock_mode <= MOCK_MODE_PIXELS_Y_INVERT_SCALE) ||
-        mock_mode == MOCK_MODE_MULTI_CAPTURE_PIXELS;
+        mock_mode == MOCK_MODE_MULTI_CAPTURE_PIXELS ||
+        mock_mode == MOCK_MODE_DAMAGE_STREAM;
 }
 
 struct mock_frame_region {
@@ -135,11 +145,56 @@ static void frame_copy(struct wl_client *client, struct wl_resource *resource, s
     wl_display_flush_clients(mock_display);
 }
 
+static void mock_fill_and_complete_damage_frame(struct wl_resource *frame, struct wl_resource *buffer,
+    uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh, uint32_t seed) {
+    struct wl_shm_buffer *shm_buffer = wl_shm_buffer_get(buffer);
+    if (!shm_buffer) {
+        wl_resource_post_event(frame, ZWLR_SCREENCOPY_FRAME_V1_FAILED);
+        return;
+    }
+    wl_shm_buffer_begin_access(shm_buffer);
+    uint8_t *pixels = wl_shm_buffer_get_data(shm_buffer);
+    int stride = wl_shm_buffer_get_stride(shm_buffer);
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            uint8_t *pixel = pixels + y * stride + x * 4;
+            pixel[0] = (uint8_t)(73 + seed);
+            pixel[1] = (uint8_t)(5 + x * 29 + seed);
+            pixel[2] = (uint8_t)(17 + y * 31 + seed);
+            pixel[3] = 0xff;
+        }
+    }
+    wl_shm_buffer_end_access(shm_buffer);
+    wl_resource_post_event(frame, ZWLR_SCREENCOPY_FRAME_V1_FLAGS, 0);
+    wl_resource_post_event(frame, ZWLR_SCREENCOPY_FRAME_V1_DAMAGE, dx, dy, dw, dh);
+    wl_resource_post_event(frame, ZWLR_SCREENCOPY_FRAME_V1_READY, 0, 0, 0);
+    wl_resource_post_event(buffer, WL_BUFFER_RELEASE);
+    wl_display_flush_clients(mock_display);
+}
+
+static void frame_copy_with_damage(struct wl_client *client, struct wl_resource *resource, struct wl_resource *buffer) {
+    (void)client;
+    atomic_fetch_add(&mock_damage_copy_requests, 1);
+    if (atomic_exchange(&mock_damage_trigger, 0)) {
+        mock_fill_and_complete_damage_frame(resource, buffer,
+            atomic_load(&mock_damage_x), atomic_load(&mock_damage_y),
+            atomic_load(&mock_damage_w), atomic_load(&mock_damage_h),
+            atomic_load(&mock_damage_seed));
+        return;
+    }
+    mock_pending_damage_frame = resource;
+    mock_pending_damage_buffer = buffer;
+}
+
 static void frame_destroy(struct wl_client *client, struct wl_resource *resource) {
     wl_resource_destroy(resource);
 }
 
 static void frame_resource_destroy(struct wl_resource *resource) {
+    if (mock_pending_damage_frame == resource) {
+        mock_pending_damage_frame = NULL;
+        mock_pending_damage_buffer = NULL;
+    }
     struct mock_frame_region *reg = wl_resource_get_user_data(resource);
     free(reg);
     if (mock_display && !mock_multi_capture_mode()) {
@@ -149,7 +204,7 @@ static void frame_resource_destroy(struct wl_resource *resource) {
 
 static const struct zwlr_screencopy_frame_v1_interface frame_impl = {
     .copy = frame_copy,
-    .copy_with_damage = NULL,
+    .copy_with_damage = frame_copy_with_damage,
     .destroy = frame_destroy,
 };
 
@@ -499,6 +554,10 @@ void run_mock_server_buffer_metadata(const char *socket, uint32_t maj, uint32_t 
     atomic_store(&mock_copy_requests, 0);
     atomic_store(&mock_manager_binds, 0);
     atomic_store(&mock_region_captures, 0);
+    atomic_store(&mock_damage_copy_requests, 0);
+    atomic_store(&mock_damage_trigger, 0);
+    mock_pending_damage_frame = NULL;
+    mock_pending_damage_buffer = NULL;
     mock_stop_requested = 0;
     atomic_store(&mock_pointer_frames, 0);
     atomic_store(&mock_pointer_source_count, 0);
@@ -541,7 +600,18 @@ void run_mock_server_buffer_metadata(const char *socket, uint32_t maj, uint32_t 
         }
     } else if (mock_pointer_mode() || mock_multi_capture_mode()) {
         while (!mock_stop_requested) {
-            wl_event_loop_dispatch(wl_display_get_event_loop(mock_display), 10);
+            wl_event_loop_dispatch(wl_display_get_event_loop(mock_display), 5);
+            if (mock_pending_damage_frame && mock_pending_damage_buffer &&
+                atomic_exchange(&mock_damage_trigger, 0)) {
+                struct wl_resource *f = mock_pending_damage_frame;
+                struct wl_resource *b = mock_pending_damage_buffer;
+                mock_pending_damage_frame = NULL;
+                mock_pending_damage_buffer = NULL;
+                mock_fill_and_complete_damage_frame(f, b,
+                    atomic_load(&mock_damage_x), atomic_load(&mock_damage_y),
+                    atomic_load(&mock_damage_w), atomic_load(&mock_damage_h),
+                    atomic_load(&mock_damage_seed));
+            }
             wl_display_flush_clients(mock_display);
         }
     } else {
@@ -560,6 +630,16 @@ uint32_t mock_pool_request_count(void) { return atomic_load(&mock_pool_requests)
 uint32_t mock_copy_request_count(void) { return atomic_load(&mock_copy_requests); }
 uint32_t mock_manager_bind_count(void) { return atomic_load(&mock_manager_binds); }
 uint32_t mock_region_capture_count(void) { return atomic_load(&mock_region_captures); }
+uint32_t mock_damage_copy_request_count(void) { return atomic_load(&mock_damage_copy_requests); }
+
+void mock_emit_damage_frame(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t seed) {
+    atomic_store(&mock_damage_x, x);
+    atomic_store(&mock_damage_y, y);
+    atomic_store(&mock_damage_w, w);
+    atomic_store(&mock_damage_h, h);
+    atomic_store(&mock_damage_seed, seed);
+    atomic_store(&mock_damage_trigger, 1);
+}
 
 void run_mock_server(const char *socket, uint32_t maj, uint32_t min, uint64_t modifier) {
     run_mock_server_mode(socket, maj, min, modifier, MOCK_MODE_NORMAL);

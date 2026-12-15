@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"math"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -173,6 +174,9 @@ type Session struct {
 	viewMu           sync.Mutex
 	views            map[string]*View
 	viewScaleScratch *image.RGBA
+	ringMu           sync.Mutex
+	frameRing        *frameRing
+	ringInitTried    bool
 	usedObservations uint64
 	usedQueries      uint64
 	auditSink        AuditSink
@@ -299,7 +303,6 @@ func (s *Session) Close() error {
 			s.stopHoldCleanup()
 		}
 		s.cancel()
-		s.triggerInterrupt()
 		s.readMu.Lock()
 		s.readsClosed = true
 		s.readMu.Unlock()
@@ -307,6 +310,7 @@ func (s *Session) Close() error {
 		<-s.actionGate
 		s.closeViews()
 		s.resetViewScratch()
+		s.closeDamageRing()
 		s.closeRecorder()
 		s.closeCapabilityLeases()
 		s.closeObservations()
@@ -943,9 +947,19 @@ func validateRequest(request ActionRequest) error {
 		return errors.New("desktop.find-color must use Session.FindColor")
 	case OperationWaitColor:
 		return errors.New("desktop.wait-color must use Session.WaitColor")
+	case OperationWaitChange:
+		return errors.New("desktop.wait-change must use Session.WaitChange")
+	case OperationWaitStable:
+		return errors.New("desktop.wait-stable must use Session.WaitStable")
 	}
-	if request.Precondition != nil && !validObservationID(request.Precondition.ObservationID) {
-		return errors.New("precondition requires a valid RobotGo observation ID")
+	if request.Precondition != nil {
+		if !validObservationID(request.Precondition.ObservationID) {
+			return errors.New("precondition requires a valid RobotGo observation ID")
+		}
+		if math.IsNaN(request.Precondition.MaxDiff) || math.IsInf(request.Precondition.MaxDiff, 0) ||
+			request.Precondition.MaxDiff < 0 || request.Precondition.MaxDiff > 1 {
+			return errors.New("precondition max_diff must be between 0 and 1")
+		}
 	}
 	if request.Verification != nil {
 		if request.Precondition == nil {
