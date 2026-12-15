@@ -179,10 +179,11 @@ func (s *Session) earliestActiveHoldExpiryLocked() (time.Time, bool) {
 	return earliest, found
 }
 
-func (s *Session) expireDueHoldsLocked(now time.Time) {
+func (s *Session) expireDueHoldsLocked(now time.Time) bool {
 	if len(s.activeHolds) == 0 {
-		return
+		return false
 	}
+	released := false
 	// Walk pressedInputs from top to bottom so simultaneous expirations release
 	// strictly in reverse acquisition (LIFO) order.
 	for i := len(s.pressedInputs) - 1; i >= 0; i-- {
@@ -192,12 +193,15 @@ func (s *Session) expireDueHoldsLocked(now time.Time) {
 			continue
 		}
 		s.expireHoldRecordLocked(record)
+		released = true
 	}
 	for _, record := range s.activeHolds {
 		if !now.Before(record.expiresAt) {
 			s.expireHoldRecordLocked(record)
+			released = true
 		}
 	}
+	return released
 }
 
 func (s *Session) findActiveHoldByInputLocked(pressed pressedInput) *holdLeaseRecord {

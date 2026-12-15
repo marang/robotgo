@@ -695,6 +695,47 @@ func TestScreencopyPersistentClientAndShmPoolReuse(t *testing.T) {
 	assertNoScreencopyMapping(t)
 }
 
+func TestScreencopyAutoBackendPreservesPersistentClientAndShmPool(t *testing.T) {
+	dir := t.TempDir()
+	const socket = "robotgo-wl-auto-persistent"
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	t.Setenv("WAYLAND_DISPLAY", socket)
+	t.Setenv("DISPLAY", "")
+	t.Setenv("ROBOTGO_DISABLE_PORTAL", "1")
+	robotgo.SetWaylandBackend(robotgo.WaylandBackendAuto)
+	t.Cleanup(func() {
+		robotgo.CloseWaylandCapture()
+		robotgo.SetWaylandBackend(robotgo.WaylandBackendAuto)
+	})
+
+	done := make(chan struct{})
+	startMockServerMode(socket, 0, 0, 0, mockModeMultiCapture, done)
+	t.Cleanup(func() {
+		robotgo.CloseWaylandCapture()
+		stopMockServer()
+		cleanupMockServer(t, done)
+	})
+	waitForMockServer(t, dir, socket)
+
+	for i := 0; i < 3; i++ {
+		bitmap, err := CaptureScreen()
+		if err != nil {
+			t.Fatalf("auto capture #%d failed: %v", i+1, err)
+		}
+		robotgo.FreeBitmap(bitmap)
+	}
+
+	if binds := mockManagerBindCount(); binds != 1 {
+		t.Fatalf("WaylandBackendAuto screencopy manager binds = %d, want 1", binds)
+	}
+	if pools, copies := mockBufferRequestCounts(); pools != 1 || copies != 3 {
+		t.Fatalf("WaylandBackendAuto SHM requests = (pools=%d, copies=%d), want (1, 3)", pools, copies)
+	}
+
+	robotgo.CloseWaylandCapture()
+	assertNoScreencopyMapping(t)
+}
+
 func TestScreencopyCaptureOutputRegion(t *testing.T) {
 	dir := t.TempDir()
 	const socket = "robotgo-wl-region"

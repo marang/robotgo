@@ -838,7 +838,7 @@ func (s *Server) finishViewError(
 ) (*mcp.CallToolResult, ViewOutput, error) {
 	if view != nil {
 		_ = view.Close()
-		if view.Metadata.ObservationID != "" {
+		if view.Metadata.ObservationID != "" && !view.Metadata.Unchanged {
 			if releaseErr := viewer.ReleaseObservation(view.Metadata.ObservationID); releaseErr != nil {
 				return errorResult(), ViewOutput{Error: &ToolError{
 					Code: agent.ErrorCleanupFailed, Message: errorMessageFailed,

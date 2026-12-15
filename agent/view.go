@@ -63,40 +63,6 @@ func viewMIMETypeForFormat(format ViewFormat) string {
 	return ViewMIMEType
 }
 
-type sessionPNGPool struct {
-	mu  sync.Mutex
-	buf *png.EncoderBuffer
-}
-
-func (p *sessionPNGPool) Get() *png.EncoderBuffer {
-	if p == nil {
-		return nil
-	}
-	p.mu.Lock()
-	buf := p.buf
-	p.buf = nil
-	p.mu.Unlock()
-	return buf
-}
-
-func (p *sessionPNGPool) Put(buf *png.EncoderBuffer) {
-	if p == nil || buf == nil {
-		return
-	}
-	p.mu.Lock()
-	p.buf = buf
-	p.mu.Unlock()
-}
-
-func (p *sessionPNGPool) reset() {
-	if p == nil {
-		return
-	}
-	p.mu.Lock()
-	p.buf = nil
-	p.mu.Unlock()
-}
-
 func (s *Session) acquireViewScaleScratch(width, height int) *image.RGBA {
 	needed := width * height * 4
 	if s.viewScaleScratch != nil && cap(s.viewScaleScratch.Pix) >= needed {
@@ -116,9 +82,6 @@ func (s *Session) resetViewScratch() {
 	if s.viewScaleScratch != nil {
 		clear(s.viewScaleScratch.Pix)
 		s.viewScaleScratch = nil
-	}
-	if s.pngEncoderPool != nil {
-		s.pngEncoderPool.reset()
 	}
 }
 
@@ -1004,7 +967,6 @@ func (s *Session) encodeViewImage(
 		}
 		encoder := png.Encoder{
 			CompressionLevel: level,
-			BufferPool:       s.pngEncoderPool,
 		}
 		encodeErr = encoder.Encode(buffer, target)
 	}

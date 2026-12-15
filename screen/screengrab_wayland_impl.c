@@ -722,6 +722,13 @@ int drm_find_render_node(dev_t dev) {
   return fd;
 }
 
+static void robotgo_secure_zero(void *ptr, size_t len) {
+  if (!ptr || len == 0) {
+    return;
+  }
+  explicit_bzero(ptr, len);
+}
+
 struct wl_endpoint_id {
   char runtime_dir[PATH_MAX];
   char wayland_display[PATH_MAX];
@@ -741,6 +748,7 @@ struct persistent_wl_client {
   struct zwlr_screencopy_manager_v1 *manager;
   struct feedback fb;
   int fb_queried;
+  int dmabuf_unavailable;
   struct wl_list outputs;
   int invalidated;
 
@@ -797,6 +805,13 @@ static void registry_global(void *data, struct wl_registry *registry,
                             uint32_t name, const char *interface,
                             uint32_t version) {
   struct persistent_wl_client *client = data;
+  if (client->connected) {
+    // Hotplugged output or global announcement on an already-connected
+    // persistent client: mark invalidated so the next call reconnects cleanly
+    // and roundtrips fresh geometry without leaking duplicate proxies.
+    client->invalidated = 1;
+    return;
+  }
   if (strcmp(interface, wl_shm_interface.name) == 0) {
     client->shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
   } else if (strcmp(interface, zwlr_screencopy_manager_v1_interface.name) ==
@@ -963,7 +978,7 @@ static void persistent_wl_client_destroy_shm_locked(
     return;
   }
   if (client->shm_data) {
-    memset(client->shm_data, 0, client->shm_size);
+    robotgo_secure_zero(client->shm_data, client->shm_size);
     munmap(client->shm_data, client->shm_size);
     client->shm_data = NULL;
     client->shm_size = 0;
@@ -1384,7 +1399,7 @@ static void cleanup_capture_frame(struct capture *cap) {
     }
   } else {
     if (!cap->borrowed_shm && cap->data) {
-      memset(cap->data, 0, cap->data_size);
+      robotgo_secure_zero(cap->data, cap->data_size);
       munmap(cap->data, cap->data_size);
     }
     if (!cap->borrowed_shm && cap->buffer) {
@@ -1695,28 +1710,30 @@ int robotgo_wayland_cached_screen_rect(int32_t display_id, int32_t *x,
 int robotgo_wayland_screencopy_ready(void) {
   struct persistent_wl_client probe = {0};
   wl_list_init(&probe.outputs);
-  atomic_store(&robotgo_last_screencopy_version, 0);
 
   probe.display = wl_display_connect(NULL);
   if (!probe.display) {
+    atomic_store(&robotgo_last_screencopy_version, 0);
     return 0;
   }
   probe.registry = wl_display_get_registry(probe.display);
   if (!probe.registry) {
     persistent_wl_client_reset_locked(&probe);
+    atomic_store(&robotgo_last_screencopy_version, 0);
     return 0;
   }
   wl_registry_add_listener(probe.registry, &registry_listener, &probe);
   if (wl_display_roundtrip(probe.display) < 0 ||
       wl_display_roundtrip(probe.display) < 0) {
     persistent_wl_client_reset_locked(&probe);
+    atomic_store(&robotgo_last_screencopy_version, 0);
     return 0;
   }
 
-  if (probe.manager) {
-    atomic_store(&robotgo_last_screencopy_version,
-                 zwlr_screencopy_manager_v1_get_version(probe.manager));
-  }
+  uint32_t version = probe.manager
+                         ? zwlr_screencopy_manager_v1_get_version(probe.manager)
+                         : 0;
+  atomic_store(&robotgo_last_screencopy_version, version);
   int ready = probe.manager != NULL && !wl_list_empty(&probe.outputs) &&
               (probe.shm != NULL || probe.dmabuf != NULL);
   persistent_wl_client_reset_locked(&probe);
@@ -1811,8 +1828,11 @@ MMBitmapRef capture_screen_wayland_impl(int32_t x, int32_t y, int32_t w,
   }
   struct persistent_wl_client *client = &robotgo_wl_client;
 
-  if (backend == WAYLAND_BACKEND_DMABUF && !client->dmabuf) {
-    persistent_wl_client_reset_locked(client);
+  if (backend == WAYLAND_BACKEND_DMABUF &&
+      (!client->dmabuf || client->dmabuf_unavailable)) {
+    // Preserve the healthy persistent client and pooled SHM buffer so
+    // WaylandBackendAuto's immediate WL_SHM fallback does not reconnect.
+    client->dmabuf_unavailable = 1;
     pthread_mutex_unlock(&robotgo_wl_capture_mu);
     if (err) {
       *err = ScreengrabErrDmabufDevice;
@@ -1965,8 +1985,20 @@ MMBitmapRef capture_screen_wayland_impl(int32_t x, int32_t y, int32_t w,
 
   if (!ok) {
     int32_t code = cap.err_code ? cap.err_code : ScreengrabErrFailed;
+    int dmabuf_cap_err =
+        backend == WAYLAND_BACKEND_DMABUF &&
+        (code == ScreengrabErrDmabufDevice ||
+         code == ScreengrabErrDmabufModifiers ||
+         code == ScreengrabErrDmabufImport ||
+         code == ScreengrabErrDmabufMap);
     cleanup_capture_frame(&cap);
-    persistent_wl_client_reset_locked(client);
+    if (dmabuf_cap_err && client->display &&
+        wl_display_get_error(client->display) == 0) {
+      client->dmabuf_unavailable = 1;
+      wl_display_flush(client->display);
+    } else {
+      persistent_wl_client_reset_locked(client);
+    }
     pthread_mutex_unlock(&robotgo_wl_capture_mu);
     if (err) {
       *err = code;
@@ -2032,7 +2064,7 @@ MMBitmapRef capture_screen_wayland_impl(int32_t x, int32_t y, int32_t w,
       size_t didx = (size_t)row * stride + (size_t)col * 4;
       if (!screencopy_pixel_to_bitmap_bgra(rgba + didx, src + sidx, cap.format,
                                            cap.using_dmabuf)) {
-        memset(rgba, 0, size);
+        robotgo_secure_zero(rgba, size);
         free(rgba);
         cleanup_capture_frame(&cap);
         persistent_wl_client_reset_locked(client);
@@ -2048,7 +2080,7 @@ MMBitmapRef capture_screen_wayland_impl(int32_t x, int32_t y, int32_t w,
   // Zero reusable SHM pixels immediately after copying out so desktop contents
   // are never retained in idle shared memory (AGENTS.md §8).
   if (!cap.using_dmabuf && client->shm_data && client->shm_size > 0) {
-    memset(client->shm_data, 0, client->shm_size);
+    robotgo_secure_zero(client->shm_data, client->shm_size);
   }
   cleanup_capture_frame(&cap);
   if (client->display) {
@@ -2058,7 +2090,7 @@ MMBitmapRef capture_screen_wayland_impl(int32_t x, int32_t y, int32_t w,
 
   MMBitmapRef bitmap = createMMBitmap_c(rgba, w, h, stride, 32, 4);
   if (!bitmap) {
-    memset(rgba, 0, size);
+    robotgo_secure_zero(rgba, size);
     free(rgba);
     if (err) {
       *err = ScreengrabErrFailed;

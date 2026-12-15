@@ -26,7 +26,7 @@ func platformPureGoWindowCapability() FeatureCapability {
 		case compositorSway:
 			available := swayQueryAvailable()
 			reason := "compositor-specific backend selected with active-window identity query support"
-			notes := "supports active-window title, PID, and app_id/class queries via swaymsg"
+			notes := "supports active-window title, PID, and app_id/class queries via native Sway IPC or swaymsg"
 			if !available {
 				reason = "sway backend selected but swaymsg command not found"
 				notes = "install swaymsg to enable compositor-specific queries"

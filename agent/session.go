@@ -173,7 +173,6 @@ type Session struct {
 	viewMu           sync.Mutex
 	views            map[string]*View
 	viewScaleScratch *image.RGBA
-	pngEncoderPool   *sessionPNGPool
 	usedObservations uint64
 	usedQueries      uint64
 	auditSink        AuditSink
@@ -258,17 +257,16 @@ func newSessionWithSinks(
 		ctx:               ctx, cancel: cancel, actionGate: make(chan struct{}, 1),
 		interruptCh:  make(chan struct{}),
 		observations: make(map[string]observationRecord), views: make(map[string]*View),
-		pngEncoderPool: &sessionPNGPool{},
-		leases:         make(map[[32]byte]capabilityLeaseRecord),
-		activeHolds:    make(map[string]*holdLeaseRecord),
-		holdHistory:    make(map[string]holdLeaseState),
-		policyDigest:   policyCapabilityDigest(policy),
-		auditSink:      auditSink,
-		traceSink:      traceSink,
-		ocrAnalyzer:    defaultOCRAnalyzer(),
-		ocrBackend:     ocrBackendName,
-		ocrModel:       ocrModelName,
-		now:            time.Now,
+		leases:       make(map[[32]byte]capabilityLeaseRecord),
+		activeHolds:  make(map[string]*holdLeaseRecord),
+		holdHistory:  make(map[string]holdLeaseState),
+		policyDigest: policyCapabilityDigest(policy),
+		auditSink:    auditSink,
+		traceSink:    traceSink,
+		ocrAnalyzer:  defaultOCRAnalyzer(),
+		ocrBackend:   ocrBackendName,
+		ocrModel:     ocrModelName,
+		now:          time.Now,
 	}
 	s.actionGate <- struct{}{}
 	ownerMu.Lock()
@@ -331,10 +329,15 @@ func (s *Session) Close() error {
 	if cleanupErr != nil {
 		return cleanupErr
 	}
-	s.worker.close()
-	if closer, ok := s.driver.(captureCloserDriver); ok {
-		closer.CloseCapture()
+	if !s.worker.isWedged() {
+		if closer, ok := s.driver.(captureCloserDriver); ok {
+			_ = s.doBackendCleanup(func() error {
+				closer.CloseCapture()
+				return nil
+			})
+		}
 	}
+	s.worker.close()
 	s.cleanupComplete = true
 	ownerMu.Lock()
 	defer ownerMu.Unlock()
@@ -1142,7 +1145,9 @@ func (s *Session) execute(ctx context.Context, request ActionRequest, recheckFoc
 func (s *Session) executeAuthorized(ctx context.Context, request ActionRequest, recheckFocus bool, startGen uint64, interruptCh <-chan struct{}) (*HoldLease, error) {
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
-	s.expireDueHoldsLocked(s.now())
+	if s.expireDueHoldsLocked(s.now()) {
+		recheckFocus = true
+	}
 	if s.inputTainted {
 		return nil, ErrInputCleanup
 	}

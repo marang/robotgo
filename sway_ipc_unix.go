@@ -3,6 +3,7 @@
 package robotgo
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -85,11 +86,19 @@ func (c *swayIPCClient) query(sockPath string, msgType uint32, timeout time.Dura
 		c.closeLocked()
 	}
 
+	deadline := time.Now().Add(timeout)
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, context.DeadlineExceeded
+		}
 		reused := c.conn != nil
 		if !reused {
-			conn, err := net.DialTimeout("unix", sockPath, timeout)
+			conn, err := net.DialTimeout("unix", sockPath, remaining)
 			if err != nil {
 				return nil, fmt.Errorf("dial sway IPC socket: %w", err)
 			}
@@ -97,21 +106,21 @@ func (c *swayIPCClient) query(sockPath string, msgType uint32, timeout time.Dura
 			c.sockPath = sockPath
 		}
 
-		payload, err := swayIPCRoundTrip(c.conn, msgType, timeout)
+		payload, err := swayIPCRoundTrip(c.conn, msgType, deadline)
 		if err == nil {
 			return payload, nil
 		}
 		lastErr = err
 		c.closeLocked()
-		if !reused {
+		var netErr net.Error
+		if !reused || (errors.As(err, &netErr) && netErr.Timeout()) {
 			break
 		}
 	}
 	return nil, lastErr
 }
 
-func swayIPCRoundTrip(conn net.Conn, msgType uint32, timeout time.Duration) ([]byte, error) {
-	deadline := time.Now().Add(timeout)
+func swayIPCRoundTrip(conn net.Conn, msgType uint32, deadline time.Time) ([]byte, error) {
 	if err := conn.SetDeadline(deadline); err != nil {
 		return nil, fmt.Errorf("set sway IPC deadline: %w", err)
 	}

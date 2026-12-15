@@ -588,7 +588,8 @@ func (s *Session) pressKey(
 
 func inputDownKnownNotApplied(err error) bool {
 	return errors.Is(err, robotgo.ErrInputNotApplied) ||
-		errors.Is(err, robotgo.ErrInputOwnership)
+		errors.Is(err, robotgo.ErrInputOwnership) ||
+		errors.Is(err, errWorkerNotDispatched)
 }
 
 func (s *Session) releasePressedInput(pressed pressedInput) error {

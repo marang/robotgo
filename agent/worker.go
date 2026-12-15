@@ -12,6 +12,10 @@ import (
 // worker is blocked or tainted by a previously timed-out native call.
 var ErrWorkerWedged = errors.New("agent native backend worker is blocked or tainted")
 
+// errWorkerNotDispatched marks an error returned before a job was handed to
+// the worker loop, proving the native backend function never started.
+var errWorkerNotDispatched = errors.New("agent native backend job was not dispatched")
+
 type workerJob struct {
 	run  func() error
 	done chan error
@@ -27,7 +31,7 @@ type osThreadWorker struct {
 
 	stopOnce sync.Once
 	mu       sync.Mutex
-	busy     bool
+	inFlight bool // owned solely by loop()
 	wedged   bool
 	closed   bool
 }
@@ -53,11 +57,11 @@ func (w *osThreadWorker) loop() {
 			return
 		case job := <-w.jobs:
 			w.mu.Lock()
-			w.busy = true
+			w.inFlight = true
 			w.mu.Unlock()
 			err := job.run()
 			w.mu.Lock()
-			w.busy = false
+			w.inFlight = false
 			w.mu.Unlock()
 			job.done <- err
 		}
@@ -78,24 +82,23 @@ func (w *osThreadWorker) do(
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return errors.Join(errWorkerNotDispatched, err)
 	}
 	if sessionCtx != nil {
 		if err := sessionCtx.Err(); err != nil {
-			return workerSessionErr(sessionCtx)
+			return errors.Join(errWorkerNotDispatched, workerSessionErr(sessionCtx))
 		}
 	}
 
 	w.mu.Lock()
 	if w.closed {
 		w.mu.Unlock()
-		return ErrSessionClosed
+		return errors.Join(errWorkerNotDispatched, ErrSessionClosed)
 	}
-	if w.wedged || w.busy {
+	if w.wedged {
 		w.mu.Unlock()
-		return ErrWorkerWedged
+		return errors.Join(errWorkerNotDispatched, ErrWorkerWedged)
 	}
-	w.busy = true
 	w.mu.Unlock()
 
 	job := workerJob{
@@ -107,23 +110,41 @@ func (w *osThreadWorker) do(
 		sessionDone = sessionCtx.Done()
 	}
 
+	// Wait for the pinned OS thread to accept the job. If a healthy background
+	// doCleanup (e.g. hold-lease timer) is finishing, this waits briefly instead
+	// of spuriously reporting ErrWorkerWedged. If actionTimeout expires before
+	// dispatch, the worker thread is stuck and fails closed as ErrWorkerWedged.
+	var dispatchTimer *time.Timer
+	var dispatchTimeoutCh <-chan time.Time
+	if actionTimeout > 0 {
+		dispatchTimer = time.NewTimer(actionTimeout)
+		dispatchTimeoutCh = dispatchTimer.C
+	}
 	select {
 	case w.jobs <- job:
+		if dispatchTimer != nil {
+			dispatchTimer.Stop()
+		}
 	case <-ctx.Done():
-		w.mu.Lock()
-		w.busy = false
-		w.mu.Unlock()
-		return ctx.Err()
+		if dispatchTimer != nil {
+			dispatchTimer.Stop()
+		}
+		return errors.Join(errWorkerNotDispatched, ctx.Err())
 	case <-sessionDone:
-		w.mu.Lock()
-		w.busy = false
-		w.mu.Unlock()
-		return workerSessionErr(sessionCtx)
+		if dispatchTimer != nil {
+			dispatchTimer.Stop()
+		}
+		return errors.Join(errWorkerNotDispatched, workerSessionErr(sessionCtx))
 	case <-w.stop:
+		if dispatchTimer != nil {
+			dispatchTimer.Stop()
+		}
+		return errors.Join(errWorkerNotDispatched, ErrSessionClosed)
+	case <-dispatchTimeoutCh:
 		w.mu.Lock()
-		w.busy = false
+		w.wedged = true
 		w.mu.Unlock()
-		return ErrSessionClosed
+		return errors.Join(errWorkerNotDispatched, ErrWorkerWedged)
 	}
 
 	if mutation {
@@ -228,7 +249,7 @@ func (w *osThreadWorker) close() {
 	}
 	w.mu.Lock()
 	w.closed = true
-	stuck := w.busy || w.wedged
+	stuck := w.inFlight || w.wedged
 	w.mu.Unlock()
 
 	w.stopOnce.Do(func() {
