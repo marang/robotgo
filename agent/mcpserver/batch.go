@@ -74,7 +74,7 @@ func (s *Server) registerBatchAndInterruptTools() {
 	}
 }
 
-func (s *Server) batch(ctx context.Context, _ *mcp.CallToolRequest, input BatchInput) (*mcp.CallToolResult, BatchOutput, error) {
+func (s *Server) batch(ctx context.Context, req *mcp.CallToolRequest, input BatchInput) (*mcp.CallToolResult, BatchOutput, error) {
 	session, toolErr := s.adapter.begin()
 	if toolErr != nil {
 		return errorResult(), BatchOutput{Error: toolErr}, nil
@@ -103,7 +103,10 @@ func (s *Server) batch(ctx context.Context, _ *mcp.CallToolRequest, input BatchI
 		}
 		return nil, BatchOutput{Result: &res}, nil
 	case ActModeExecute:
+		total := float64(len(input.Request.Steps))
+		notifyProgress(ctx, req, 0, total, "starting batch execution")
 		res, view, err := batchSession.ExecuteBatch(ctx, input.Request)
+		notifyProgress(ctx, req, float64(len(res.Steps)), total, "batch execution finished")
 		if err != nil {
 			if view != nil {
 				_ = view.Close()

@@ -118,7 +118,7 @@ func (s *Server) find(ctx context.Context, _ *mcp.CallToolRequest, input agent.F
 	return nil, output, nil
 }
 
-func (s *Server) wait(ctx context.Context, _ *mcp.CallToolRequest, input agent.WaitColorRequest) (*mcp.CallToolResult, WaitOutput, error) {
+func (s *Server) wait(ctx context.Context, req *mcp.CallToolRequest, input agent.WaitColorRequest) (*mcp.CallToolResult, WaitOutput, error) {
 	session, toolErr := s.adapter.begin()
 	if toolErr != nil {
 		return errorResult(), WaitOutput{Error: toolErr}, nil
@@ -127,7 +127,9 @@ func (s *Server) wait(ctx context.Context, _ *mcp.CallToolRequest, input agent.W
 	if toolErr != nil {
 		return errorResult(), WaitOutput{Error: toolErr}, nil
 	}
+	notifyProgress(ctx, req, 0, 1, "waiting for color condition")
 	result, err := visual.WaitColor(ctx, input)
+	notifyProgress(ctx, req, 1, 1, "color wait finished")
 	output := WaitOutput{Result: &result}
 	if err != nil {
 		output.Error = safeToolError(err)
@@ -159,7 +161,7 @@ func observationReleaseSession(session Session) (ObservationReleaseSession, *Too
 	return releaser, nil
 }
 
-func (s *Server) waitChange(ctx context.Context, _ *mcp.CallToolRequest, input agent.WaitChangeRequest) (*mcp.CallToolResult, WaitVisualOutput, error) {
+func (s *Server) waitChange(ctx context.Context, req *mcp.CallToolRequest, input agent.WaitChangeRequest) (*mcp.CallToolResult, WaitVisualOutput, error) {
 	session, toolErr := s.adapter.begin()
 	if toolErr != nil {
 		return errorResult(), WaitVisualOutput{Error: toolErr}, nil
@@ -168,7 +170,9 @@ func (s *Server) waitChange(ctx context.Context, _ *mcp.CallToolRequest, input a
 	if toolErr != nil {
 		return errorResult(), WaitVisualOutput{Error: toolErr}, nil
 	}
+	notifyProgress(ctx, req, 0, 1, "waiting for region change")
 	result, err := visual.WaitChange(ctx, input)
+	notifyProgress(ctx, req, 1, 1, "region change wait finished")
 	output := WaitVisualOutput{Result: &result}
 	if err != nil {
 		output.Error = safeToolError(err)
@@ -177,7 +181,7 @@ func (s *Server) waitChange(ctx context.Context, _ *mcp.CallToolRequest, input a
 	return nil, output, nil
 }
 
-func (s *Server) waitStable(ctx context.Context, _ *mcp.CallToolRequest, input agent.WaitStableRequest) (*mcp.CallToolResult, WaitVisualOutput, error) {
+func (s *Server) waitStable(ctx context.Context, req *mcp.CallToolRequest, input agent.WaitStableRequest) (*mcp.CallToolResult, WaitVisualOutput, error) {
 	session, toolErr := s.adapter.begin()
 	if toolErr != nil {
 		return errorResult(), WaitVisualOutput{Error: toolErr}, nil
@@ -186,7 +190,9 @@ func (s *Server) waitStable(ctx context.Context, _ *mcp.CallToolRequest, input a
 	if toolErr != nil {
 		return errorResult(), WaitVisualOutput{Error: toolErr}, nil
 	}
+	notifyProgress(ctx, req, 0, 1, "waiting for region stability")
 	result, err := visual.WaitStable(ctx, input)
+	notifyProgress(ctx, req, 1, 1, "region stability wait finished")
 	output := WaitVisualOutput{Result: &result}
 	if err != nil {
 		output.Error = safeToolError(err)

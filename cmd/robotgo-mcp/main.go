@@ -1,5 +1,6 @@
-// Command robotgo-mcp serves one policy-gated RobotGo agent session over MCP
-// stdio. It deliberately exposes no network transport.
+// Command robotgo-mcp serves one policy-gated RobotGo agent session over MCP.
+// Stdio is the unconditional default; private mode-0600 Unix sockets and
+// bearer-authenticated loopback Streamable HTTP require explicit opt-in flags.
 package main
 
 import (
@@ -72,13 +73,29 @@ func runWithScreenCast(
 	policyPath := flags.String("policy", "", policyFlagDescription)
 	allowImageContent := flags.Bool("allow-image-content", false, imageFlagDescription)
 	startPortalView := flags.Bool("start-portal-view", false, portalViewFlagDescription)
+	transportMode := flags.String("transport", transportStdio, "MCP transport mode: stdio (default), unix, or http")
+	unixSocket := flags.String("unix-socket", "", "private mode-0600 Unix domain socket path for -transport=unix")
+	httpListen := flags.String("http-listen", "", "loopback address (127.0.0.1:<port> or [::1]:<port>) for -transport=http")
+	httpTokenEnv := flags.String("http-token-env", "", "environment variable holding bearer token for -transport=http")
+	httpTokenFile := flags.String("http-token-file", "", "mode-0600 file holding bearer token for -transport=http")
+	httpTokenFD := flags.Int("http-token-fd", -1, "file descriptor (>=3) holding bearer token for -transport=http")
+	enableFrameStream := flags.Bool("enable-frame-stream", false, "expose authenticated damage-throttled JPEG frame endpoints on -transport=http (requires -allow-image-content)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected positional arguments")
 	}
-	if transport == nil {
+	tOpts := transportOptions{
+		mode:              *transportMode,
+		unixSocket:        *unixSocket,
+		httpListen:        *httpListen,
+		httpTokenEnv:      *httpTokenEnv,
+		httpTokenFile:     *httpTokenFile,
+		httpTokenFD:       *httpTokenFD,
+		enableFrameStream: *enableFrameStream,
+	}
+	if tOpts.mode == transportStdio && transport == nil {
 		return fmt.Errorf("nil MCP transport")
 	}
 	if newSession == nil {
@@ -91,6 +108,9 @@ func runWithScreenCast(
 	}
 	if err := agent.ValidatePolicy(policy); err != nil {
 		return fmt.Errorf("validate policy: %w", err)
+	}
+	if err := validateTransportOptions(tOpts, policy, *allowImageContent); err != nil {
+		return err
 	}
 	if *startPortalView && !*allowImageContent {
 		return fmt.Errorf("-start-portal-view requires -allow-image-content")
@@ -136,7 +156,17 @@ func runWithScreenCast(
 		_ = session.Close()
 		return fmt.Errorf("create MCP server: %w", err)
 	}
-	return server.Run(ctx, transport)
+	switch tOpts.mode {
+	case "", transportStdio:
+		return server.Run(ctx, transport)
+	case transportUnix:
+		return serveUnixSocket(ctx, stderr, server, tOpts.unixSocket)
+	case transportHTTP:
+		return serveStreamableHTTP(ctx, stderr, server, tOpts)
+	default:
+		_ = server.Close()
+		return fmt.Errorf("unsupported -transport %q", tOpts.mode)
+	}
 }
 
 func policyAllowsOperation(policy agent.Policy, operation agent.Operation) bool {

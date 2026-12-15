@@ -12,7 +12,7 @@ readonly PROG_NAME="robotgo-sandbox"
 readonly WAYLAND_SOCKET_NAME="wayland-sandbox"
 readonly DEFAULT_MODE="1920x1080@60"
 readonly DEFAULT_REFRESH="60"
-readonly STARTUP_TIMEOUT_TENTHS=100 # 10 seconds
+readonly STARTUP_TIMEOUT_POLLS=500 # 10 seconds at 20ms poll interval
 
 # Global trap state (kept outside local scopes so traps stay safe under set -u).
 EPHEMERAL_PROFILE_DIR=""
@@ -109,7 +109,7 @@ usage() {
 Usage:
   robotgo-sandbox start [--mode=WxH[@Hz]] [--xwayland]
   robotgo-sandbox stop
-  robotgo-sandbox status
+  robotgo-sandbox status [--quiet|-q]
   robotgo-sandbox resize WxH[@Hz]
   robotgo-sandbox run [--profile <name> | --ephemeral] [--share-dir <path>]... [--ro-dir <path>]... [--audio | --mute] [--flatpak [--flatpak-portal]] -- <cmd> [args...]
   robotgo-sandbox view [--backend wf-recorder|wayvnc]
@@ -130,6 +130,7 @@ Environment overrides:
   ROBOTGO_SANDBOX_VIEWER        Viewer backend: wf-recorder (default) or wayvnc
   ROBOTGO_SANDBOX_VIEW_FPS      Viewer stream FPS for wf-recorder (default: 30, integer 1..240)
   ROBOTGO_SANDBOX_VIEW_CODEC    Viewer codec for wf-recorder (default: libx264)
+  ROBOTGO_SANDBOX_VIEW_NO_DAMAGE Set to 1 to pass -D (--no-damage) to wf-recorder (default: 0, damage-driven)
   ROBOTGO_SANDBOX_WAYVNC_PORT   Loopback port for wayvnc backend (default: 5910)
   ROBOTGO_SANDBOX_WLR_RENDERER  Optional WLR_RENDERER override for headless Sway (e.g. pixman)
 EOF
@@ -495,7 +496,7 @@ EOF
   chmod 0600 "$SWAY_PID_FILE"
 
   local attempt=0
-  while (( attempt < STARTUP_TIMEOUT_TENTHS )); do
+  while (( attempt < STARTUP_TIMEOUT_POLLS )); do
     if [[ -f "$SWAY_READY_FILE" ]]; then
       break
     fi
@@ -509,7 +510,7 @@ EOF
       trap - EXIT INT TERM
       die "headless Sway exited prematurely during startup"
     fi
-    sleep 0.1
+    sleep 0.02
     attempt=$((attempt + 1))
   done
 
@@ -626,11 +627,19 @@ cmd_stop() {
 }
 
 cmd_status() {
-  if (( $# > 0 )); then
+  local quiet=0
+  while (( $# > 0 )); do
     case "$1" in
+      -q|--quiet) quiet=1 ;;
       -h|--help) usage; return 0 ;;
       *) die "unknown status argument: $1" ;;
     esac
+    shift
+  done
+
+  if (( quiet == 1 )); then
+    is_sandbox_running
+    return $?
   fi
 
   if is_sandbox_running; then
@@ -986,6 +995,11 @@ run_in_bwrap() {
     fi
   done
 
+  # Share host read-only fontconfig cache so bwrap GUI launches skip full font rescans.
+  if [[ -d /var/cache/fontconfig && ! -L /var/cache/fontconfig ]]; then
+    bwrap_args+=(--ro-bind /var/cache/fontconfig /var/cache/fontconfig)
+  fi
+
   # Optional DRI GPU acceleration.
   if [[ -d /dev/dri ]]; then
     bwrap_args+=(--dev-bind /dev/dri /dev/dri)
@@ -1248,13 +1262,15 @@ view_with_wf_recorder() {
 
   local -a wf_args=(
     -o HEADLESS-1
-    -D
     -r "$fps"
     -m matroska
     -c "$codec"
     -y
     -f "$fifo"
   )
+  if [[ "${ROBOTGO_SANDBOX_VIEW_NO_DAMAGE:-0}" == "1" ]]; then
+    wf_args+=(-D)
+  fi
   if [[ "$codec" == "libx264" ]]; then
     wf_args+=(
       -x yuv420p

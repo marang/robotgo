@@ -984,7 +984,34 @@ assert_contains "$invalid_status" "xwayland=invalid" "status reports xwayland=in
 rm -f "$FAKE_X11_DIR/X77"
 mv "$FAKE_X11_DIR/X77.real" "$FAKE_X11_DIR/X77"
 
+# status --quiet emits no stdout and returns 0 when running, 1 when stopped.
+quiet_out="$(run_env "$SANDBOX_BIN" status --quiet)"
+if [[ -z "$quiet_out" ]]; then
+  pass "status --quiet succeeds silently when sandbox is running"
+else
+  fail "status --quiet printed unexpected output: $quiet_out"
+fi
+
+# wf-recorder defaults to damage-driven capture (no -D); opt-in via ROBOTGO_SANDBOX_VIEW_NO_DAMAGE=1.
+run_env "$SANDBOX_BIN" view
+wf_default_args="$(cat "$FAKE_LOG/wf-recorder.args")"
+assert_not_contains "$wf_default_args" $'\n-D\n' "wf-recorder omits -D by default (damage-driven low idle CPU)"
+ROBOTGO_SANDBOX_VIEW_NO_DAMAGE=1 run_env "$SANDBOX_BIN" view
+wf_nodamage_args="$(cat "$FAKE_LOG/wf-recorder.args")"
+assert_contains "$wf_nodamage_args" "-D" "ROBOTGO_SANDBOX_VIEW_NO_DAMAGE=1 opts into -D"
+
+# robotgo-mcp-sandbox passes through --transport and --unix-socket flags while keeping host env stripped.
+printf '%s\n' "$mcp_req" | run_env "$MCP_WRAPPER_BIN" --policy "$POLICY_FILE" --transport=unix --unix-socket="$FAKE_RUNTIME/mcp.sock" >/dev/null 2>&1
+mcp_transport_args="$(cat "$FAKE_LOG/mcp.args")"
+assert_contains "$mcp_transport_args" $'-transport\nunix' "robotgo-mcp-sandbox forwards --transport=unix"
+assert_contains "$mcp_transport_args" "$FAKE_RUNTIME/mcp.sock" "robotgo-mcp-sandbox forwards --unix-socket"
+
 run_env "$SANDBOX_BIN" stop
+if run_env "$SANDBOX_BIN" status --quiet >/dev/null 2>&1; then
+  fail "status --quiet should return non-zero when sandbox is stopped"
+else
+  pass "status --quiet returns non-zero when sandbox is stopped"
+fi
 
 printf '\nSummary: %d passed, %d failed\n' "$PASSES" "$FAILURES"
 (( FAILURES == 0 ))

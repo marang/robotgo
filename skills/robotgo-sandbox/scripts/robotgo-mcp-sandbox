@@ -39,7 +39,7 @@ info() {
 usage() {
   cat <<'EOF' >&2
 Usage:
-  robotgo-mcp-sandbox [--policy <path>] [--no-image-content] [--mode=WxH[@Hz]]
+  robotgo-mcp-sandbox [--policy <path>] [--no-image-content] [--mode=WxH[@Hz]] [--transport=stdio|unix|http ...]
   robotgo-mcp-sandbox --init-policy [--policy <path>] [--force]
   robotgo-mcp-sandbox --validate-policy [--policy <path>]
   robotgo-mcp-sandbox --build-mcp <robotgo-repo-dir> [--output <path>]
@@ -268,6 +268,7 @@ main() {
   local mode_override="${ROBOTGO_SANDBOX_MODE:-}"
   local build_repo=""
   local build_output="${ROBOTGO_MCP_INSTALL_PATH:-$HOME/.local/bin/robotgo-mcp}"
+  local -a extra_mcp_args=()
 
   while (( $# > 0 )); do
     case "$1" in
@@ -314,6 +315,57 @@ main() {
         ;;
       --output=*)
         build_output="${1#--output=}"
+        ;;
+      --transport)
+        shift
+        (( $# > 0 )) || die "--transport requires a value"
+        extra_mcp_args+=(-transport "$1")
+        ;;
+      --transport=*)
+        extra_mcp_args+=(-transport "${1#--transport=}")
+        ;;
+      --unix-socket)
+        shift
+        (( $# > 0 )) || die "--unix-socket requires a path"
+        extra_mcp_args+=(-unix-socket "$1")
+        ;;
+      --unix-socket=*)
+        extra_mcp_args+=(-unix-socket "${1#--unix-socket=}")
+        ;;
+      --http-listen)
+        shift
+        (( $# > 0 )) || die "--http-listen requires an address"
+        extra_mcp_args+=(-http-listen "$1")
+        ;;
+      --http-listen=*)
+        extra_mcp_args+=(-http-listen "${1#--http-listen=}")
+        ;;
+      --http-token-env)
+        shift
+        (( $# > 0 )) || die "--http-token-env requires a variable name"
+        extra_mcp_args+=(-http-token-env "$1")
+        ;;
+      --http-token-env=*)
+        extra_mcp_args+=(-http-token-env "${1#--http-token-env=}")
+        ;;
+      --http-token-file)
+        shift
+        (( $# > 0 )) || die "--http-token-file requires a path"
+        extra_mcp_args+=(-http-token-file "$1")
+        ;;
+      --http-token-file=*)
+        extra_mcp_args+=(-http-token-file "${1#--http-token-file=}")
+        ;;
+      --http-token-fd)
+        shift
+        (( $# > 0 )) || die "--http-token-fd requires a descriptor"
+        extra_mcp_args+=(-http-token-fd "$1")
+        ;;
+      --http-token-fd=*)
+        extra_mcp_args+=(-http-token-fd "${1#--http-token-fd=}")
+        ;;
+      --enable-frame-stream)
+        extra_mcp_args+=(-enable-frame-stream)
         ;;
       -h|--help)
         usage
@@ -366,7 +418,7 @@ main() {
   # Ensure isolated headless Sway is live BEFORE exec'ing robotgo-mcp so
   # agent.NewSession captures the isolated Wayland backend in its startup catalog.
   # Close stdin (</dev/null) and keep stdout untouched for MCP stdio JSON-RPC frames.
-  if ! ROBOTGO_SANDBOX_RUNTIME_DIR="$sandbox_runtime_dir" "$sandbox_bin" status </dev/null >/dev/null 2>&1; then
+  if ! ROBOTGO_SANDBOX_RUNTIME_DIR="$sandbox_runtime_dir" "$sandbox_bin" status --quiet </dev/null >/dev/null 2>&1; then
     local -a start_args=(start)
     if [[ -n "$mode_override" ]]; then
       start_args+=("--mode=$mode_override")
@@ -385,6 +437,9 @@ main() {
   local -a mcp_args=(-policy "$policy_path")
   if [[ "$allow_image_content" == "1" ]]; then
     mcp_args+=(-allow-image-content)
+  fi
+  if (( ${#extra_mcp_args[@]} > 0 )); then
+    mcp_args+=("${extra_mcp_args[@]}")
   fi
 
   # Strip every host display, bus, and portal override variable unconditionally
