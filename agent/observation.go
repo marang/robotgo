@@ -550,14 +550,19 @@ func (s *Session) Observe(ctx context.Context, request ObserveRequest) (*Observa
 }
 
 func (s *Session) runtimeDiagnostics(ctx context.Context) (RuntimeDiagnostics, error) {
-	diagnostics := diagnosticsFromCapabilities(s.driver.RuntimeCapabilities())
 	if err := ctx.Err(); err != nil {
 		return RuntimeDiagnostics{}, observationContextError(ctx)
 	}
 	if err := s.ensureOpen(); err != nil {
 		return RuntimeDiagnostics{}, err
 	}
-	return diagnostics, nil
+	return cloneRuntimeDiagnostics(s.cachedDiagnostics), nil
+}
+
+func cloneRuntimeDiagnostics(source RuntimeDiagnostics) RuntimeDiagnostics {
+	cloned := source
+	cloned.Features = append([]DiagnosticFeature(nil), source.Features...)
+	return cloned
 }
 
 func newObservationID() string {
@@ -625,6 +630,17 @@ func (s *Session) captureWith(
 	count bool,
 	capture func(context.Context, CaptureRegion) (image.Image, error),
 ) (*capturedFrame, error) {
+	return s.captureWithResolvedBounds(ctx, region, maxPixels, count, capture, nil)
+}
+
+func (s *Session) captureWithResolvedBounds(
+	ctx context.Context,
+	region CaptureRegion,
+	maxPixels uint64,
+	count bool,
+	capture func(context.Context, CaptureRegion) (image.Image, error),
+	knownBounds *displayBounds,
+) (*capturedFrame, error) {
 	if err := validateCaptureRegion(region, maxPixels); err != nil {
 		return nil, observationActionError(ErrorInvalidInput, "invalid capture region", err)
 	}
@@ -634,12 +650,16 @@ func (s *Session) captureWith(
 	if err := ctx.Err(); err != nil {
 		return nil, observationContextError(ctx)
 	}
-	bounds, err := displayBoundsWithContext(ctx, func() (displayBounds, error) {
-		return s.driver.DisplayBounds(region.DisplayID)
-	})
-	if err != nil {
-		code, message := classifyBackendError(err)
-		return nil, observationActionError(code, message, err)
+	var bounds displayBounds
+	if knownBounds != nil {
+		bounds = *knownBounds
+	} else {
+		var err error
+		bounds, err = s.driverDisplayBounds(ctx, region.DisplayID)
+		if err != nil {
+			code, message := classifyBackendError(err)
+			return nil, observationActionError(code, message, err)
+		}
 	}
 	if !bounds.containsRegion(region) {
 		return nil, observationActionError(ErrorPolicyDenied, "capture region is outside the allowed display", ErrPolicyDenied)

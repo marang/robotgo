@@ -21,6 +21,7 @@ const (
 	maxAgentConcurrentHolds          = 8
 	maxAgentChordKeys                = 5
 	maxAgentActionIntervalMS         = 60_000
+	maxAgentActionTimeoutMS          = 300_000
 	maxAgentUIQueryIntervalMS        = 60_000
 	maxAgentSessionTimeoutMS         = 24 * 60 * 60 * 1000
 	maxAgentWindowTitleRunes         = 1024
@@ -112,6 +113,7 @@ type Policy struct {
 	MaxConcurrentHolds             uint32                   `json:"max_concurrent_holds,omitempty"`
 	MaxChordKeys                   uint32                   `json:"max_chord_keys,omitempty"`
 	MinActionIntervalMillis        int                      `json:"min_action_interval_ms,omitempty"`
+	ActionTimeoutMillis            int                      `json:"action_timeout_ms,omitempty"`
 	MinUIQueryIntervalMillis       int                      `json:"min_ui_query_interval_ms,omitempty"`
 	SessionTimeoutMillis           int                      `json:"session_timeout_ms,omitempty"`
 	MaxObservations                uint64                   `json:"max_observations,omitempty"`
@@ -225,6 +227,9 @@ func preparePolicy(input Policy) (Policy, error) {
 	}
 	if input.UIActionTimeoutMillis < 0 || input.UIActionTimeoutMillis > maxAgentUIActionTimeoutMS {
 		return Policy{}, fmt.Errorf("agent: semantic action timeout must be between 0 and %dms", maxAgentUIActionTimeoutMS)
+	}
+	if input.ActionTimeoutMillis < 0 || input.ActionTimeoutMillis > maxAgentActionTimeoutMS {
+		return Policy{}, fmt.Errorf("agent: action timeout must be between 0 and %dms", maxAgentActionTimeoutMS)
 	}
 	if input.UIVerificationAttempts > maxAgentUIVerificationAttempts {
 		return Policy{}, fmt.Errorf("agent: UI verification attempts exceeds hard limit %d", maxAgentUIVerificationAttempts)
@@ -436,6 +441,7 @@ func preparePolicy(input Policy) (Policy, error) {
 		MaxConcurrentHolds:           input.MaxConcurrentHolds,
 		MaxChordKeys:                 input.MaxChordKeys,
 		MinActionIntervalMillis:      input.MinActionIntervalMillis,
+		ActionTimeoutMillis:          input.ActionTimeoutMillis,
 		MinUIQueryIntervalMillis:     input.MinUIQueryIntervalMillis,
 		SessionTimeoutMillis:         input.SessionTimeoutMillis,
 		MaxObservations:              input.MaxObservations,

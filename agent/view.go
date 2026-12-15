@@ -526,12 +526,12 @@ func (s *Session) View(ctx context.Context, request ViewRequest) (*View, error) 
 	if err := s.viewExecutionError(viewCtx); err != nil {
 		return s.finishViewFailure(ctx, nil, err)
 	}
-	region, err := s.resolveViewRegion(viewCtx, request)
+	region, resolvedBounds, err := s.resolveViewRegion(viewCtx, request)
 	if err != nil {
 		return s.finishViewFailure(ctx, nil, err)
 	}
 	started := s.now()
-	frame, backend, err := s.captureViewFrame(viewCtx, region)
+	frame, backend, err := s.captureViewFrame(viewCtx, region, resolvedBounds)
 	if err != nil {
 		return s.finishViewFailure(ctx, nil, err)
 	}
@@ -733,31 +733,29 @@ func (s *Session) beginView() error {
 	return nil
 }
 
-func (s *Session) resolveViewRegion(ctx context.Context, request ViewRequest) (CaptureRegion, error) {
+func (s *Session) resolveViewRegion(ctx context.Context, request ViewRequest) (CaptureRegion, *displayBounds, error) {
 	if request.Region != nil {
-		return *request.Region, nil
+		return *request.Region, nil, nil
 	}
-	bounds, err := displayBoundsWithContext(ctx, func() (displayBounds, error) {
-		return s.driver.DisplayBounds(*request.FullDisplayID)
-	})
+	bounds, err := s.driverDisplayBounds(ctx, *request.FullDisplayID)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return CaptureRegion{}, viewContextError(ctx)
+			return CaptureRegion{}, nil, viewContextError(ctx)
 		}
 		code, message := classifyBackendError(err)
-		return CaptureRegion{}, viewError(code, message, err)
+		return CaptureRegion{}, nil, viewError(code, message, err)
 	}
 	region := CaptureRegion{
 		X: bounds.x, Y: bounds.y, Width: bounds.width, Height: bounds.height,
 		DisplayID: *request.FullDisplayID,
 	}
 	if err := validateCaptureRegion(region, s.policy.MaxViewSourcePixels); err != nil {
-		return CaptureRegion{}, viewError(ErrorPolicyDenied, "full display exceeds the image view source-pixel limit", ErrPolicyDenied)
+		return CaptureRegion{}, nil, viewError(ErrorPolicyDenied, "full display exceeds the image view source-pixel limit", ErrPolicyDenied)
 	}
-	return region, nil
+	return region, &bounds, nil
 }
 
-func (s *Session) captureViewFrame(ctx context.Context, region CaptureRegion) (*capturedFrame, string, error) {
+func (s *Session) captureViewFrame(ctx context.Context, region CaptureRegion, knownBounds *displayBounds) (*capturedFrame, string, error) {
 	backend := ""
 	capture := s.driver.Capture
 	if driver, ok := s.driver.(viewCaptureDriver); ok {
@@ -768,7 +766,7 @@ func (s *Session) captureViewFrame(ctx context.Context, region CaptureRegion) (*
 			return img, err
 		}
 	}
-	frame, err := s.captureWith(ctx, region, s.policy.MaxViewSourcePixels, true, capture)
+	frame, err := s.captureWithResolvedBounds(ctx, region, s.policy.MaxViewSourcePixels, true, capture, knownBounds)
 	if err != nil {
 		return nil, "", viewOperationError(err)
 	}
@@ -791,7 +789,7 @@ func (s *Session) recaptureLineage(ctx context.Context, record observationRecord
 	if err := s.viewExecutionError(viewCtx); err != nil {
 		return nil, err
 	}
-	frame, _, err := s.captureViewFrame(viewCtx, record.region)
+	frame, _, err := s.captureViewFrame(viewCtx, record.region, nil)
 	if err != nil {
 		return nil, err
 	}

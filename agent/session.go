@@ -132,11 +132,13 @@ type Config struct {
 // Session serializes policy-gated desktop mutations. The underlying RobotGo
 // input backends remain process-global, so only one agent Session may exist.
 type Session struct {
-	policy  Policy
-	driver  inputDriver
-	catalog OperationCatalog
-	ctx     context.Context
-	cancel  context.CancelFunc
+	policy            Policy
+	driver            inputDriver
+	worker            *osThreadWorker
+	catalog           OperationCatalog
+	cachedDiagnostics RuntimeDiagnostics
+	ctx               context.Context
+	cancel            context.CancelFunc
 
 	actionGate       chan struct{}
 	dispatchMu       sync.Mutex
@@ -234,9 +236,10 @@ func newSessionWithSinks(
 		ctx, cancel = context.WithCancel(context.Background())
 	}
 	s := &Session{
-		policy: policy, driver: driver,
-		catalog: buildCatalogWithTraceExport(policy, capabilities, traceSink != nil),
-		ctx:     ctx, cancel: cancel, actionGate: make(chan struct{}, 1),
+		policy: policy, driver: driver, worker: newOSThreadWorker(),
+		catalog:           buildCatalogWithTraceExport(policy, capabilities, traceSink != nil),
+		cachedDiagnostics: diagnosticsFromCapabilities(capabilities),
+		ctx:               ctx, cancel: cancel, actionGate: make(chan struct{}, 1),
 		observations: make(map[string]observationRecord), views: make(map[string]*View),
 		pngEncoderPool: &sessionPNGPool{},
 		leases:         make(map[[32]byte]capabilityLeaseRecord),
@@ -255,6 +258,7 @@ func newSessionWithSinks(
 	defer ownerMu.Unlock()
 	if activeOwner != nil {
 		cancel()
+		s.worker.close()
 		return nil, &ActionError{Code: ErrorSessionBusy, Message: "another agent session is already active", cause: ErrSessionBusy}
 	}
 	activeOwner = s
@@ -304,6 +308,7 @@ func (s *Session) Close() error {
 	if cleanupErr != nil {
 		return cleanupErr
 	}
+	s.worker.close()
 	s.cleanupComplete = true
 	ownerMu.Lock()
 	defer ownerMu.Unlock()
@@ -372,6 +377,13 @@ func (s *Session) run(ctx context.Context, request ActionRequest, dryRun bool) (
 			ErrInputCleanup,
 		)
 	}
+	if s.worker.isWedged() {
+		return actionFailure(
+			id, resultOperation, started, ErrorTimedOut,
+			"native backend worker timed out; close the session before continuing",
+			ErrWorkerWedged,
+		)
+	}
 	capability, ok := s.capability(request.Operation)
 	if !ok {
 		return invalidAction(id, resultOperation, started, "unknown operation")
@@ -421,7 +433,7 @@ func (s *Session) run(ctx context.Context, request ActionRequest, dryRun bool) (
 		return s.finishFailedActionAudit(ctx, result, actionErr)
 	default:
 	}
-	if err := s.validateActionTargets(request); err != nil {
+	if err := s.validateActionTargets(ctx, request); err != nil {
 		if errors.Is(err, ErrPolicyDenied) {
 			result, actionErr := actionFailure(id, request.Operation, started, ErrorPolicyDenied, "agent policy denied the action", err)
 			return s.finishFailedActionAudit(ctx, result, actionErr)
@@ -476,7 +488,7 @@ func (s *Session) run(ctx context.Context, request ActionRequest, dryRun bool) (
 		lineage.release()
 		code, message := classifyBackendError(err)
 		result, actionErr := actionFailure(id, request.Operation, started, code, message, err)
-		if code == ErrorCleanupFailed || errors.Is(err, errPartialAction) {
+		if code == ErrorCleanupFailed || errors.Is(err, errPartialAction) || errors.Is(err, ErrWorkerWedged) {
 			result.Status = ActionUnverified
 		}
 		result.Backend = capability.Backend
@@ -597,8 +609,14 @@ func containsAxis(value, minimum, size int) bool {
 	return size > 0 && value >= minimum && uint(value)-uint(minimum) < uint(size)
 }
 
-func (s *Session) validateMoveTarget(move MoveAction) error {
-	bounds, err := s.driver.DisplayBounds(move.DisplayID)
+func (s *Session) driverDisplayBounds(ctx context.Context, displayID int) (displayBounds, error) {
+	return doBackendReadValue(s, ctx, func() (displayBounds, error) {
+		return s.driver.DisplayBounds(displayID)
+	})
+}
+
+func (s *Session) validateMoveTarget(ctx context.Context, move MoveAction) error {
+	bounds, err := s.driverDisplayBounds(ctx, move.DisplayID)
 	if err != nil {
 		return err
 	}
@@ -608,26 +626,26 @@ func (s *Session) validateMoveTarget(move MoveAction) error {
 	return nil
 }
 
-func (s *Session) validateActionTargets(request ActionRequest) error {
+func (s *Session) validateActionTargets(ctx context.Context, request ActionRequest) error {
 	switch request.Operation {
 	case OperationMove:
 		if err := s.validateRequiredHold(request.Move.RequireHoldID); err != nil {
 			return err
 		}
-		return s.validateMoveTarget(*request.Move)
+		return s.validateMoveTarget(ctx, *request.Move)
 	case OperationMoveRelative:
 		if err := s.validateRequiredHold(request.MoveRelative.RequireHoldID); err != nil {
 			return err
 		}
-		return s.verifyActiveFocusGate(request.MoveRelative.TargetAppID)
+		return s.verifyActiveFocusGate(ctx, request.MoveRelative.TargetAppID)
 	case OperationHoldAcquire:
-		return s.validateHoldAcquireTargets(*request.HoldAcquire)
+		return s.validateHoldAcquireTargets(ctx, *request.HoldAcquire)
 	case OperationHoldRelease:
 		return s.validateRequiredHold(request.HoldRelease.HoldID)
 	case OperationClick:
 		return s.checkActiveHoldConflict(request)
 	case OperationScroll:
-		return s.validateMoveTarget(MoveAction{
+		return s.validateMoveTarget(ctx, MoveAction{
 			X: request.Scroll.TargetX, Y: request.Scroll.TargetY,
 			DisplayID: request.Scroll.DisplayID,
 		})
@@ -635,23 +653,22 @@ func (s *Session) validateActionTargets(request ActionRequest) error {
 		if err := s.checkActiveHoldConflict(request); err != nil {
 			return err
 		}
-		if err := s.validateMoveTarget(MoveAction{
-			X: request.Drag.StartX, Y: request.Drag.StartY,
-			DisplayID: request.Drag.DisplayID,
-		}); err != nil {
+		bounds, err := s.driverDisplayBounds(ctx, request.Drag.DisplayID)
+		if err != nil {
 			return err
 		}
-		return s.validateMoveTarget(MoveAction{
-			X: request.Drag.EndX, Y: request.Drag.EndY,
-			DisplayID: request.Drag.DisplayID,
-		})
+		if !bounds.contains(request.Drag.StartX, request.Drag.StartY) ||
+			!bounds.contains(request.Drag.EndX, request.Drag.EndY) {
+			return ErrPolicyDenied
+		}
+		return nil
 	case OperationKeyChord:
 		if err := s.checkActiveHoldConflict(request); err != nil {
 			return err
 		}
-		return s.validateActiveWindow(*request.KeyChord)
+		return s.validateActiveWindow(ctx, *request.KeyChord)
 	case OperationActivate:
-		return s.validateWindowIdentity(*request.Activate)
+		return s.validateWindowIdentity(ctx, *request.Activate)
 	default:
 		return nil
 	}
@@ -994,7 +1011,9 @@ func (s *Session) execute(ctx context.Context, request ActionRequest) (*HoldLeas
 			return nil, err
 		}
 		return nil, ambiguousMutationError(
-			s.driver.MoveImmediate(request.Move.X, request.Move.Y, request.Move.DisplayID),
+			s.doBackendMutation(ctx, func() error {
+				return s.driver.MoveImmediate(request.Move.X, request.Move.Y, request.Move.DisplayID)
+			}),
 		)
 	case OperationMoveRelative:
 		if err := s.validateRequiredHoldLocked(request.MoveRelative.RequireHoldID); err != nil {
@@ -1007,7 +1026,9 @@ func (s *Session) execute(ctx context.Context, request ActionRequest) (*HoldLeas
 		}
 		return nil, s.clickMutationError(
 			request.Click.Button,
-			s.driver.ClickImmediate(request.Click.Button, request.Click.Double),
+			s.doBackendMutation(ctx, func() error {
+				return s.driver.ClickImmediate(request.Click.Button, request.Click.Double)
+			}),
 		)
 	case OperationScroll:
 		return nil, s.executeScroll(ctx, *request.Scroll)
@@ -1017,7 +1038,11 @@ func (s *Session) execute(ctx context.Context, request ActionRequest) (*HoldLeas
 		}
 		return nil, s.executeDrag(ctx, *request.Drag)
 	case OperationTypeText:
-		return nil, ambiguousMutationError(s.driver.TypeTextImmediate(request.TypeText.Text))
+		return nil, ambiguousMutationError(
+			s.doBackendMutation(ctx, func() error {
+				return s.driver.TypeTextImmediate(request.TypeText.Text)
+			}),
+		)
 	case OperationKeyChord:
 		if err := s.checkActiveHoldConflictLocked(request); err != nil {
 			return nil, err
@@ -1080,6 +1105,8 @@ func classifyBackendError(err error) (ErrorCode, string) {
 		return ErrorHoldReleased, "input hold lease is already released"
 	case errors.Is(err, ErrInputCleanup):
 		return ErrorCleanupFailed, "pressed input cleanup failed; do not retry the action"
+	case errors.Is(err, ErrWorkerWedged):
+		return ErrorTimedOut, "native backend worker timed out; close the session before continuing"
 	case errors.Is(err, context.DeadlineExceeded):
 		return ErrorTimedOut, "backend action deadline exceeded"
 	case errors.Is(err, context.Canceled):

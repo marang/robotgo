@@ -276,9 +276,9 @@ func (s *Session) checkActiveHoldConflictLocked(request ActionRequest) error {
 	return nil
 }
 
-func (s *Session) validateHoldAcquireTargets(action HoldAcquireAction) error {
+func (s *Session) validateHoldAcquireTargets(ctx context.Context, action HoldAcquireAction) error {
 	if holdAcquireCompleteStartPoint(action) {
-		if err := s.validateMoveTarget(MoveAction{
+		if err := s.validateMoveTarget(ctx, MoveAction{
 			X:         *action.StartX,
 			Y:         *action.StartY,
 			DisplayID: *action.DisplayID,
@@ -286,7 +286,7 @@ func (s *Session) validateHoldAcquireTargets(action HoldAcquireAction) error {
 			return err
 		}
 	}
-	if err := s.verifyActiveFocusGate(action.TargetAppID); err != nil {
+	if err := s.verifyActiveFocusGate(ctx, action.TargetAppID); err != nil {
 		return err
 	}
 	s.dispatchMu.Lock()
@@ -363,16 +363,7 @@ func (s *Session) executeHoldAcquire(ctx context.Context, action HoldAcquireActi
 	if s.pressedInputIndex(desired) >= 0 {
 		return nil, ErrPolicyDenied
 	}
-	if holdAcquireCompleteStartPoint(action) {
-		if err := s.validateMoveTarget(MoveAction{
-			X:         *action.StartX,
-			Y:         *action.StartY,
-			DisplayID: *action.DisplayID,
-		}); err != nil {
-			return nil, err
-		}
-	}
-	if err := s.verifyActiveFocusGate(action.TargetAppID); err != nil {
+	if err := s.verifyActiveFocusGate(ctx, action.TargetAppID); err != nil {
 		return nil, err
 	}
 	if err := s.executionError(ctx); err != nil {
@@ -386,7 +377,9 @@ func (s *Session) executeHoldAcquire(ctx context.Context, action HoldAcquireActi
 
 	moved := false
 	if holdAcquireCompleteStartPoint(action) {
-		if err := s.driver.MoveImmediate(*action.StartX, *action.StartY, *action.DisplayID); err != nil {
+		if err := s.doBackendMutation(ctx, func() error {
+			return s.driver.MoveImmediate(*action.StartX, *action.StartY, *action.DisplayID)
+		}); err != nil {
 			return nil, ambiguousMutationError(err)
 		}
 		moved = true
@@ -401,11 +394,11 @@ func (s *Session) executeHoldAcquire(ctx context.Context, action HoldAcquireActi
 	)
 	switch action.Kind {
 	case HoldTargetMouseButton:
-		pressed, pressErr = s.pressMouse(action.Button)
+		pressed, pressErr = s.pressMouse(ctx, action.Button)
 	case HoldTargetModifier:
-		pressed, pressErr = s.pressKey(robotGoKeyModifier(action.Modifier), nil, 0)
+		pressed, pressErr = s.pressKey(ctx, robotGoKeyModifier(action.Modifier), nil, 0)
 	case HoldTargetKey:
-		pressed, pressErr = s.pressKey(action.Key, nil, 0)
+		pressed, pressErr = s.pressKey(ctx, action.Key, nil, 0)
 	}
 	if pressErr != nil {
 		if inputDownKnownNotApplied(pressErr) {

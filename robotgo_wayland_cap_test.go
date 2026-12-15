@@ -571,3 +571,32 @@ func TestLinuxWindowStateAPIsReturnUnsupported(t *testing.T) {
 		t.Fatalf("SetTopMostE expected ErrNotSupported, got %v", err)
 	}
 }
+
+func TestGetLinuxCapabilitiesSkipsRemoteDesktopProbeWhenPortalDisabled(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux only")
+	}
+	t.Setenv(envWaylandDisplay, testWaylandDisplay)
+	t.Setenv(envDisplay, "")
+	t.Setenv(envDisablePortal, "1")
+	oldNative := waylandCaptureAvailabilityProbe
+	oldRemoteDesktop := remoteDesktopCapabilityProbe
+	waylandCaptureAvailabilityProbe = func() bool { return true }
+	called := false
+	remoteDesktopCapabilityProbe = func() (inputportal.Capability, error) {
+		called = true
+		return inputportal.Capability{}, nil
+	}
+	t.Cleanup(func() {
+		waylandCaptureAvailabilityProbe = oldNative
+		remoteDesktopCapabilityProbe = oldRemoteDesktop
+	})
+
+	capabilities := GetLinuxCapabilities()
+	if called {
+		t.Fatal("RemoteDesktop portal D-Bus probe ran despite ROBOTGO_DISABLE_PORTAL=1")
+	}
+	if capabilities.RemoteDesktop.Available {
+		t.Fatalf("RemoteDesktop = %+v, want unavailable when portal disabled", capabilities.RemoteDesktop)
+	}
+}

@@ -308,8 +308,10 @@ func TestVerificationCancellationCoversFinalDiagnostics(t *testing.T) {
 	}}
 	session := newTestSession(t, policy, driver)
 	observation := observeCapture(t, session)
-	driver.capabilityHit = make(chan struct{}, 1)
-	driver.capabilityGo = make(chan struct{})
+	driver.captureHit = make(chan struct{}, 2)
+	driver.captureGo = make(chan struct{}, 1)
+	// Allow precondition recapture (capture #2) to proceed; pause on verification capture (#3).
+	driver.captureGo <- struct{}{}
 	resultCh := make(chan ActionResult, 1)
 	errCh := make(chan error, 1)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -322,9 +324,10 @@ func TestVerificationCancellationCoversFinalDiagnostics(t *testing.T) {
 		resultCh <- result
 		errCh <- err
 	}()
-	<-driver.capabilityHit
+	<-driver.captureHit // precondition recapture entered
+	<-driver.captureHit // post-action verification capture entered
 	cancel()
-	close(driver.capabilityGo)
+	close(driver.captureGo)
 	result, err := <-resultCh, <-errCh
 	if !errors.Is(err, context.Canceled) || result.Status != ActionUnverified ||
 		result.Error == nil || result.Error.Code != ErrorCanceled || result.PostObservationID != "" {

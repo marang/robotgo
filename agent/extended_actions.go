@@ -188,7 +188,7 @@ func (s *Session) executeMoveRelative(ctx context.Context, action MoveRelativeAc
 	if err := s.executionError(ctx); err != nil {
 		return err
 	}
-	if err := s.verifyActiveFocusGate(action.TargetAppID); err != nil {
+	if err := s.verifyActiveFocusGate(ctx, action.TargetAppID); err != nil {
 		return err
 	}
 	if err := s.executionError(ctx); err != nil {
@@ -228,7 +228,9 @@ func (s *Session) executeMoveRelative(ctx context.Context, action MoveRelativeAc
 		if stepDX == 0 && stepDY == 0 {
 			continue
 		}
-		if err := s.driver.MoveRelativeImmediate(stepDX, stepDY); err != nil {
+		if err := s.doBackendMutation(ctx, func() error {
+			return s.driver.MoveRelativeImmediate(stepDX, stepDY)
+		}); err != nil {
 			if !dispatched && (errors.Is(err, robotgo.ErrNotSupported) || errors.Is(err, robotgo.ErrInputNotApplied)) {
 				return err
 			}
@@ -241,20 +243,21 @@ func (s *Session) executeMoveRelative(ctx context.Context, action MoveRelativeAc
 
 func (s *Session) executeScroll(ctx context.Context, action ScrollAction) error {
 	target := MoveAction{X: action.TargetX, Y: action.TargetY, DisplayID: action.DisplayID}
-	if err := s.validateMoveTarget(target); err != nil {
-		return err
-	}
 	if err := s.executionError(ctx); err != nil {
 		return err
 	}
-	if err := s.driver.MoveImmediate(target.X, target.Y, target.DisplayID); err != nil {
+	if err := s.doBackendMutation(ctx, func() error {
+		return s.driver.MoveImmediate(target.X, target.Y, target.DisplayID)
+	}); err != nil {
 		return errors.Join(errPartialAction, err)
 	}
 	for event := uint32(0); event < action.Events; event++ {
 		if err := s.executionError(ctx); err != nil {
 			return errors.Join(errPartialAction, err)
 		}
-		if err := s.driver.ScrollImmediate(action.DeltaX, action.DeltaY); err != nil {
+		if err := s.doBackendMutation(ctx, func() error {
+			return s.driver.ScrollImmediate(action.DeltaX, action.DeltaY)
+		}); err != nil {
 			return errors.Join(errPartialAction, err)
 		}
 	}
@@ -263,23 +266,18 @@ func (s *Session) executeScroll(ctx context.Context, action ScrollAction) error 
 
 func (s *Session) executeDrag(ctx context.Context, action DragAction) (returnErr error) {
 	start := MoveAction{X: action.StartX, Y: action.StartY, DisplayID: action.DisplayID}
-	end := MoveAction{X: action.EndX, Y: action.EndY, DisplayID: action.DisplayID}
-	if err := s.validateMoveTarget(start); err != nil {
-		return err
-	}
-	if err := s.validateMoveTarget(end); err != nil {
-		return err
-	}
 	if err := s.executionError(ctx); err != nil {
 		return err
 	}
-	if err := s.driver.MoveImmediate(start.X, start.Y, start.DisplayID); err != nil {
+	if err := s.doBackendMutation(ctx, func() error {
+		return s.driver.MoveImmediate(start.X, start.Y, start.DisplayID)
+	}); err != nil {
 		return errors.Join(errPartialAction, err)
 	}
 	if err := s.executionError(ctx); err != nil {
 		return errors.Join(errPartialAction, err)
 	}
-	pressed, err := s.pressMouse(action.Button)
+	pressed, err := s.pressMouse(ctx, action.Button)
 	if err != nil {
 		return errors.Join(errPartialAction, err, s.releasePressedInput(pressed))
 	}
@@ -297,7 +295,9 @@ func (s *Session) executeDrag(ctx context.Context, action DragAction) (returnErr
 		}
 		x := interpolateCoordinate(action.StartX, action.EndX, step, steps)
 		y := interpolateCoordinate(action.StartY, action.EndY, step, steps)
-		if err := s.driver.MoveImmediate(x, y, action.DisplayID); err != nil {
+		if err := s.doBackendMutation(ctx, func() error {
+			return s.driver.MoveImmediate(x, y, action.DisplayID)
+		}); err != nil {
 			return errors.Join(errPartialAction, err)
 		}
 	}
@@ -329,13 +329,13 @@ func (s *Session) executeKeyChord(ctx context.Context, action KeyChordAction) (r
 	if err := s.executionError(ctx); err != nil {
 		return err
 	}
-	if err := s.validateActiveWindow(action); err != nil {
+	if err := s.validateActiveWindow(ctx, action); err != nil {
 		return err
 	}
 	if err := s.executionError(ctx); err != nil {
 		return err
 	}
-	pressed, err := s.pressKey(action.Key, action.Modifiers, action.TargetPID)
+	pressed, err := s.pressKey(ctx, action.Key, action.Modifiers, action.TargetPID)
 	if err != nil {
 		if errors.Is(err, robotgo.ErrInputNotApplied) ||
 			errors.Is(err, robotgo.ErrInputOwnership) {
@@ -354,34 +354,40 @@ func (s *Session) executeKeyChord(ctx context.Context, action KeyChordAction) (r
 	return nil
 }
 
-func (s *Session) validateActiveWindow(action KeyChordAction) error {
-	return s.verifyFocusGate(action.TargetPID)
+func (s *Session) validateActiveWindow(ctx context.Context, action KeyChordAction) error {
+	return s.verifyFocusGate(ctx, action.TargetPID)
 }
 
 func (s *Session) executeActivate(ctx context.Context, action ActivateWindowAction) error {
-	handle, err := s.resolveValidatedWindow(action)
+	handle, err := s.resolveValidatedWindow(ctx, action)
 	if err != nil {
 		return err
 	}
 	if err := s.executionError(ctx); err != nil {
 		return err
 	}
-	return ambiguousMutationError(s.driver.ActivateWindow(handle, WindowTargetHandle))
+	return ambiguousMutationError(s.doBackendMutation(ctx, func() error {
+		return s.driver.ActivateWindow(handle, WindowTargetHandle)
+	}))
 }
 
-func (s *Session) validateWindowIdentity(action ActivateWindowAction) error {
-	_, err := s.resolveValidatedWindow(action)
+func (s *Session) validateWindowIdentity(ctx context.Context, action ActivateWindowAction) error {
+	_, err := s.resolveValidatedWindow(ctx, action)
 	return err
 }
 
-func (s *Session) resolveValidatedWindow(action ActivateWindowAction) (int, error) {
+func (s *Session) resolveValidatedWindow(ctx context.Context, action ActivateWindowAction) (int, error) {
 	identity := windowTargetIdentity{target: action.Target, kind: action.Kind}
 	target := s.policy.allowWindow[identity]
-	handle, err := s.driver.ResolveWindow(action.Target, action.Kind)
+	handle, err := doBackendReadValue(s, ctx, func() (int, error) {
+		return s.driver.ResolveWindow(action.Target, action.Kind)
+	})
 	if err != nil {
 		return 0, err
 	}
-	title, err := s.driver.WindowTitle(handle, WindowTargetHandle)
+	title, err := doBackendReadValue(s, ctx, func() (string, error) {
+		return s.driver.WindowTitle(handle, WindowTargetHandle)
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -391,10 +397,12 @@ func (s *Session) resolveValidatedWindow(action ActivateWindowAction) (int, erro
 	return handle, nil
 }
 
-func (s *Session) pressMouse(button MouseButton) (pressedInput, error) {
+func (s *Session) pressMouse(ctx context.Context, button MouseButton) (pressedInput, error) {
 	pressed := pressedInput{button: button}
 	s.pressedInputs = append(s.pressedInputs, pressed)
-	err := s.driver.ToggleMouse(button, true)
+	err := s.doBackendMutation(ctx, func() error {
+		return s.driver.ToggleMouse(button, true)
+	})
 	if inputDownKnownNotApplied(err) {
 		s.pressedInputs = s.pressedInputs[:len(s.pressedInputs)-1]
 		return pressedInput{}, err
@@ -403,6 +411,7 @@ func (s *Session) pressMouse(button MouseButton) (pressedInput, error) {
 }
 
 func (s *Session) pressKey(
+	ctx context.Context,
 	key string,
 	modifiers []KeyModifier,
 	targetPID int,
@@ -412,7 +421,9 @@ func (s *Session) pressKey(
 		key: key, modifiers: ownedModifiers, targetPID: targetPID, keyboard: true,
 	}
 	s.pressedInputs = append(s.pressedInputs, pressed)
-	err := s.driver.ToggleKeyImmediate(key, ownedModifiers, targetPID, true)
+	err := s.doBackendMutation(ctx, func() error {
+		return s.driver.ToggleKeyImmediate(key, ownedModifiers, targetPID, true)
+	})
 	if inputDownKnownNotApplied(err) {
 		s.pressedInputs = s.pressedInputs[:len(s.pressedInputs)-1]
 		return pressedInput{}, err
@@ -430,17 +441,17 @@ func (s *Session) releasePressedInput(pressed pressedInput) error {
 	if index < 0 {
 		return nil
 	}
-	var err error
-	if pressed.keyboard {
-		err = s.driver.ToggleKeyImmediate(
-			pressed.key,
-			pressed.modifiers,
-			pressed.targetPID,
-			false,
-		)
-	} else {
-		err = s.driver.ToggleMouse(pressed.button, false)
-	}
+	err := s.doBackendCleanup(func() error {
+		if pressed.keyboard {
+			return s.driver.ToggleKeyImmediate(
+				pressed.key,
+				pressed.modifiers,
+				pressed.targetPID,
+				false,
+			)
+		}
+		return s.driver.ToggleMouse(pressed.button, false)
+	})
 	if err != nil {
 		if errors.Is(err, robotgo.ErrInputOwnership) {
 			s.pressedInputs = append(s.pressedInputs[:index], s.pressedInputs[index+1:]...)

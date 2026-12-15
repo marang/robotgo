@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"unicode"
@@ -220,15 +221,15 @@ func (s *Session) authorizeActiveFocusTarget(targetAppID string) error {
 
 // verifyActiveFocusGate validates the live active window against policy app
 // matchers (optionally narrowed to targetAppID) or explicit AllowUnscopedFocus.
-func (s *Session) verifyActiveFocusGate(targetAppID string) error {
+func (s *Session) verifyActiveFocusGate(ctx context.Context, targetAppID string) error {
 	if targetAppID != "" {
 		if err := s.authorizeActiveFocusTarget(targetAppID); err != nil {
 			return err
 		}
-		return s.verifyActiveAppWindow(targetAppID)
+		return s.verifyActiveAppWindow(ctx, targetAppID)
 	}
 	if len(s.policy.allowAppWindow) > 0 {
-		return s.verifyActiveAppWindow("")
+		return s.verifyActiveAppWindow(ctx, "")
 	}
 	if s.policy.AllowUnscopedFocus {
 		return nil
@@ -259,7 +260,7 @@ func (s *Session) authorizeFocusTarget(targetPID int) error {
 
 // verifyFocusGate validates the live focused/target window against the session
 // policy immediately before dispatching a focus-gated input operation.
-func (s *Session) verifyFocusGate(targetPID int) error {
+func (s *Session) verifyFocusGate(ctx context.Context, targetPID int) error {
 	if targetPID < 0 {
 		return ErrPolicyDenied
 	}
@@ -269,7 +270,9 @@ func (s *Session) verifyFocusGate(targetPID int) error {
 		if !allowed {
 			return ErrPolicyDenied
 		}
-		title, err := s.driver.WindowTitle(targetPID, WindowTargetProcess)
+		title, err := doBackendReadValue(s, ctx, func() (string, error) {
+			return s.driver.WindowTitle(targetPID, WindowTargetProcess)
+		})
 		if err != nil {
 			return err
 		}
@@ -279,7 +282,7 @@ func (s *Session) verifyFocusGate(targetPID int) error {
 		return nil
 	}
 	if len(s.policy.allowAppWindow) > 0 {
-		return s.verifyActiveAppWindow("")
+		return s.verifyActiveAppWindow(ctx, "")
 	}
 	if s.policy.AllowUnscopedFocus {
 		return nil
@@ -287,8 +290,10 @@ func (s *Session) verifyFocusGate(targetPID int) error {
 	return ErrPolicyDenied
 }
 
-func (s *Session) verifyActiveAppWindow(onlyAppID string) error {
-	identity, err := s.driver.ActiveWindowIdentity()
+func (s *Session) verifyActiveAppWindow(ctx context.Context, onlyAppID string) error {
+	identity, err := doBackendReadValue(s, ctx, func() (robotgo.ActiveWindowIdentity, error) {
+		return s.driver.ActiveWindowIdentity()
+	})
 	if err != nil {
 		return err
 	}

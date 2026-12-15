@@ -76,6 +76,14 @@ func screenCastCapabilityNotes() string {
 }
 
 func probeRemoteDesktopCapability() FeatureCapability {
+	if os.Getenv(envDisablePortal) != "" {
+		return FeatureCapability{
+			Available: false,
+			Backend:   "portal-remote-desktop",
+			Reason:    "RemoteDesktop portal is disabled by " + envDisablePortal,
+			Notes:     "unset " + envDisablePortal + " to probe RemoteDesktop portal input",
+		}
+	}
 	capability, err := remoteDesktopCapabilityProbe()
 	if err != nil && capability.ScreenCastIssue == "" {
 		return FeatureCapability{
