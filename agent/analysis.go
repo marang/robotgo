@@ -156,7 +156,9 @@ func (s *Session) OCR(ctx context.Context, request OCRRequest) (OCRResult, error
 	if err != nil {
 		return result, s.finishAnalysisFailure(ctx, OperationOCR, request.ObservationID, err)
 	}
-	defer wipeMutableImage(img)
+	// Ownership of img transfers to runOCRAnalyzer, which wipes img on every
+	// path (including worker acquisition failure and after Analyze returns)
+	// so Session.OCR never races with an in-flight timed-out OCR worker.
 	boxes, err := runOCRAnalyzer(analysisCtx, s.ocrAnalyzer, img, append([]string(nil), request.Languages...))
 	if err != nil {
 		clearRawOCRBoxes(boxes)
@@ -405,7 +407,9 @@ func (s *Session) beginAnalysis(ctx context.Context, operation Operation, observ
 	if err := s.emitAudit(ctx, AuditEvent{Kind: AuditObservationStarted, Operation: operation, ObservationID: observationID}); err != nil {
 		s.quotaMu.Lock()
 		s.usedAnalyses--
-		s.lastAnalysis = prevLastAnalysis
+		if s.lastAnalysis.Equal(now) {
+			s.lastAnalysis = prevLastAnalysis
+		}
 		if s.activeAnalyses > 0 {
 			s.activeAnalyses--
 		}

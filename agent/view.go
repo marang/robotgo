@@ -724,7 +724,7 @@ func (s *Session) resolveViewRegion(ctx context.Context, request ViewRequest) (C
 }
 
 func (s *Session) captureViewFrame(ctx context.Context, region CaptureRegion, knownBounds *displayBounds) (*capturedFrame, string, error) {
-	return s.captureViewFrameWithOptions(ctx, region, knownBounds, false)
+	return s.captureViewFrameDirect(ctx, region, knownBounds)
 }
 
 func (s *Session) captureViewFrameWithOptions(
@@ -736,7 +736,10 @@ func (s *Session) captureViewFrameWithOptions(
 	if ring := s.ensureDamageRing(ctx, region.DisplayID); ring != nil {
 		var after time.Time
 		if requireFreshAfterAction {
-			after = s.lastAction
+			after = s.lastActionCompleted
+			if after.IsZero() {
+				after = s.lastAction
+			}
 		}
 		if img, _, _, ringBackend, ok := ring.latestSnapshot(region, after); ok {
 			ringBounds := ring.bounds
@@ -756,6 +759,10 @@ func (s *Session) captureViewFrameWithOptions(
 			return frame, ringBackend, nil
 		}
 	}
+	return s.captureViewFrameDirect(ctx, region, knownBounds)
+}
+
+func (s *Session) captureViewFrameDirect(ctx context.Context, region CaptureRegion, knownBounds *displayBounds) (*capturedFrame, string, error) {
 	backend := ""
 	capture := s.driver.Capture
 	if driver, ok := s.driver.(viewCaptureDriver); ok {

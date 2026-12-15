@@ -174,10 +174,11 @@ type Session struct {
 	viewMu           sync.Mutex
 	views            map[string]*View
 	viewScaleScratch *image.RGBA
-	ringMu           sync.Mutex
-	frameRing        *frameRing
-	ringInitTried    bool
-	usedObservations uint64
+	ringMu              sync.Mutex
+	frameRing           *frameRing
+	ringInitTried       bool
+	ringClosed          bool
+	usedObservations    uint64
 	usedQueries      uint64
 	auditSink        AuditSink
 	auditSequence    uint64
@@ -190,8 +191,9 @@ type Session struct {
 	holdHistory      map[string]holdLeaseState
 	holdHistoryOrder []string
 	stopHoldCleanup  func() bool
-	lastAction       time.Time
-	lastUIQuery      time.Time
+	lastAction          time.Time
+	lastActionCompleted time.Time
+	lastUIQuery         time.Time
 	lastView         time.Time
 	usedViews        uint64
 	lastAnalysis     time.Time
@@ -554,6 +556,7 @@ func (s *Session) runWithActionGateHeld(
 		result.PreconditionObservationID = preconditionID(request)
 		return s.finishFailedActionAudit(ctx, result, actionErr)
 	}
+	s.lastActionCompleted = s.now()
 	lineage.release()
 	result = ActionResult{
 		ActionID: id, Operation: request.Operation, Status: ActionSucceeded,

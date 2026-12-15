@@ -995,6 +995,8 @@ func preparePolicy(input Policy) (Policy, error) {
 	if prepared.EnableDamageRing {
 		if prepared.DamageRingSlots == 0 {
 			prepared.DamageRingSlots = defaultAgentDamageRingSlots
+		} else if prepared.DamageRingSlots < 2 {
+			return Policy{}, fmt.Errorf("agent: damage ring slots must be 0 (default) or between 2 and %d", maxAgentDamageRingSlots)
 		}
 		if _, allowed := prepared.allowDisplay[prepared.DamageRingDisplayID]; !allowed {
 			return Policy{}, fmt.Errorf("agent: damage ring display_id must be allow-listed in allowed_display_ids")
@@ -1010,13 +1012,13 @@ func preparePolicy(input Policy) (Policy, error) {
 	}
 	if waitAllowed {
 		if prepared.WaitAttempts == 0 || prepared.WaitTimeoutMillis == 0 {
-			return Policy{}, fmt.Errorf("agent: desktop.wait-color requires bounded wait attempts and timeout")
+			return Policy{}, fmt.Errorf("agent: visual wait operations require bounded wait attempts and timeout")
 		}
 		if prepared.MaxCapturePixels == 0 || len(prepared.allowDisplay) == 0 {
-			return Policy{}, fmt.Errorf("agent: desktop.wait-color requires allowed bounded captures")
+			return Policy{}, fmt.Errorf("agent: visual wait operations require allowed bounded captures")
 		}
 		if prepared.MaxObservations < uint64(prepared.WaitAttempts) {
-			return Policy{}, fmt.Errorf("agent: desktop.wait-color requires at least %d observations", prepared.WaitAttempts)
+			return Policy{}, fmt.Errorf("agent: visual wait operations require at least %d observations", prepared.WaitAttempts)
 		}
 	}
 	if prepared.VerificationAttempts > 0 {

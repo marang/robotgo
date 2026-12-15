@@ -63,17 +63,22 @@ type ringSlot struct {
 	damage     image.Rectangle
 	fullFrame  bool
 	backend    string
+	bufWidth   int
+	bufHeight  int
 }
 
 // frameRing maintains a bounded, policy-gated double/triple ring buffer of
 // damage-committed frames for sub-5ms latest-frame views and event-driven
 // region-change / stability waits. Every slot is deterministically zeroed on
-// rotation and close (AGENTS.md §8).
+// rotation, stream exit, and close (AGENTS.md §8). Any configured
+// ViewRedactionMasks are painted over on commit so unredacted masked pixels
+// are never retained in ring memory.
 type frameRing struct {
-	displayID int
-	bounds    displayBounds
-	stream    damageFrameStream
-	now       func() time.Time
+	displayID      int
+	bounds         displayBounds
+	stream         damageFrameStream
+	now            func() time.Time
+	redactionMasks []CaptureRegion
 
 	mu       sync.Mutex
 	slots    []ringSlot
@@ -86,7 +91,7 @@ type frameRing struct {
 	doneCh chan struct{}
 }
 
-func newFrameRing(displayID int, bounds displayBounds, slotCount int, stream damageFrameStream, nowFn func() time.Time) *frameRing {
+func newFrameRing(displayID int, bounds displayBounds, slotCount int, stream damageFrameStream, nowFn func() time.Time, redactionMasks []CaptureRegion) *frameRing {
 	if slotCount < 2 {
 		slotCount = defaultAgentDamageRingSlots
 	}
@@ -96,16 +101,23 @@ func newFrameRing(displayID int, bounds displayBounds, slotCount int, stream dam
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	var masks []CaptureRegion
+	for _, m := range redactionMasks {
+		if m.DisplayID == displayID {
+			masks = append(masks, m)
+		}
+	}
 	r := &frameRing{
-		displayID: displayID,
-		bounds:    bounds,
-		stream:    stream,
-		now:       nowFn,
-		slots:     make([]ringSlot, slotCount),
-		head:      -1,
-		notifyCh:  make(chan struct{}),
-		stopCh:    make(chan struct{}),
-		doneCh:    make(chan struct{}),
+		displayID:      displayID,
+		bounds:         bounds,
+		stream:         stream,
+		now:            nowFn,
+		redactionMasks: masks,
+		slots:          make([]ringSlot, slotCount),
+		head:           -1,
+		notifyCh:       make(chan struct{}),
+		stopCh:         make(chan struct{}),
+		doneCh:         make(chan struct{}),
 	}
 	go r.produce()
 	return r
@@ -117,6 +129,13 @@ func (r *frameRing) produce() {
 		_ = r.stream.Close()
 		r.mu.Lock()
 		r.closed = true
+		for i := range r.slots {
+			if r.slots[i].pixels != nil {
+				clear(r.slots[i].pixels.Pix)
+				r.slots[i].pixels = nil
+			}
+		}
+		r.head = -1
 		close(r.notifyCh)
 		r.notifyCh = make(chan struct{})
 		r.mu.Unlock()
@@ -145,6 +164,37 @@ func (r *frameRing) produce() {
 }
 
 func (r *frameRing) commit(frame damageFrame) {
+	if frame.image != nil && len(r.redactionMasks) > 0 &&
+		frame.image.Bounds().Dx() == r.bounds.width &&
+		frame.image.Bounds().Dy() == r.bounds.height {
+		displayRegion := CaptureRegion{
+			X: r.bounds.x, Y: r.bounds.y,
+			Width: r.bounds.width, Height: r.bounds.height,
+			DisplayID: r.displayID,
+		}
+		for _, mask := range r.redactionMasks {
+			intersection, ok := intersectCaptureRegions(displayRegion, mask)
+			if !ok {
+				continue
+			}
+			rect := image.Rect(
+				intersection.X-r.bounds.x,
+				intersection.Y-r.bounds.y,
+				intersection.X-r.bounds.x+intersection.Width,
+				intersection.Y-r.bounds.y+intersection.Height,
+			).Intersect(frame.image.Bounds())
+			for y := rect.Min.Y; y < rect.Max.Y; y++ {
+				rowOff := y*frame.image.Stride + rect.Min.X*4
+				for x := rect.Min.X; x < rect.Max.X; x++ {
+					frame.image.Pix[rowOff] = 0
+					frame.image.Pix[rowOff+1] = 0
+					frame.image.Pix[rowOff+2] = 0
+					frame.image.Pix[rowOff+3] = 255
+					rowOff += 4
+				}
+			}
+		}
+	}
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -161,7 +211,12 @@ func (r *frameRing) commit(frame damageFrame) {
 	r.seq++
 	capturedAt := frame.capturedAt
 	if capturedAt.IsZero() {
-		capturedAt = r.now().UTC()
+		capturedAt = r.now()
+	}
+	var bufW, bufH int
+	if frame.image != nil {
+		bufW = frame.image.Bounds().Dx()
+		bufH = frame.image.Bounds().Dy()
 	}
 	r.slots[nextIdx] = ringSlot{
 		pixels:     frame.image,
@@ -170,6 +225,8 @@ func (r *frameRing) commit(frame damageFrame) {
 		damage:     frame.damage,
 		fullFrame:  frame.fullFrame,
 		backend:    frame.backend,
+		bufWidth:   bufW,
+		bufHeight:  bufH,
 	}
 	r.head = nextIdx
 	close(r.notifyCh)
@@ -194,6 +251,11 @@ func (r *frameRing) latestSnapshot(region CaptureRegion, after time.Time) (*imag
 		return nil, 0, time.Time{}, "", false
 	}
 	src := slot.pixels
+	// Guard against HiDPI-scaled or rotated buffers whose physical pixel
+	// dimensions differ from logical display bounds: fall back to Capture.
+	if src.Bounds().Dx() != r.bounds.width || src.Bounds().Dy() != r.bounds.height {
+		return nil, 0, time.Time{}, "", false
+	}
 	localX := region.X - r.bounds.x
 	localY := region.Y - r.bounds.y
 	if localX < 0 || localY < 0 || localX+region.Width > src.Bounds().Dx() || localY+region.Height > src.Bounds().Dy() {
@@ -246,9 +308,25 @@ func (r *frameRing) waitNext(ctx context.Context, afterSeq uint64, interruptCh <
 			return 0, image.Rectangle{}, false, false, nil
 		}
 		if r.seq > afterSeq && r.head >= 0 {
-			slot := r.slots[r.head]
+			headSlot := r.slots[r.head]
+			seq := headSlot.seq
+			// Union damage across all retained slots newer than afterSeq so
+			// bursty intermediate frames cannot hide changes in the watched region.
+			fullFrame := (r.seq - afterSeq) > uint64(len(r.slots))
+			var combined image.Rectangle
+			for i := range r.slots {
+				s := r.slots[i]
+				if s.seq <= afterSeq {
+					continue
+				}
+				if s.fullFrame || s.bufWidth != r.bounds.width || s.bufHeight != r.bounds.height {
+					fullFrame = true
+					break
+				}
+				combined = combined.Union(s.damage)
+			}
 			r.mu.Unlock()
-			return slot.seq, slot.damage, slot.fullFrame, true, nil
+			return seq, combined, fullFrame, true, nil
 		}
 		ch := r.notifyCh
 		r.mu.Unlock()
@@ -258,6 +336,9 @@ func (r *frameRing) waitNext(ctx context.Context, afterSeq uint64, interruptCh <
 		case <-ctx.Done():
 			return 0, image.Rectangle{}, false, false, ctx.Err()
 		case <-interruptCh:
+			if ctx.Err() != nil {
+				return 0, image.Rectangle{}, false, false, ctx.Err()
+			}
 			return 0, image.Rectangle{}, false, false, ErrInterrupted
 		}
 	}
@@ -317,10 +398,10 @@ func (s *Session) ensureDamageRing(ctx context.Context, displayID int) *frameRin
 	if err != nil {
 		return nil
 	}
-	ring := newFrameRing(displayID, bounds, int(s.policy.DamageRingSlots), stream, s.now)
+	ring := newFrameRing(displayID, bounds, int(s.policy.DamageRingSlots), stream, s.now, s.policy.ViewRedactionMasks)
 
 	s.ringMu.Lock()
-	if s.readsClosed || s.ctx.Err() != nil {
+	if s.ringClosed || s.ctx.Err() != nil {
 		s.ringMu.Unlock()
 		ring.close()
 		return nil
@@ -335,6 +416,7 @@ func (s *Session) closeDamageRing() {
 	ring := s.frameRing
 	s.frameRing = nil
 	s.ringInitTried = true
+	s.ringClosed = true
 	s.ringMu.Unlock()
 	if ring != nil {
 		ring.close()

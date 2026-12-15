@@ -78,21 +78,27 @@ func (s *WaylandDamageStream) NextFrame(waitDamage bool, timeout time.Duration) 
 	return WaylandDamageFrame{
 		Image:      img,
 		Sequence:   seq,
-		CapturedAt: time.Now().UTC(),
+		CapturedAt: time.Now(),
 		Damage:     image.Rect(dx, dy, dx+dw, dy+dh),
 		FullFrame:  full,
 	}, true, nil
 }
 
-// Wake interrupts an in-flight NextFrame wait without closing the stream handle yet.
+// Wake permanently signals shutdown to an in-flight NextFrame wait without
+// destroying the underlying handle yet. Close must still be called to release
+// Wayland and SHM resources.
 func (s *WaylandDamageStream) Wake() {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
-	handle, ok := s.handle.(nativeWaylandDamageHandle)
-	s.mu.Unlock()
-	if ok && handle != nil {
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	if handle, ok := s.handle.(nativeWaylandDamageHandle); ok && handle != nil {
+		// wake_fd[1] is O_NONBLOCK so calling under s.mu cannot block and
+		// prevents any use-after-free race with Close().
 		nativeWakeWaylandDamageStream(handle)
 	}
 }
@@ -111,11 +117,11 @@ func (s *WaylandDamageStream) Close() error {
 	s.closed = true
 	handle, _ := s.handle.(nativeWaylandDamageHandle)
 	doneCh := s.doneCh
-	s.mu.Unlock()
-
 	if handle != nil {
 		nativeWakeWaylandDamageStream(handle)
 	}
+	s.mu.Unlock()
+
 	if doneCh != nil {
 		<-doneCh
 	}

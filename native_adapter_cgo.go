@@ -612,11 +612,14 @@ func nativeNextWaylandDamageFrame(
 		handle, wd, C.int32_t(timeoutMS),
 		&cRGBA, &cw, &ch, &cdx, &cdy, &cdw, &cdh, &cfull, &cerrCode,
 	)
-	if res == 1 && cRGBA != nil && cw > 0 && ch > 0 {
-		n := int(cw) * int(ch) * 4
-		rgba = C.GoBytes(unsafe.Pointer(cRGBA), C.int(n))
-		C.memset(unsafe.Pointer(cRGBA), 0, C.size_t(n))
-		C.free(unsafe.Pointer(cRGBA))
+	if cRGBA != nil {
+		if res == 1 && cw > 0 && ch > 0 {
+			n := int(cw) * int(ch) * 4
+			rgba = C.GoBytes(unsafe.Pointer(cRGBA), C.int(n))
+			C.robotgo_wayland_damage_frame_free(cRGBA, C.size_t(n))
+		} else {
+			C.robotgo_wayland_damage_frame_free(cRGBA, 0)
+		}
 	}
 	return rgba, int(cw), int(ch), int(cdx), int(cdy), int(cdw), int(cdh), cfull != 0, int(res), int32(cerrCode)
 }

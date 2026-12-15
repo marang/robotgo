@@ -1,8 +1,28 @@
 package agent
 
 import (
+	"context"
+	"errors"
 	"time"
 )
+
+func (s *Session) interruptSessionStateError() error {
+	if err := s.ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return &ActionError{
+				Code:    ErrorTimedOut,
+				Message: "agent session lifetime expired",
+				cause:   context.DeadlineExceeded,
+			}
+		}
+		return &ActionError{
+			Code:    ErrorSessionClosed,
+			Message: "agent session is closed",
+			cause:   ErrSessionClosed,
+		}
+	}
+	return nil
+}
 
 // InterruptResult reports the outcome of an out-of-band Session.Interrupt call.
 type InterruptResult struct {
@@ -44,7 +64,7 @@ func (s *Session) Interrupt() (InterruptResult, error) {
 	if s == nil {
 		return InterruptResult{}, ErrSessionClosed
 	}
-	if err := s.ensureOpen(); err != nil {
+	if err := s.interruptSessionStateError(); err != nil {
 		return InterruptResult{}, err
 	}
 
@@ -55,6 +75,10 @@ func (s *Session) Interrupt() (InterruptResult, error) {
 	// Step 2: Acquire dispatchMu (which any woken wait releases immediately)
 	// and release all active hold leases and pressed inputs.
 	s.dispatchMu.Lock()
+	if err := s.interruptSessionStateError(); err != nil {
+		s.dispatchMu.Unlock()
+		return InterruptResult{}, err
+	}
 	releasedHolds := len(s.activeHolds)
 	s.stopAllHoldTimersLocked(holdStateReleased)
 	cleanupErr := s.releaseAllInputs()

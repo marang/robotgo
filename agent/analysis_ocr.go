@@ -82,13 +82,21 @@ func (a *tesseractMemoryAnalyzer) Analyze(ctx context.Context, source *image.RGB
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if source == nil || source.Bounds().Dx() <= 0 || source.Bounds().Dy() <= 0 || len(source.Pix) == 0 {
+	if source == nil || source.Bounds().Min != (image.Point{}) ||
+		source.Bounds().Dx() <= 0 || source.Bounds().Dy() <= 0 {
 		return nil, errors.New("invalid in-memory OCR source image")
+	}
+	width := source.Bounds().Dx()
+	height := source.Bounds().Dy()
+	if source.Stride < width*4 || len(source.Pix) < (height-1)*source.Stride+width*4 {
+		return nil, errors.New("invalid in-memory OCR source stride or buffer length")
 	}
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	// Preserve caller language order since Tesseract treats the first language
+	// as primary.
 	langKey := strings.Join(languages, "+")
 	api, err := a.handleLocked(langKey)
 	if err != nil {
@@ -99,8 +107,6 @@ func (a *tesseractMemoryAnalyzer) Analyze(ctx context.Context, source *image.RGB
 	}
 
 	// Pass raw RGBA bytes directly to Tesseract without PNG encode/decode.
-	width := source.Bounds().Dx()
-	height := source.Bounds().Dy()
 	C.TessBaseAPISetImage(
 		api,
 		(*C.uchar)(unsafe.Pointer(&source.Pix[0])),
@@ -131,12 +137,16 @@ func (a *tesseractMemoryAnalyzer) Analyze(ctx context.Context, source *image.RGB
 		}
 		word := C.TessResultIteratorGetUTF8Text(iterator, C.RIL_WORD)
 		if word != nil {
-			length := C.strlen(word)
-			wordTruncated := length > C.size_t(maxAgentAnalysisTextBytes)
+			origLen := C.strlen(word)
+			copyLen := origLen
+			wordTruncated := copyLen > C.size_t(maxAgentAnalysisTextBytes)
 			if wordTruncated {
-				length = C.size_t(maxAgentAnalysisTextBytes)
+				copyLen = C.size_t(maxAgentAnalysisTextBytes)
 			}
-			text := C.GoBytes(unsafe.Pointer(word), C.int(length))
+			text := C.GoBytes(unsafe.Pointer(word), C.int(copyLen))
+			if origLen > 0 {
+				clear(unsafe.Slice((*byte)(unsafe.Pointer(word)), origLen))
+			}
 			C.TessDeleteText(word)
 			var x1, y1, x2, y2 C.int
 			if C.TessPageIteratorBoundingBox(

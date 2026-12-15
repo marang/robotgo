@@ -2121,6 +2121,7 @@ struct damage_frame_state {
   uint32_t flags;
   int done;
   int failed;
+  int copied;
   int err_code;
   int has_damage;
   int dmg_x1;
@@ -2194,6 +2195,7 @@ static void damage_stream_alloc_and_copy(struct damage_frame_state *st,
   } else {
     zwlr_screencopy_frame_v1_copy(frame, client->shm_buffer);
   }
+  st->copied = 1;
 }
 
 static void damage_frame_buffer(void *data,
@@ -2276,7 +2278,7 @@ static void damage_frame_linux_dmabuf(void *data,
 static void damage_frame_buffer_done(void *data,
                                      struct zwlr_screencopy_frame_v1 *frame) {
   struct damage_frame_state *st = data;
-  if (st->failed) {
+  if (st->failed || st->copied) {
     return;
   }
   damage_stream_alloc_and_copy(st, frame);
@@ -2318,11 +2320,15 @@ static int dispatch_stream_until(struct wl_display *display, int wake_fd,
     return -2;
   }
   while (wl_display_prepare_read(display) != 0) {
-    if (wl_display_dispatch_pending(display) < 0) {
+    int dispatched = wl_display_dispatch_pending(display);
+    if (dispatched < 0) {
       return -1;
     }
     if (atomic_load(stopped)) {
       return -2;
+    }
+    if (dispatched > 0) {
+      return 1;
     }
   }
   if (wl_display_flush(display) < 0 && errno != EAGAIN) {
@@ -2353,7 +2359,8 @@ static int dispatch_stream_until(struct wl_display *display, int wake_fd,
     wl_display_cancel_read(display);
     return ready == 0 ? 0 : -1;
   }
-  if ((pfds[1].revents & POLLIN) || atomic_load(stopped)) {
+  if ((pfds[1].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL)) ||
+      atomic_load(stopped)) {
     wl_display_cancel_read(display);
     char drain[16];
     while (read(wake_fd, drain, sizeof(drain)) > 0) {
@@ -2426,15 +2433,15 @@ robotgo_wl_damage_stream *robotgo_wayland_damage_stream_open(int32_t display_id,
   struct output *out = NULL;
   if (display_id >= 0) {
     out = output_by_stable_index(&stream->client.outputs, display_id);
-  } else if (!wl_list_empty(&stream->client.outputs)) {
-    out = wl_container_of(stream->client.outputs.next, out, link);
+  } else {
+    out = output_by_stable_index(&stream->client.outputs, 0);
   }
-  if (!out) {
+  if (!out || out->transform != WL_OUTPUT_TRANSFORM_NORMAL) {
     persistent_wl_client_reset_locked(&stream->client);
     close(stream->wake_fd[0]);
     close(stream->wake_fd[1]);
     free(stream);
-    if (err) *err = ScreengrabErrNoOutputs;
+    if (err) *err = out ? ScreengrabErrFailed : ScreengrabErrNoOutputs;
     return NULL;
   }
   stream->out = out;
@@ -2476,7 +2483,8 @@ int robotgo_wayland_damage_stream_next(robotgo_wl_damage_stream *stream,
   }
   zwlr_screencopy_frame_v1_add_listener(st.frame, &damage_frame_listener, &st);
 
-  while (!st.done && !st.failed) {
+  while (!st.done && !st.failed && !stream->client.invalidated &&
+         !atomic_load(&stream->stopped)) {
     int dres = dispatch_stream_until(stream->client.display, stream->wake_fd[0],
                                      &stream->stopped, deadline_ms);
     if (dres == 0) {
@@ -2500,7 +2508,14 @@ int robotgo_wayland_damage_stream_next(robotgo_wl_damage_stream *stream,
   zwlr_screencopy_frame_v1_destroy(st.frame);
   wl_display_flush(stream->client.display);
 
-  if (st.failed || !stream->client.shm_data) {
+  if (st.failed || !st.done || !st.copied || stream->client.invalidated ||
+      atomic_load(&stream->stopped) || !stream->client.shm_data ||
+      st.width != stream->client.shm_width ||
+      st.height != stream->client.shm_height ||
+      st.stride != stream->client.shm_stride) {
+    if (stream->client.shm_data && stream->client.shm_size > 0) {
+      robotgo_secure_zero(stream->client.shm_data, stream->client.shm_size);
+    }
     if (out_err) *out_err = st.err_code ? st.err_code : ScreengrabErrFailed;
     return -1;
   }
@@ -2508,11 +2523,13 @@ int robotgo_wayland_damage_stream_next(robotgo_wl_damage_stream *stream,
   size_t out_size = 0;
   if (!screencopy_buffer_layout(st.width, st.height, (uint32_t)st.width * 4,
                                 SIZE_MAX, &out_size)) {
+    robotgo_secure_zero(stream->client.shm_data, stream->client.shm_size);
     if (out_err) *out_err = ScreengrabErrFailed;
     return -1;
   }
   uint8_t *rgba = malloc(out_size);
   if (!rgba) {
+    robotgo_secure_zero(stream->client.shm_data, stream->client.shm_size);
     if (out_err) *out_err = ScreengrabErrFailed;
     return -1;
   }
@@ -2525,6 +2542,7 @@ int robotgo_wayland_damage_stream_next(robotgo_wl_damage_stream *stream,
           screencopy_pixel_offset(st.height, st.stride, col, row, st.flags);
       uint8_t bgra[4];
       if (!screencopy_pixel_to_bitmap_bgra(bgra, src + sidx, st.format, 0)) {
+        robotgo_secure_zero(stream->client.shm_data, stream->client.shm_size);
         robotgo_secure_zero(rgba, out_size);
         free(rgba);
         if (out_err) *out_err = ScreengrabErrPixelFormat;
@@ -2589,6 +2607,16 @@ void robotgo_wayland_damage_stream_close(robotgo_wl_damage_stream *stream) {
     stream->wake_fd[1] = -1;
   }
   free(stream);
+}
+
+void robotgo_wayland_damage_frame_free(uint8_t *rgba, size_t len) {
+  if (!rgba) {
+    return;
+  }
+  if (len > 0) {
+    robotgo_secure_zero(rgba, len);
+  }
+  free(rgba);
 }
 
 #endif // IS_LINUX

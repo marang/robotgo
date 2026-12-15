@@ -194,8 +194,8 @@ func TestDamageRingViewFastPathZeroingAndFreshAfterActionBarrier(t *testing.T) {
 		t.Fatal("evicted ring slot frame1 was not deterministically zeroed")
 	}
 
-	// Execute an action to advance s.lastAction past frame3.capturedAt.
-	session.lastAction = t0.Add(10 * time.Millisecond)
+	// Execute an action to advance s.lastActionCompleted past frame3.capturedAt.
+	session.lastActionCompleted = t0.Add(10 * time.Millisecond)
 	time.Sleep(2 * time.Millisecond)
 
 	// RequireFreshAfterAction must NOT serve stale frame3; it falls back to live Capture.
@@ -502,9 +502,86 @@ func TestBatchWithWaitChangeAndWaitStable(t *testing.T) {
 	}
 }
 
+func TestDamageRingHiDPIFallbackAndRedactionAndDamageUnion(t *testing.T) {
+	stream := newFakeDamageStream()
+	mask := CaptureRegion{X: 0, Y: 0, Width: 10, Height: 10, DisplayID: 0}
+	ring := newFrameRing(0, displayBounds{x: 0, y: 0, width: 100, height: 100}, 2, stream, time.Now, []CaptureRegion{mask})
+	defer ring.close()
+
+	// 1. HiDPI 2x physical frame (200x200) on 100x100 logical display must NOT crop silently.
+	stream.push(solidRGBA(200, 200, color.RGBA{R: 99, G: 88, B: 77, A: 255}), image.Rect(0, 0, 200, 200), false, time.Now())
+	waitForRingSeq(t, ring, 1)
+	if img, _, _, _, ok := ring.latestSnapshot(CaptureRegion{X: 0, Y: 0, Width: 50, Height: 50, DisplayID: 0}, time.Time{}); ok || img != nil {
+		t.Fatal("expected HiDPI physical-vs-logical mismatch to return ok=false for Capture fallback")
+	}
+
+	// 2. Logical-size frame with redaction mask must paint masked pixels black on commit.
+	stream.push(solidRGBA(100, 100, color.RGBA{R: 200, G: 150, B: 100, A: 255}), image.Rect(5, 5, 15, 15), false, time.Now())
+	waitForRingSeq(t, ring, 2)
+	snap, _, _, _, ok := ring.latestSnapshot(CaptureRegion{X: 0, Y: 0, Width: 20, Height: 20, DisplayID: 0}, time.Time{})
+	if !ok || snap == nil {
+		t.Fatal("expected snapshot for logical-sized frame")
+	}
+	if got := snap.RGBAAt(2, 2); got != (color.RGBA{R: 0, G: 0, B: 0, A: 255}) {
+		t.Fatalf("masked pixel = %+v, want opaque black", got)
+	}
+	if got := snap.RGBAAt(15, 15); got != (color.RGBA{R: 200, G: 150, B: 100, A: 255}) {
+		t.Fatalf("unmasked pixel = %+v, want (200,150,100,255)", got)
+	}
+	clear(snap.Pix)
+
+	// 3. Bursty two-frame commit: frame 3 damages (0..10), frame 4 damages (80..90).
+	// waitNext(afterSeq=2) must union both damage rects so (0..10) is NOT lost!
+	stream.push(solidRGBA(100, 100, color.RGBA{R: 10, G: 20, B: 30, A: 255}), image.Rect(0, 0, 10, 10), false, time.Now())
+	waitForRingSeq(t, ring, 3)
+	stream.push(solidRGBA(100, 100, color.RGBA{R: 10, G: 20, B: 30, A: 255}), image.Rect(80, 80, 90, 90), false, time.Now())
+	waitForRingSeq(t, ring, 4)
+
+	seq, dmg, full, gotOk, err := ring.waitNext(context.Background(), 2, nil)
+	if err != nil || !gotOk || seq != 4 {
+		t.Fatalf("waitNext = seq=%d ok=%v err=%v", seq, gotOk, err)
+	}
+	if !full && !ring.damageIntersectsRegion(dmg, full, CaptureRegion{X: 0, Y: 0, Width: 10, Height: 10, DisplayID: 0}) {
+		t.Fatalf("expected unioned damage %v to intersect (0..10)", dmg)
+	}
+}
+
+func TestWaitStableBoundaryTimeoutEqualsStableAndElapsedMillis(t *testing.T) {
+	stream := newFakeDamageStream()
+	driver := &fakeDamageDriver{
+		fakeDriver: fakeDriver{
+			bounds: map[int]displayBounds{
+				0: {x: 0, y: 0, width: 100, height: 100},
+			},
+		},
+		stream: stream,
+	}
+	p := damageTestPolicy()
+	p.MaxObservations = 5 // Verify 10+ rapid ring frames do NOT exhaust observation quota!
+	p.WaitAttempts = 5
+	session := newTestSession(t, p, driver)
+	ring := session.ensureDamageRing(context.Background(), 0)
+	stream.push(solidRGBA(100, 100, color.RGBA{R: 50, G: 50, B: 50, A: 255}), image.Rect(0, 0, 100, 100), true, time.Now())
+	waitForRingSeq(t, ring, 1)
+
+	region := CaptureRegion{X: 0, Y: 0, Width: 20, Height: 20, DisplayID: 0}
+	res, err := session.WaitStable(context.Background(), WaitStableRequest{
+		Region:        region,
+		StableMillis:  40,
+		TimeoutMillis: 40, // Exact boundary: StableMillis == TimeoutMillis
+		NoiseFloor:    0.01,
+	})
+	if err != nil || !res.Matched {
+		t.Fatalf("WaitStable(stable==timeout) = %+v, %v", res, err)
+	}
+	if res.ElapsedMillis < 30 {
+		t.Fatalf("expected ElapsedMillis >= 30, got %d", res.ElapsedMillis)
+	}
+}
+
 func BenchmarkDamageRingLatestSnapshot1080p(b *testing.B) {
 	stream := newFakeDamageStream()
-	ring := newFrameRing(0, displayBounds{x: 0, y: 0, width: 1920, height: 1080}, 2, stream, time.Now)
+	ring := newFrameRing(0, displayBounds{x: 0, y: 0, width: 1920, height: 1080}, 2, stream, time.Now, nil)
 	defer ring.close()
 
 	stream.push(solidRGBA(1920, 1080, color.RGBA{R: 40, G: 80, B: 120, A: 255}), image.Rect(0, 0, 1920, 1080), true, time.Now().UTC())

@@ -69,6 +69,7 @@ static inline int robotgo_wayland_damage_stream_next(
 }
 static inline void robotgo_wayland_damage_stream_wake(robotgo_wl_damage_stream *stream) { (void)stream; }
 static inline void robotgo_wayland_damage_stream_close(robotgo_wl_damage_stream *stream) { (void)stream; }
+static inline void robotgo_wayland_damage_frame_free(uint8_t *rgba, size_t len) { (void)rgba; (void)len; }
 #elif defined(IS_LINUX)
 #if !defined(DISPLAY_SERVER_WAYLAND)
 #include "../base/xdisplay_c.h"
@@ -115,6 +116,7 @@ int robotgo_wayland_damage_stream_next(robotgo_wl_damage_stream *stream,
                                        int32_t *out_err);
 void robotgo_wayland_damage_stream_wake(robotgo_wl_damage_stream *stream);
 void robotgo_wayland_damage_stream_close(robotgo_wl_damage_stream *stream);
+void robotgo_wayland_damage_frame_free(uint8_t *rgba, size_t len);
 #endif
 // Portal capture is available on Linux regardless of Wayland build tag.
 MMBitmapRef capture_screen_portal(int32_t x, int32_t y, int32_t w, int32_t h,
@@ -160,6 +162,7 @@ static inline int robotgo_wayland_damage_stream_next(
 }
 static inline void robotgo_wayland_damage_stream_wake(robotgo_wl_damage_stream *stream) { (void)stream; }
 static inline void robotgo_wayland_damage_stream_close(robotgo_wl_damage_stream *stream) { (void)stream; }
+static inline void robotgo_wayland_damage_frame_free(uint8_t *rgba, size_t len) { (void)rgba; (void)len; }
 #endif
 #elif defined(IS_WINDOWS)
 #include <string.h>
@@ -234,6 +237,7 @@ static inline int robotgo_wayland_damage_stream_next(
 }
 static inline void robotgo_wayland_damage_stream_wake(robotgo_wl_damage_stream *stream) { (void)stream; }
 static inline void robotgo_wayland_damage_stream_close(robotgo_wl_damage_stream *stream) { (void)stream; }
+static inline void robotgo_wayland_damage_frame_free(uint8_t *rgba, size_t len) { (void)rgba; (void)len; }
 #endif
 
 #if defined(IS_MACOSX) && __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ > 140400

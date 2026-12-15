@@ -165,12 +165,18 @@ func (s *Session) waitInterruptible(ctx context.Context, duration time.Duration,
 	case <-s.ctx.Done():
 		return s.executionError(ctx)
 	case <-interruptCh:
+		if err := s.executionError(ctx); err != nil {
+			return err
+		}
 		return ErrInterrupted
 	case <-timer.C:
+		if err := s.executionError(ctx); err != nil {
+			return err
+		}
 		if err := s.checkInterrupted(startGen); err != nil {
 			return err
 		}
-		return s.executionError(ctx)
+		return nil
 	}
 }
 
@@ -238,6 +244,9 @@ func (s *Session) waitForExecution(ctx context.Context, duration time.Duration, 
 			return s.executionError(ctx)
 		case <-interruptCh:
 			timer.Stop()
+			if err := s.executionError(ctx); err != nil {
+				return err
+			}
 			return ErrInterrupted
 		case <-timer.C:
 		}

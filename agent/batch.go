@@ -208,7 +208,10 @@ func cloneActionWithResolvedHoldRefs(req ActionRequest, aliases map[string]strin
 		hr := *req.HoldRelease
 		if alias, ok := parseBatchHoldRef(hr.HoldID); ok {
 			if dryRun {
-				syntheticHoldRelease = true
+				if req.Operation == OperationHoldRelease {
+					syntheticHoldRelease = true
+					hr.HoldID = holdIDPrefix + strings.Repeat("0", holdIDLength-len(holdIDPrefix))
+				}
 			} else {
 				hr.HoldID = aliases[alias]
 			}
@@ -297,11 +300,12 @@ func (s *Session) runBatch(ctx context.Context, request BatchRequest, dryRun boo
 	var acquiredHoldIDs []string
 	releasedExplicit := make(map[string]bool)
 
-	cleanupBatchHolds := func() int {
+	cleanupBatchHolds := func() (int, error) {
 		if dryRun || len(acquiredHoldIDs) == 0 {
-			return 0
+			return 0, nil
 		}
 		released := 0
+		var cleanupErr error
 		s.dispatchMu.Lock()
 		defer s.dispatchMu.Unlock()
 		for i := len(acquiredHoldIDs) - 1; i >= 0; i-- {
@@ -320,10 +324,13 @@ func (s *Session) runBatch(ctx context.Context, request BatchRequest, dryRun boo
 			record.state = holdStateReleased
 			delete(s.activeHolds, holdID)
 			s.recordTerminalHoldStateLocked(holdID, holdStateReleased)
-			_ = s.releasePressedInput(record.pressed)
-			released++
+			if relErr := s.releasePressedInput(record.pressed); relErr != nil {
+				cleanupErr = errors.Join(cleanupErr, relErr)
+			} else {
+				released++
+			}
 		}
-		return released
+		return released, cleanupErr
 	}
 
 	failBatch := func(stepIdx int, status ActionStatus, err error) (BatchResult, *View, error) {
@@ -333,12 +340,43 @@ func (s *Session) runBatch(ctx context.Context, request BatchRequest, dryRun boo
 		if errors.Is(err, ErrInterrupted) {
 			result.Interrupted = true
 		}
-		result.ReleasedHolds = cleanupBatchHolds()
+		released, cleanupErr := cleanupBatchHolds()
+		result.ReleasedHolds = released
 		actionErr := extractActionError(err)
 		if actionErr == nil {
 			code, msg := classifyBackendError(err)
 			actionErr = newActionError(code, "", msg, err)
 		}
+		if cleanupErr != nil {
+			result.Status = ActionUnverified
+			cleanupActionErr := newActionError(ErrorCleanupFailed, "", "pressed input cleanup failed during batch abort", cleanupErr)
+			result.Error = cleanupActionErr
+			result.DurationMillis = time.Since(started).Milliseconds()
+			return result, nil, errors.Join(actionErr, cleanupActionErr)
+		}
+		result.Error = actionErr
+		result.DurationMillis = time.Since(started).Milliseconds()
+		return result, nil, actionErr
+	}
+
+	if err := s.ensureOpen(); err != nil {
+		actionErr := extractActionError(err)
+		if actionErr == nil {
+			code, msg := classifyBackendError(err)
+			actionErr = newActionError(code, "", msg, err)
+		}
+		result.Error = actionErr
+		result.DurationMillis = time.Since(started).Milliseconds()
+		return result, nil, actionErr
+	}
+	if s.isInputTainted() {
+		actionErr := newActionError(ErrorCleanupFailed, "", "pressed input cleanup failed; close the session before continuing", ErrInputCleanup)
+		result.Error = actionErr
+		result.DurationMillis = time.Since(started).Milliseconds()
+		return result, nil, actionErr
+	}
+	if s.worker.isWedged() {
+		actionErr := newActionError(ErrorBackendFailure, "", "OS input worker is wedged; close the session", ErrWorkerWedged)
 		result.Error = actionErr
 		result.DurationMillis = time.Since(started).Milliseconds()
 		return result, nil, actionErr
@@ -355,9 +393,15 @@ func (s *Session) runBatch(ctx context.Context, request BatchRequest, dryRun boo
 		case step.Action != nil:
 			resolved, syntheticHoldRelease := cloneActionWithResolvedHoldRefs(*step.Action, aliases, dryRun)
 			if dryRun && syntheticHoldRelease {
-				// Validate policy authorization and capability for hold.release without
-				// rejecting the not-yet-minted intra-batch alias hold ID.
-				if err := s.authorize(ActionRequest{Operation: OperationHoldRelease, Confirmed: resolved.Confirmed}); err != nil {
+				// Validate full request shape (with placeholder hold ID), policy
+				// authorization, and capability without rejecting the not-yet-minted
+				// intra-batch alias hold ID.
+				if err := validateRequest(resolved); err != nil {
+					actionErr := newActionError(ErrorInvalidInput, OperationHoldRelease, err.Error(), nil)
+					result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
+					return failBatch(idx, ActionFailed, actionErr)
+				}
+				if err := s.authorize(resolved); err != nil {
 					actionErr := newActionError(ErrorPolicyDenied, OperationHoldRelease, "agent policy denied the action", err)
 					result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
 					return failBatch(idx, ActionFailed, actionErr)
@@ -528,6 +572,11 @@ func (s *Session) runBatch(ctx context.Context, request BatchRequest, dryRun boo
 					result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
 					return failBatch(idx, ActionFailed, actionErr)
 				}
+				if time.Duration(step.WaitStable.StableMillis)*time.Millisecond > s.effectiveWaitTimeout(step.WaitStable.TimeoutMillis) {
+					actionErr := conditionError(ErrorPolicyDenied, OperationWaitStable, "stable_ms exceeds wait timeout policy", ErrPolicyDenied)
+					result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
+					return failBatch(idx, ActionFailed, actionErr)
+				}
 				planned := WaitVisualResult{
 					SchemaVersion: ConditionSchemaVersion,
 					ConditionID:   newConditionID(),
@@ -570,19 +619,38 @@ func (s *Session) runBatch(ctx context.Context, request BatchRequest, dryRun boo
 				actionErr := newActionError(ErrorInterrupted, OperationView, "agent operation interrupted", err)
 				result.Status = ActionFailed
 				result.Interrupted = true
-				result.ReleasedHolds = cleanupBatchHolds()
+				released, cleanupErr := cleanupBatchHolds()
+				result.ReleasedHolds = released
+				if cleanupErr != nil {
+					result.Status = ActionUnverified
+					cleanupActionErr := newActionError(ErrorCleanupFailed, "", "pressed input cleanup failed during batch abort", cleanupErr)
+					result.Error = cleanupActionErr
+					result.DurationMillis = time.Since(started).Milliseconds()
+					return result, nil, errors.Join(actionErr, cleanupActionErr)
+				}
 				result.Error = actionErr
 				result.DurationMillis = time.Since(started).Milliseconds()
 				return result, nil, actionErr
 			}
 			view, err := s.viewWithActionGateHeld(ctx, resolvedView)
 			if err != nil {
+				if view != nil {
+					_ = view.Close()
+				}
 				result.Status = ActionFailed
-				result.ReleasedHolds = cleanupBatchHolds()
+				released, cleanupErr := cleanupBatchHolds()
+				result.ReleasedHolds = released
 				actionErr := extractActionError(err)
 				if actionErr == nil {
 					code, msg := classifyBackendError(err)
 					actionErr = newActionError(code, OperationView, msg, err)
+				}
+				if cleanupErr != nil {
+					result.Status = ActionUnverified
+					cleanupActionErr := newActionError(ErrorCleanupFailed, "", "pressed input cleanup failed during batch abort", cleanupErr)
+					result.Error = cleanupActionErr
+					result.DurationMillis = time.Since(started).Milliseconds()
+					return result, nil, errors.Join(actionErr, cleanupActionErr)
 				}
 				result.Error = actionErr
 				result.DurationMillis = time.Since(started).Milliseconds()

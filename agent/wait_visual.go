@@ -184,41 +184,69 @@ func (s *Session) beginVisualWait(ctx context.Context, op Operation, region Capt
 	return nil
 }
 
-func (s *Session) captureRegionForVisualWait(ctx context.Context, region CaptureRegion, ring *frameRing) (*capturedFrame, uint64, bool, error) {
+// snapshotRegionForVisualWait reads an in-memory RGBA snapshot from the damage
+// ring without charging observation quota or computing SHA-256 on discarded
+// intermediate frames. If the ring has no matching snapshot, it falls back to
+// a direct quota-bearing driver capture.
+func (s *Session) snapshotRegionForVisualWait(ctx context.Context, region CaptureRegion, ring *frameRing) (*image.RGBA, uint64, bool, error) {
 	if ring != nil {
 		if img, seq, _, _, ok := ring.latestSnapshot(region, time.Time{}); ok {
-			ringBounds := ring.bounds
-			frame, err := s.captureWithResolvedBounds(
-				ctx,
-				region,
-				s.policy.MaxCapturePixels,
-				true,
-				func(context.Context, CaptureRegion) (image.Image, error) {
-					return wrapOwnedCapture(img), nil
-				},
-				&ringBounds,
-			)
-			if err != nil {
-				return nil, 0, false, err
-			}
-			return frame, seq, true, nil
+			return img, seq, true, nil
 		}
 	}
 	frame, err := s.capture(ctx, region, true)
 	if err != nil {
 		return nil, 0, false, err
 	}
-	return frame, ring.currentSeq(), false, nil
+	img, imgErr := frame.buffer.image()
+	_ = frame.buffer.close()
+	if imgErr != nil {
+		return nil, 0, false, imgErr
+	}
+	return img, ring.currentSeq(), false, nil
 }
 
-func (s *Session) commitVisualWaitMatch(
+// commitVisualWaitMatchImage wraps a matched RGBA image (taking ownership so
+// callers must not wipe it after calling), charges observation quota once for
+// ring-sourced matches, stores the retained observation, and emits audit.
+func (s *Session) commitVisualWaitMatchImage(
 	ctx context.Context,
-	waitCtx context.Context,
 	op Operation,
-	frame *capturedFrame,
+	region CaptureRegion,
+	matchedImg *image.RGBA,
+	ring *frameRing,
+	fromRing bool,
 	result *WaitVisualResult,
 ) (WaitVisualResult, error) {
-	diagnostics, diagnosticsErr := s.runtimeDiagnostics(waitCtx)
+	var (
+		frame *capturedFrame
+		err   error
+	)
+	if fromRing && ring != nil {
+		ringBounds := ring.bounds
+		frame, err = s.captureWithResolvedBounds(
+			ctx,
+			region,
+			s.policy.MaxCapturePixels,
+			true,
+			func(context.Context, CaptureRegion) (image.Image, error) {
+				return wrapOwnedCapture(matchedImg), nil
+			},
+			&ringBounds,
+		)
+	} else {
+		// Direct capture already charged observation quota when fetched;
+		// adopt the owned RGBA buffer without double-charging.
+		frame, _, err = newCaptureObservationWithOwnership(region, wrapOwnedCapture(matchedImg), s.policy.MaxCapturePixels)
+		if err != nil {
+			clear(matchedImg.Pix)
+		}
+	}
+	if err != nil {
+		err = s.normalizeConditionError(op, err)
+		return *result, s.finishConditionFailure(ctx, op, result.ConditionID, "", result.Status, result.Attempts, err)
+	}
+	diagnostics, diagnosticsErr := s.runtimeDiagnostics(ctx)
 	if diagnosticsErr != nil {
 		_ = frame.buffer.close()
 		diagnosticsErr = s.normalizeConditionError(op, diagnosticsErr)
@@ -235,23 +263,43 @@ func (s *Session) commitVisualWaitMatch(
 	return *result, nil
 }
 
+func (s *Session) classifyVisualWaitError(callerCtx context.Context, op Operation, err error, deadlineMsg string) error {
+	if s.ctx.Err() != nil {
+		return s.normalizeConditionError(op, err)
+	}
+	if callerCtx.Err() != nil {
+		return conditionOperationError(op, observationContextError(callerCtx))
+	}
+	if errors.Is(err, ErrInterrupted) {
+		return conditionError(ErrorInterrupted, op, "agent operation interrupted", err)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return conditionError(ErrorConditionNotMet, op, deadlineMsg, ErrConditionNotMet)
+	}
+	return s.normalizeConditionError(op, err)
+}
+
 func (s *Session) waitChangeWithActionGateHeld(
 	ctx context.Context,
 	request WaitChangeRequest,
-	result WaitVisualResult,
+	initial WaitVisualResult,
 	startGen uint64,
 	interruptCh <-chan struct{},
-) (WaitVisualResult, error) {
+) (out WaitVisualResult, retErr error) {
+	out = initial
 	started := s.now()
 	defer func() {
-		result.ElapsedMillis = max(int64(0), s.now().Sub(started).Milliseconds())
+		out.ElapsedMillis = max(int64(0), s.now().Sub(started).Milliseconds())
 	}()
 
-	if err := s.checkInterrupted(startGen); err != nil {
-		return result, conditionError(ErrorInterrupted, OperationWaitChange, "agent operation interrupted", err)
+	if s.ctx.Err() != nil {
+		return out, conditionOperationError(OperationWaitChange, s.ensureOpen())
 	}
-	if err := s.beginVisualWait(ctx, OperationWaitChange, request.Region, request.Confirmed, result.ConditionID); err != nil {
-		return result, err
+	if err := s.checkInterrupted(startGen); err != nil {
+		return out, conditionError(ErrorInterrupted, OperationWaitChange, "agent operation interrupted", err)
+	}
+	if err := s.beginVisualWait(ctx, OperationWaitChange, request.Region, request.Confirmed, out.ConditionID); err != nil {
+		return out, err
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, s.effectiveWaitTimeout(request.TimeoutMillis))
@@ -262,7 +310,7 @@ func (s *Session) waitChangeWithActionGateHeld(
 	}()
 
 	ring := s.ensureDamageRing(waitCtx, request.Region.DisplayID)
-	result.UsedDamageRing = ring != nil
+	out.UsedDamageRing = ring != nil
 
 	var (
 		baseline *image.RGBA
@@ -279,66 +327,54 @@ func (s *Session) waitChangeWithActionGateHeld(
 		rec, ok := s.observation(request.BaselineObservationID)
 		if !ok || !rec.hasCapture || rec.region != request.Region {
 			err := conditionError(ErrorStaleTarget, OperationWaitChange, "baseline observation is unavailable or mismatched", ErrStaleTarget)
-			return result, s.finishConditionFailure(ctx, OperationWaitChange, result.ConditionID, "", result.Status, 0, err)
+			return out, s.finishConditionFailure(ctx, OperationWaitChange, out.ConditionID, "", out.Status, 0, err)
 		}
 		img, err := rec.capture.image()
 		if err != nil {
 			err = conditionError(ErrorStaleTarget, OperationWaitChange, "baseline observation is closed", ErrStaleTarget)
-			return result, s.finishConditionFailure(ctx, OperationWaitChange, result.ConditionID, "", result.Status, 0, err)
+			return out, s.finishConditionFailure(ctx, OperationWaitChange, out.ConditionID, "", out.Status, 0, err)
 		}
 		baseline = img
 		lastSeq = 0
 	} else {
-		baseFrame, seq, _, err := s.captureRegionForVisualWait(waitCtx, request.Region, ring)
+		baseImg, seq, _, err := s.snapshotRegionForVisualWait(waitCtx, request.Region, ring)
 		if err != nil {
 			err = s.normalizeConditionError(OperationWaitChange, err)
-			return result, s.finishConditionFailure(ctx, OperationWaitChange, result.ConditionID, "", result.Status, 0, err)
+			return out, s.finishConditionFailure(ctx, OperationWaitChange, out.ConditionID, "", out.Status, 0, err)
 		}
-		img, imgErr := baseFrame.buffer.image()
-		_ = baseFrame.buffer.close()
-		if imgErr != nil {
-			imgErr = s.normalizeConditionError(OperationWaitChange, imgErr)
-			return result, s.finishConditionFailure(ctx, OperationWaitChange, result.ConditionID, "", result.Status, 0, imgErr)
-		}
-		baseline = img
+		baseline = baseImg
 		lastSeq = seq
 	}
 
 	if ring != nil {
 		// If an explicit baseline was supplied and the ring already holds a
-		// newer frame, test it immediately before blocking for damage.
+		// frame, test it immediately before blocking for damage.
 		if request.BaselineObservationID != "" {
-			if frame, seq, fromRing, err := s.captureRegionForVisualWait(waitCtx, request.Region, ring); err == nil && fromRing {
-				result.Attempts++
+			if img, seq, _, _, ok := ring.latestSnapshot(request.Region, time.Time{}); ok {
+				out.Attempts++
 				lastSeq = seq
-				diff := rgbaDiffFraction(baseline, frame.buffer.pixels)
-				result.Diff = diff
+				diff := rgbaDiffFraction(baseline, img)
+				out.Diff = diff
 				if changeThresholdMet(diff, request.MinDiff) {
-					return s.commitVisualWaitMatch(ctx, waitCtx, OperationWaitChange, frame, &result)
+					return s.commitVisualWaitMatchImage(ctx, OperationWaitChange, request.Region, img, ring, true, &out)
 				}
-				_ = frame.buffer.close()
-			} else if frame != nil {
-				_ = frame.buffer.close()
+				clear(img.Pix)
 			}
 		}
 
 		for {
+			if s.ctx.Err() != nil {
+				err := s.normalizeConditionError(OperationWaitChange, ErrSessionClosed)
+				return out, s.finishConditionFailure(ctx, OperationWaitChange, out.ConditionID, "", out.Status, out.Attempts, err)
+			}
 			if err := s.checkInterrupted(startGen); err != nil {
 				err = conditionError(ErrorInterrupted, OperationWaitChange, "agent operation interrupted", err)
-				return result, s.finishConditionFailure(ctx, OperationWaitChange, result.ConditionID, "", result.Status, result.Attempts, err)
+				return out, s.finishConditionFailure(ctx, OperationWaitChange, out.ConditionID, "", out.Status, out.Attempts, err)
 			}
 			nextSeq, damage, fullFrame, ok, err := ring.waitNext(waitCtx, lastSeq, interruptCh)
 			if err != nil {
-				if errors.Is(err, ErrInterrupted) {
-					err = conditionError(ErrorInterrupted, OperationWaitChange, "agent operation interrupted", err)
-					return result, s.finishConditionFailure(ctx, OperationWaitChange, result.ConditionID, "", result.Status, result.Attempts, err)
-				}
-				if errors.Is(err, context.DeadlineExceeded) {
-					err = conditionError(ErrorConditionNotMet, OperationWaitChange, "region did not change before deadline", ErrConditionNotMet)
-					return result, s.finishConditionFailure(ctx, OperationWaitChange, result.ConditionID, "", result.Status, result.Attempts, err)
-				}
-				err = s.normalizeConditionError(OperationWaitChange, err)
-				return result, s.finishConditionFailure(ctx, OperationWaitChange, result.ConditionID, "", result.Status, result.Attempts, err)
+				err = s.classifyVisualWaitError(ctx, OperationWaitChange, err, "region did not change before deadline")
+				return out, s.finishConditionFailure(ctx, OperationWaitChange, out.ConditionID, "", out.Status, out.Attempts, err)
 			}
 			if !ok {
 				break
@@ -347,57 +383,67 @@ func (s *Session) waitChangeWithActionGateHeld(
 			if !ring.damageIntersectsRegion(damage, fullFrame, request.Region) {
 				continue
 			}
-			frame, _, _, capErr := s.captureRegionForVisualWait(waitCtx, request.Region, ring)
+			img, _, fromRing, capErr := s.snapshotRegionForVisualWait(waitCtx, request.Region, ring)
 			if capErr != nil {
 				capErr = s.normalizeConditionError(OperationWaitChange, capErr)
-				return result, s.finishConditionFailure(ctx, OperationWaitChange, result.ConditionID, "", result.Status, result.Attempts, capErr)
+				return out, s.finishConditionFailure(ctx, OperationWaitChange, out.ConditionID, "", out.Status, out.Attempts, capErr)
 			}
-			result.Attempts++
-			diff := rgbaDiffFraction(baseline, frame.buffer.pixels)
-			result.Diff = diff
+			out.Attempts++
+			diff := rgbaDiffFraction(baseline, img)
+			out.Diff = diff
 			if changeThresholdMet(diff, request.MinDiff) {
-				return s.commitVisualWaitMatch(ctx, waitCtx, OperationWaitChange, frame, &result)
+				return s.commitVisualWaitMatchImage(ctx, OperationWaitChange, request.Region, img, ring, fromRing, &out)
 			}
-			_ = frame.buffer.close()
+			clear(img.Pix)
 		}
 	}
 
 	// Bounded polling fallback when damage ring is unavailable or closed.
 	for attempt := uint32(1); attempt <= s.policy.WaitAttempts; attempt++ {
+		if s.ctx.Err() != nil {
+			err := s.normalizeConditionError(OperationWaitChange, ErrSessionClosed)
+			return out, s.finishConditionFailure(ctx, OperationWaitChange, out.ConditionID, "", out.Status, out.Attempts, err)
+		}
 		if err := s.checkInterrupted(startGen); err != nil {
 			err = conditionError(ErrorInterrupted, OperationWaitChange, "agent operation interrupted", err)
-			return result, s.finishConditionFailure(ctx, OperationWaitChange, result.ConditionID, "", result.Status, result.Attempts, err)
+			return out, s.finishConditionFailure(ctx, OperationWaitChange, out.ConditionID, "", out.Status, out.Attempts, err)
 		}
 		if attempt > 1 || request.BaselineObservationID == "" {
 			if err := s.waitInterruptible(waitCtx, time.Duration(s.policy.WaitIntervalMillis)*time.Millisecond, startGen, interruptCh); err != nil {
-				if errors.Is(err, ErrInterrupted) {
-					err = conditionError(ErrorInterrupted, OperationWaitChange, "agent operation interrupted", err)
-					return result, s.finishConditionFailure(ctx, OperationWaitChange, result.ConditionID, "", result.Status, result.Attempts, err)
-				}
-				if errors.Is(err, context.DeadlineExceeded) {
-					err = conditionError(ErrorConditionNotMet, OperationWaitChange, "region did not change before deadline", ErrConditionNotMet)
-					return result, s.finishConditionFailure(ctx, OperationWaitChange, result.ConditionID, "", result.Status, result.Attempts, err)
-				}
-				err = s.normalizeConditionError(OperationWaitChange, err)
-				return result, s.finishConditionFailure(ctx, OperationWaitChange, result.ConditionID, "", result.Status, result.Attempts, err)
+				err = s.classifyVisualWaitError(ctx, OperationWaitChange, err, "region did not change before deadline")
+				return out, s.finishConditionFailure(ctx, OperationWaitChange, out.ConditionID, "", out.Status, out.Attempts, err)
 			}
 		}
 		frame, err := s.capture(waitCtx, request.Region, true)
 		if err != nil {
 			err = s.normalizeConditionError(OperationWaitChange, err)
-			return result, s.finishConditionFailure(ctx, OperationWaitChange, result.ConditionID, "", result.Status, result.Attempts, err)
+			return out, s.finishConditionFailure(ctx, OperationWaitChange, out.ConditionID, "", out.Status, out.Attempts, err)
 		}
-		result.Attempts++
+		out.Attempts++
 		diff := rgbaDiffFraction(baseline, frame.buffer.pixels)
-		result.Diff = diff
+		out.Diff = diff
 		if changeThresholdMet(diff, request.MinDiff) {
-			return s.commitVisualWaitMatch(ctx, waitCtx, OperationWaitChange, frame, &result)
+			diagnostics, diagnosticsErr := s.runtimeDiagnostics(ctx)
+			if diagnosticsErr != nil {
+				_ = frame.buffer.close()
+				diagnosticsErr = s.normalizeConditionError(OperationWaitChange, diagnosticsErr)
+				return out, s.finishConditionFailure(ctx, OperationWaitChange, out.ConditionID, "", out.Status, out.Attempts, diagnosticsErr)
+			}
+			observation := observationFromFrame(frame, diagnostics, OperationObserve)
+			s.storeObservation(observation)
+			out.Status = ConditionMatched
+			out.Matched = true
+			out.ObservationID = observation.ObservationID
+			if auditErr := s.emitConditionAudit(ctx, AuditConditionFinished, OperationWaitChange, out.ConditionID, observation.ObservationID, out.Status, out.Attempts, ""); auditErr != nil {
+				return out, conditionError(ErrorAuditDelivery, OperationWaitChange, "visual wait completed but audit delivery failed", auditErr)
+			}
+			return out, nil
 		}
 		_ = frame.buffer.close()
 	}
 
 	err := conditionError(ErrorConditionNotMet, OperationWaitChange, "region did not change within bounded attempts", ErrConditionNotMet)
-	return result, s.finishConditionFailure(ctx, OperationWaitChange, result.ConditionID, "", result.Status, result.Attempts, err)
+	return out, s.finishConditionFailure(ctx, OperationWaitChange, out.ConditionID, "", out.Status, out.Attempts, err)
 }
 
 // WaitStable waits until pixels in request.Region remain within
@@ -426,26 +472,30 @@ func (s *Session) WaitStable(ctx context.Context, request WaitStableRequest) (Wa
 func (s *Session) waitStableWithActionGateHeld(
 	ctx context.Context,
 	request WaitStableRequest,
-	result WaitVisualResult,
+	initial WaitVisualResult,
 	startGen uint64,
 	interruptCh <-chan struct{},
-) (WaitVisualResult, error) {
+) (out WaitVisualResult, retErr error) {
+	out = initial
 	started := s.now()
 	defer func() {
-		result.ElapsedMillis = max(int64(0), s.now().Sub(started).Milliseconds())
+		out.ElapsedMillis = max(int64(0), s.now().Sub(started).Milliseconds())
 	}()
 
-	if err := s.checkInterrupted(startGen); err != nil {
-		return result, conditionError(ErrorInterrupted, OperationWaitStable, "agent operation interrupted", err)
+	if s.ctx.Err() != nil {
+		return out, conditionOperationError(OperationWaitStable, s.ensureOpen())
 	}
-	if err := s.beginVisualWait(ctx, OperationWaitStable, request.Region, request.Confirmed, result.ConditionID); err != nil {
-		return result, err
+	if err := s.checkInterrupted(startGen); err != nil {
+		return out, conditionError(ErrorInterrupted, OperationWaitStable, "agent operation interrupted", err)
+	}
+	if err := s.beginVisualWait(ctx, OperationWaitStable, request.Region, request.Confirmed, out.ConditionID); err != nil {
+		return out, err
 	}
 	timeout := s.effectiveWaitTimeout(request.TimeoutMillis)
 	stableDur := time.Duration(request.StableMillis) * time.Millisecond
 	if stableDur > timeout {
 		err := conditionError(ErrorPolicyDenied, OperationWaitStable, "stable_ms exceeds wait timeout policy", ErrPolicyDenied)
-		return result, s.finishConditionFailure(ctx, OperationWaitStable, result.ConditionID, "", result.Status, 0, err)
+		return out, s.finishConditionFailure(ctx, OperationWaitStable, out.ConditionID, "", out.Status, 0, err)
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -456,32 +506,37 @@ func (s *Session) waitStableWithActionGateHeld(
 	}()
 
 	ring := s.ensureDamageRing(waitCtx, request.Region.DisplayID)
-	result.UsedDamageRing = ring != nil
+	out.UsedDamageRing = ring != nil
 
-	refFrame, lastSeq, _, err := s.captureRegionForVisualWait(waitCtx, request.Region, ring)
+	refImg, lastSeq, refFromRing, err := s.snapshotRegionForVisualWait(waitCtx, request.Region, ring)
 	if err != nil {
 		err = s.normalizeConditionError(OperationWaitStable, err)
-		return result, s.finishConditionFailure(ctx, OperationWaitStable, result.ConditionID, "", result.Status, 0, err)
+		return out, s.finishConditionFailure(ctx, OperationWaitStable, out.ConditionID, "", out.Status, 0, err)
 	}
 	refOwned := true
 	defer func() {
-		if refOwned && refFrame != nil {
-			_ = refFrame.buffer.close()
+		if refOwned && refImg != nil {
+			clear(refImg.Pix)
+			refImg = nil
 		}
 	}()
-	result.Attempts = 1
+	out.Attempts = 1
 	stableSince := s.now()
 
 	if ring != nil {
 		for {
+			if s.ctx.Err() != nil {
+				err := s.normalizeConditionError(OperationWaitStable, ErrSessionClosed)
+				return out, s.finishConditionFailure(ctx, OperationWaitStable, out.ConditionID, "", out.Status, out.Attempts, err)
+			}
 			if err := s.checkInterrupted(startGen); err != nil {
 				err = conditionError(ErrorInterrupted, OperationWaitStable, "agent operation interrupted", err)
-				return result, s.finishConditionFailure(ctx, OperationWaitStable, result.ConditionID, "", result.Status, result.Attempts, err)
+				return out, s.finishConditionFailure(ctx, OperationWaitStable, out.ConditionID, "", out.Status, out.Attempts, err)
 			}
 			elapsed := s.now().Sub(stableSince)
 			if elapsed >= stableDur {
 				refOwned = false
-				return s.commitVisualWaitMatch(ctx, waitCtx, OperationWaitStable, refFrame, &result)
+				return s.commitVisualWaitMatchImage(ctx, OperationWaitStable, request.Region, refImg, ring, refFromRing, &out)
 			}
 			remaining := stableDur - elapsed
 			stepCtx, stepCancel := context.WithTimeout(waitCtx, remaining)
@@ -489,22 +544,24 @@ func (s *Session) waitStableWithActionGateHeld(
 			stepCancel()
 
 			if waitErr != nil {
+				if s.ctx.Err() != nil {
+					err := s.normalizeConditionError(OperationWaitStable, waitErr)
+					return out, s.finishConditionFailure(ctx, OperationWaitStable, out.ConditionID, "", out.Status, out.Attempts, err)
+				}
 				if errors.Is(waitErr, ErrInterrupted) {
 					err := conditionError(ErrorInterrupted, OperationWaitStable, "agent operation interrupted", waitErr)
-					return result, s.finishConditionFailure(ctx, OperationWaitStable, result.ConditionID, "", result.Status, result.Attempts, err)
+					return out, s.finishConditionFailure(ctx, OperationWaitStable, out.ConditionID, "", out.Status, out.Attempts, err)
 				}
-				// If our step stability timer expired while overall waitCtx is
-				// still live, no qualifying change occurred for StableMillis!
-				if errors.Is(waitErr, context.DeadlineExceeded) && waitCtx.Err() == nil {
+				// If the stability duration elapsed (including the boundary
+				// case where StableMillis == TimeoutMillis) and caller ctx is
+				// still open, the region was stable for the full StableMillis.
+				if errors.Is(waitErr, context.DeadlineExceeded) && ctx.Err() == nil &&
+					(waitCtx.Err() == nil || s.now().Sub(stableSince) >= stableDur) {
 					refOwned = false
-					return s.commitVisualWaitMatch(ctx, waitCtx, OperationWaitStable, refFrame, &result)
+					return s.commitVisualWaitMatchImage(ctx, OperationWaitStable, request.Region, refImg, ring, refFromRing, &out)
 				}
-				if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
-					err := conditionError(ErrorConditionNotMet, OperationWaitStable, "region did not stabilize before deadline", ErrConditionNotMet)
-					return result, s.finishConditionFailure(ctx, OperationWaitStable, result.ConditionID, "", result.Status, result.Attempts, err)
-				}
-				err := s.normalizeConditionError(OperationWaitStable, waitErr)
-				return result, s.finishConditionFailure(ctx, OperationWaitStable, result.ConditionID, "", result.Status, result.Attempts, err)
+				err := s.classifyVisualWaitError(ctx, OperationWaitStable, waitErr, "region did not stabilize before deadline")
+				return out, s.finishConditionFailure(ctx, OperationWaitStable, out.ConditionID, "", out.Status, out.Attempts, err)
 			}
 			if !ok {
 				break
@@ -513,20 +570,21 @@ func (s *Session) waitStableWithActionGateHeld(
 			if !ring.damageIntersectsRegion(damage, fullFrame, request.Region) {
 				continue
 			}
-			nextFrame, _, _, capErr := s.captureRegionForVisualWait(waitCtx, request.Region, ring)
+			nextImg, _, nextFromRing, capErr := s.snapshotRegionForVisualWait(waitCtx, request.Region, ring)
 			if capErr != nil {
 				capErr = s.normalizeConditionError(OperationWaitStable, capErr)
-				return result, s.finishConditionFailure(ctx, OperationWaitStable, result.ConditionID, "", result.Status, result.Attempts, capErr)
+				return out, s.finishConditionFailure(ctx, OperationWaitStable, out.ConditionID, "", out.Status, out.Attempts, capErr)
 			}
-			result.Attempts++
-			diff := rgbaDiffFraction(refFrame.buffer.pixels, nextFrame.buffer.pixels)
-			result.Diff = diff
+			out.Attempts++
+			diff := rgbaDiffFraction(refImg, nextImg)
+			out.Diff = diff
 			if diff > request.NoiseFloor {
-				_ = refFrame.buffer.close()
-				refFrame = nextFrame
+				clear(refImg.Pix)
+				refImg = nextImg
+				refFromRing = nextFromRing
 				stableSince = s.now()
 			} else {
-				_ = nextFrame.buffer.close()
+				clear(nextImg.Pix)
 			}
 		}
 	}
@@ -536,50 +594,76 @@ func (s *Session) waitStableWithActionGateHeld(
 	if pollInterval <= 0 || pollInterval > stableDur {
 		pollInterval = max(time.Millisecond, stableDur/2)
 	}
-	for attempt := uint32(1); attempt < s.policy.WaitAttempts; attempt++ {
+	for attempt := uint32(1); attempt <= s.policy.WaitAttempts; attempt++ {
+		if s.ctx.Err() != nil {
+			err := s.normalizeConditionError(OperationWaitStable, ErrSessionClosed)
+			return out, s.finishConditionFailure(ctx, OperationWaitStable, out.ConditionID, "", out.Status, out.Attempts, err)
+		}
 		if err := s.checkInterrupted(startGen); err != nil {
 			err = conditionError(ErrorInterrupted, OperationWaitStable, "agent operation interrupted", err)
-			return result, s.finishConditionFailure(ctx, OperationWaitStable, result.ConditionID, "", result.Status, result.Attempts, err)
+			return out, s.finishConditionFailure(ctx, OperationWaitStable, out.ConditionID, "", out.Status, out.Attempts, err)
 		}
 		elapsed := s.now().Sub(stableSince)
 		if elapsed >= stableDur {
 			refOwned = false
-			return s.commitVisualWaitMatch(ctx, waitCtx, OperationWaitStable, refFrame, &result)
+			return s.commitVisualWaitMatchImage(ctx, OperationWaitStable, request.Region, refImg, ring, refFromRing, &out)
 		}
 		sleepDur := min(pollInterval, stableDur-elapsed)
 		if err := s.waitInterruptible(waitCtx, sleepDur, startGen, interruptCh); err != nil {
-			if errors.Is(err, ErrInterrupted) {
-				err = conditionError(ErrorInterrupted, OperationWaitStable, "agent operation interrupted", err)
-				return result, s.finishConditionFailure(ctx, OperationWaitStable, result.ConditionID, "", result.Status, result.Attempts, err)
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && s.ctx.Err() == nil &&
+				s.now().Sub(stableSince) >= stableDur {
+				// Boundary case StableMillis == TimeoutMillis: perform one final
+				// capture under caller ctx to confirm pixels stayed unchanged.
+			} else {
+				err = s.classifyVisualWaitError(ctx, OperationWaitStable, err, "region did not stabilize before deadline")
+				return out, s.finishConditionFailure(ctx, OperationWaitStable, out.ConditionID, "", out.Status, out.Attempts, err)
 			}
-			if errors.Is(err, context.DeadlineExceeded) {
-				err = conditionError(ErrorConditionNotMet, OperationWaitStable, "region did not stabilize before deadline", ErrConditionNotMet)
-				return result, s.finishConditionFailure(ctx, OperationWaitStable, result.ConditionID, "", result.Status, result.Attempts, err)
-			}
-			err = s.normalizeConditionError(OperationWaitStable, err)
-			return result, s.finishConditionFailure(ctx, OperationWaitStable, result.ConditionID, "", result.Status, result.Attempts, err)
 		}
-		nextFrame, capErr := s.capture(waitCtx, request.Region, true)
+		captureCtx := waitCtx
+		if waitCtx.Err() != nil && ctx.Err() == nil && s.ctx.Err() == nil && s.now().Sub(stableSince) >= stableDur {
+			captureCtx = ctx
+		}
+		nextFrame, capErr := s.capture(captureCtx, request.Region, true)
 		if capErr != nil {
 			capErr = s.normalizeConditionError(OperationWaitStable, capErr)
-			return result, s.finishConditionFailure(ctx, OperationWaitStable, result.ConditionID, "", result.Status, result.Attempts, capErr)
+			return out, s.finishConditionFailure(ctx, OperationWaitStable, out.ConditionID, "", out.Status, out.Attempts, capErr)
 		}
-		result.Attempts++
-		diff := rgbaDiffFraction(refFrame.buffer.pixels, nextFrame.buffer.pixels)
-		result.Diff = diff
+		out.Attempts++
+		diff := rgbaDiffFraction(refImg, nextFrame.buffer.pixels)
+		out.Diff = diff
 		if diff > request.NoiseFloor {
-			_ = refFrame.buffer.close()
-			refFrame = nextFrame
+			nextImg, imgErr := nextFrame.buffer.image()
+			_ = nextFrame.buffer.close()
+			if imgErr != nil {
+				imgErr = s.normalizeConditionError(OperationWaitStable, imgErr)
+				return out, s.finishConditionFailure(ctx, OperationWaitStable, out.ConditionID, "", out.Status, out.Attempts, imgErr)
+			}
+			clear(refImg.Pix)
+			refImg = nextImg
+			refFromRing = false
 			stableSince = s.now()
 		} else {
-			_ = nextFrame.buffer.close()
 			if s.now().Sub(stableSince) >= stableDur {
-				refOwned = false
-				return s.commitVisualWaitMatch(ctx, waitCtx, OperationWaitStable, refFrame, &result)
+				diagnostics, diagnosticsErr := s.runtimeDiagnostics(ctx)
+				if diagnosticsErr != nil {
+					_ = nextFrame.buffer.close()
+					diagnosticsErr = s.normalizeConditionError(OperationWaitStable, diagnosticsErr)
+					return out, s.finishConditionFailure(ctx, OperationWaitStable, out.ConditionID, "", out.Status, out.Attempts, diagnosticsErr)
+				}
+				observation := observationFromFrame(nextFrame, diagnostics, OperationObserve)
+				s.storeObservation(observation)
+				out.Status = ConditionMatched
+				out.Matched = true
+				out.ObservationID = observation.ObservationID
+				if auditErr := s.emitConditionAudit(ctx, AuditConditionFinished, OperationWaitStable, out.ConditionID, observation.ObservationID, out.Status, out.Attempts, ""); auditErr != nil {
+					return out, conditionError(ErrorAuditDelivery, OperationWaitStable, "visual wait completed but audit delivery failed", auditErr)
+				}
+				return out, nil
 			}
+			_ = nextFrame.buffer.close()
 		}
 	}
 
 	err = conditionError(ErrorConditionNotMet, OperationWaitStable, "region did not stabilize within bounded attempts", ErrConditionNotMet)
-	return result, s.finishConditionFailure(ctx, OperationWaitStable, result.ConditionID, "", result.Status, result.Attempts, err)
+	return out, s.finishConditionFailure(ctx, OperationWaitStable, out.ConditionID, "", out.Status, out.Attempts, err)
 }

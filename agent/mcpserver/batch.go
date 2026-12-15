@@ -125,14 +125,26 @@ func (s *Server) batch(ctx context.Context, _ *mcp.CallToolRequest, input BatchI
 		if tracker, ok := ctx.Value(pendingImageTrackerKey{}).(*pendingImageTracker); ok {
 			tracker.add(imageContent)
 		}
+		releaseTrailingViewObs := func() {
+			if releaser, ok := session.(ObservationReleaseSession); ok && !view.Metadata.Unchanged {
+				_ = releaser.ReleaseObservation(view.Metadata.ObservationID)
+			}
+		}
 		if err := imageContent.take(view); err != nil {
 			imageContent.clear()
+			releaseTrailingViewObs()
 			return errorResult(), BatchOutput{Result: &res, Error: safeToolError(err)}, nil
+		}
+		if ctx.Err() != nil {
+			imageContent.clear()
+			releaseTrailingViewObs()
+			return errorResult(), BatchOutput{Result: &res, Error: safeToolError(ctx.Err())}, nil
 		}
 		output := BatchOutput{Result: &res}
 		summary, err := json.Marshal(output)
 		if err != nil {
 			imageContent.clear()
+			releaseTrailingViewObs()
 			return errorResult(), BatchOutput{Error: safeToolError(errors.New("marshal batch summary"))}, nil
 		}
 		return &mcp.CallToolResult{
@@ -140,8 +152,7 @@ func (s *Server) batch(ctx context.Context, _ *mcp.CallToolRequest, input BatchI
 				&mcp.TextContent{Text: string(summary)},
 				imageContent,
 			},
-			StructuredContent: json.RawMessage(summary),
-		}, BatchOutput{}, nil
+		}, output, nil
 	default:
 		return errorResult(), BatchOutput{Error: &ToolError{
 			Code:    agent.ErrorInvalidInput,
