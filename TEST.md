@@ -118,6 +118,22 @@ go run ./internal/cmd/apicompat \
   -variant darwin-nocgo-amd64
 ```
 
+### Project Bishop Low-Latency Telemetry & MCP E2E
+
+Run the isolated concurrency stress suite, latency benchmarks, live headless
+Sway (`HEADLESS-1`, `DISPLAY` unset) E2E, and live Xvfb (`WAYLAND_DISPLAY`
+unset) E2E with:
+
+```bash
+bash scripts/run-bishop-e2e.sh
+```
+
+Targeted mock-compositor Wayland `copy_with_damage` stream verification:
+
+```bash
+go test -race -tags "wayland test" ./screen -run '^TestScreencopy' -v
+```
+
 The OCR CI job separately checks `linux-cgo-ocr` after installing Tesseract
 and Leptonica development files. The protected native macOS and Windows
 default-build jobs separately check `darwin-cgo` and `windows-cgo` on matching

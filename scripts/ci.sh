@@ -18,6 +18,7 @@ test -z "$(git status --porcelain --untracked-files=all)"
 source_contracts)
 mkdir -m 700 -p "$XDG_RUNTIME_DIR"
 python3 -B -m unittest discover -s scripts/ci -p test_github_native.py
+bash -n skills/robotgo-sandbox/scripts/robotgo-sandbox skills/robotgo-sandbox/scripts/robotgo-mcp-sandbox scripts/run-bishop-e2e.sh
 go mod verify
 actionlint
 go run ./internal/cmd/supportmatrix
@@ -55,6 +56,8 @@ race)
 mkdir -m 700 -p "$XDG_RUNTIME_DIR"
 go test -race ./...
 go test -race -count=20 -timeout=2m ./internal/x11input
+go test -race -count=5 -timeout=2m ./agent -run '^TestBishopRaceStress$'
+go test -race -tags "wayland test" ./screen -run '^TestScreencopyCopyWithDamageStream$'
   ;;
 sanitizer)
 mkdir -m 700 -p "$XDG_RUNTIME_DIR"
@@ -340,6 +343,8 @@ xvfb-run -a \
       echo "display-aware default probe unexpectedly skipped" >&2
       exit 1
     fi
+    ROBOTGO_REQUIRE_BISHOP_X11_E2E=1 go test -race -tags x11integration \
+      -run "^TestBishopX11LiveE2E$" -count=1 -timeout=45s -v ./agent
   '
 test -z "$(git status --porcelain --untracked-files=all)"
 cleanup

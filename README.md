@@ -1337,17 +1337,42 @@ go run ./examples/agent_conditions -allow-capture -mode wait \
 ### Local MCP adapter for agents
 
 `robotgo-mcp` exposes the policy-gated session to a local MCP client over
-stdio. Its default surface has eleven focused tools: `robotgo_capabilities`,
+stdio by default. Its default surface covers `robotgo_capabilities`,
 `robotgo_observe`, `robotgo_inspect_ui`, `robotgo_resolve_ui`,
 `robotgo_plan_flow`, `robotgo_element_act`, `robotgo_find`, `robotgo_wait`,
-`robotgo_release_observation`, `robotgo_act`, and `robotgo_close`.
-`robotgo_view`, `robotgo_ocr`, and `robotgo_detect_elements` are registered
-only with the separate `-allow-image-content` startup grant. With no policy
-flag they remain
+`robotgo_wait_change`, `robotgo_wait_stable`, `robotgo_release_observation`,
+`robotgo_act`, `robotgo_batch`, `robotgo_interrupt`, and `robotgo_close`.
+`robotgo_view`, `robotgo_ocr`, `robotgo_detect_elements`, and
+`robotgo_judge_visual` are registered only with the separate
+`-allow-image-content` startup grant (and `robotgo_judge_visual` further
+requires an explicit `VisualJudgmentProvider` such as `-visual-provider=typesafe`,
+remaining zero-network by default). With no policy flag they remain
 diagnostics-only: semantic inspection, capture, image content, visual queries,
-display access, and desktop mutation are denied. `robotgo_act` is also dry-run
-by default, so actual input needs both an explicit policy and
-`mode: "execute"`; normal session confirmation rules still apply.
+display access, and desktop mutation are denied. `robotgo_act` and
+`robotgo_batch` are also dry-run by default, so actual input needs both an
+explicit policy and `mode: "execute"`; normal session confirmation rules still
+apply.
+
+Opt-in persistent local transports are also available without weakening
+fail-closed defaults:
+- `-transport=unix -unix-socket=/path/to/robotgo.sock` binds a private mode-`0600`
+  Unix domain socket inside an owned mode-`0700` directory and keeps the warm
+  agent session across sequential client reconnects.
+- `-transport=http -http-listen=127.0.0.1:<port>` exposes authenticated
+  loopback Streamable HTTP (`/mcp`, `/healthz`) with mandatory constant-time
+  bearer token authentication (`-http-token-env`, mode-`0600`
+  `-http-token-file`, or `-http-token-fd`), strict `Origin` rejection, and
+  loopback `Host` validation. Adding `-enable-frame-stream` (requires
+  `-allow-image-content` and `desktop.view`) also exposes authenticated
+  damage-throttled JPEG frame endpoints (`/v1/frame`, `/v1/frames` SSE).
+
+On Wayland, policies can set `"enable_damage_ring": true` (with
+`damage_ring_slots` 2..4 and an allow-listed `damage_ring_display_id`) to keep
+a zeroed double/triple ring buffer fed by `zwlr_screencopy_frame_v1.copy_with_damage`
+for sub-5ms `desktop.view` reads and event-driven `desktop.wait-change` /
+`desktop.wait-stable` waits. `desktop.view` also supports `"format": "jpeg"`,
+area downsampling, `"if_changed_since"` + `"diff_threshold"` skip checks, and
+`"require_fresh_after_action": true`.
 
 Run it directly from the repository:
 
