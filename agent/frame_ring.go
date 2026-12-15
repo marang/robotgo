@@ -164,33 +164,43 @@ func (r *frameRing) produce() {
 }
 
 func (r *frameRing) commit(frame damageFrame) {
-	if frame.image != nil && len(r.redactionMasks) > 0 &&
-		frame.image.Bounds().Dx() == r.bounds.width &&
-		frame.image.Bounds().Dy() == r.bounds.height {
-		displayRegion := CaptureRegion{
-			X: r.bounds.x, Y: r.bounds.y,
-			Width: r.bounds.width, Height: r.bounds.height,
-			DisplayID: r.displayID,
-		}
-		for _, mask := range r.redactionMasks {
-			intersection, ok := intersectCaptureRegions(displayRegion, mask)
-			if !ok {
-				continue
+	var bufW, bufH int
+	if frame.image != nil {
+		bufW = frame.image.Bounds().Dx()
+		bufH = frame.image.Bounds().Dy()
+		// Immediately zero and drop frames whose physical dimensions do not
+		// match the logical display bounds (e.g. HiDPI scale > 1 or dynamic
+		// output resize) so unredacted pixels are never retained in ring slots
+		// while still preserving damage wakeups for direct Capture fallback.
+		if bufW != r.bounds.width || bufH != r.bounds.height {
+			clear(frame.image.Pix)
+			frame.image = nil
+		} else if len(r.redactionMasks) > 0 {
+			displayRegion := CaptureRegion{
+				X: r.bounds.x, Y: r.bounds.y,
+				Width: r.bounds.width, Height: r.bounds.height,
+				DisplayID: r.displayID,
 			}
-			rect := image.Rect(
-				intersection.X-r.bounds.x,
-				intersection.Y-r.bounds.y,
-				intersection.X-r.bounds.x+intersection.Width,
-				intersection.Y-r.bounds.y+intersection.Height,
-			).Intersect(frame.image.Bounds())
-			for y := rect.Min.Y; y < rect.Max.Y; y++ {
-				rowOff := y*frame.image.Stride + rect.Min.X*4
-				for x := rect.Min.X; x < rect.Max.X; x++ {
-					frame.image.Pix[rowOff] = 0
-					frame.image.Pix[rowOff+1] = 0
-					frame.image.Pix[rowOff+2] = 0
-					frame.image.Pix[rowOff+3] = 255
-					rowOff += 4
+			for _, mask := range r.redactionMasks {
+				intersection, ok := intersectCaptureRegions(displayRegion, mask)
+				if !ok {
+					continue
+				}
+				rect := image.Rect(
+					intersection.X-r.bounds.x,
+					intersection.Y-r.bounds.y,
+					intersection.X-r.bounds.x+intersection.Width,
+					intersection.Y-r.bounds.y+intersection.Height,
+				).Intersect(frame.image.Bounds())
+				for y := rect.Min.Y; y < rect.Max.Y; y++ {
+					rowOff := y*frame.image.Stride + rect.Min.X*4
+					for x := rect.Min.X; x < rect.Max.X; x++ {
+						frame.image.Pix[rowOff] = 0
+						frame.image.Pix[rowOff+1] = 0
+						frame.image.Pix[rowOff+2] = 0
+						frame.image.Pix[rowOff+3] = 255
+						rowOff += 4
+					}
 				}
 			}
 		}
@@ -212,11 +222,6 @@ func (r *frameRing) commit(frame damageFrame) {
 	capturedAt := frame.capturedAt
 	if capturedAt.IsZero() {
 		capturedAt = r.now()
-	}
-	var bufW, bufH int
-	if frame.image != nil {
-		bufW = frame.image.Bounds().Dx()
-		bufH = frame.image.Bounds().Dy()
 	}
 	r.slots[nextIdx] = ringSlot{
 		pixels:     frame.image,

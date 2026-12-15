@@ -209,6 +209,32 @@ type typeSafeResponse struct {
 	Answers map[string]typeSafeRawAnswer `json:"answers"`
 }
 
+type clearingByteReader struct {
+	mu   sync.Mutex
+	data []byte
+	pos  int
+}
+
+func (r *clearingByteReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.data == nil || r.pos >= len(r.data) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.data[r.pos:])
+	r.pos += n
+	return n, nil
+}
+
+func (r *clearingByteReader) Close() error {
+	r.mu.Lock()
+	clear(r.data)
+	r.data = nil
+	r.pos = 0
+	r.mu.Unlock()
+	return nil
+}
+
 func (p *typeSafeVisualProvider) JudgeVisual(
 	ctx context.Context,
 	imageJPEG []byte,
@@ -257,10 +283,6 @@ func (p *typeSafeVisualProvider) JudgeVisual(
 
 	var body bytes.Buffer
 	body.Grow(len(reqJSON) + len(imageJPEG) + 1024)
-	defer func() {
-		clear(body.Bytes())
-		body.Reset()
-	}()
 	mw := multipart.NewWriter(&body)
 
 	reqPartHeader := make(textproto.MIMEHeader)
@@ -268,9 +290,11 @@ func (p *typeSafeVisualProvider) JudgeVisual(
 	reqPartHeader.Set("Content-Type", "application/json")
 	reqPart, err := mw.CreatePart(reqPartHeader)
 	if err != nil {
+		clear(body.Bytes())
 		return agent.VisualJudgmentProviderResponse{}, fmt.Errorf("create request multipart: %w", err)
 	}
 	if _, err := reqPart.Write(reqJSON); err != nil {
+		clear(body.Bytes())
 		return agent.VisualJudgmentProviderResponse{}, err
 	}
 
@@ -279,19 +303,31 @@ func (p *typeSafeVisualProvider) JudgeVisual(
 	imgPartHeader.Set("Content-Type", "image/jpeg")
 	imgPart, err := mw.CreatePart(imgPartHeader)
 	if err != nil {
+		clear(body.Bytes())
 		return agent.VisualJudgmentProviderResponse{}, fmt.Errorf("create image multipart: %w", err)
 	}
 	if _, err := imgPart.Write(imageJPEG); err != nil {
+		clear(body.Bytes())
 		return agent.VisualJudgmentProviderResponse{}, err
 	}
 	if err := mw.Close(); err != nil {
+		clear(body.Bytes())
 		return agent.VisualJudgmentProviderResponse{}, err
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(body.Bytes()))
+	// Ownership of body's byte slice transfers to clearingByteReader so
+	// concurrent net/http writeLoop reads on ctx cancellation cannot race
+	// with sensitive-buffer zeroing on Close().
+	rawBody := body.Bytes()
+	bodyLen := int64(len(rawBody))
+	bodyReader := &clearingByteReader{data: rawBody}
+	defer func() { _ = bodyReader.Close() }()
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bodyReader)
 	if err != nil {
 		return agent.VisualJudgmentProviderResponse{}, fmt.Errorf("build typesafe request: %w", err)
 	}
+	httpReq.ContentLength = bodyLen
 	httpReq.Header.Set("Authorization", authHeader)
 	httpReq.Header.Set("Content-Type", mw.FormDataContentType())
 	httpReq.Header.Set(typeSafeImagesHeader, "true")

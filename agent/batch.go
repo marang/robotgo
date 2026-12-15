@@ -684,6 +684,9 @@ func (s *Session) runBatch(ctx context.Context, request BatchRequest, dryRun boo
 				close(stopInterruptWatch)
 				guardCancel()
 				if guardView != nil {
+					if !guardView.Metadata.Unchanged && guardView.Metadata.ObservationID != "" {
+						_ = s.ReleaseObservation(guardView.Metadata.ObservationID)
+					}
 					_ = guardView.Close()
 				}
 				if s.ctx.Err() == nil && s.checkInterrupted(startGen) != nil {
@@ -759,6 +762,9 @@ func (s *Session) runBatch(ctx context.Context, request BatchRequest, dryRun boo
 			view, err := s.viewWithActionGateHeld(ctx, resolvedView)
 			if err != nil {
 				if view != nil {
+					if !view.Metadata.Unchanged && view.Metadata.ObservationID != "" {
+						_ = s.ReleaseObservation(view.Metadata.ObservationID)
+					}
 					_ = view.Close()
 				}
 				result.Status = ActionFailed
