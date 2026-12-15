@@ -34,6 +34,7 @@ const (
 	OperationView           Operation = "desktop.view"
 	OperationOCR            Operation = "desktop.ocr"
 	OperationDetectElements Operation = "desktop.detect-elements"
+	OperationJudgeVisual    Operation = "desktop.judge-visual"
 	OperationInspectUI      Operation = "desktop.inspect-ui"
 	OperationResolveUI      Operation = "desktop.resolve-ui"
 	OperationElementAct     Operation = "desktop.element-act"

@@ -16,13 +16,22 @@ const (
 )
 
 func buildCatalog(policy Policy, capabilities robotgo.RuntimeCapabilities) OperationCatalog {
-	return buildCatalogWithTraceExport(policy, capabilities, false)
+	return buildCatalogWithOptions(policy, capabilities, false, nil)
 }
 
 func buildCatalogWithTraceExport(
 	policy Policy,
 	capabilities robotgo.RuntimeCapabilities,
 	traceExportConfigured bool,
+) OperationCatalog {
+	return buildCatalogWithOptions(policy, capabilities, traceExportConfigured, nil)
+}
+
+func buildCatalogWithOptions(
+	policy Policy,
+	capabilities robotgo.RuntimeCapabilities,
+	traceExportConfigured bool,
+	visualProvider VisualJudgmentProvider,
 ) OperationCatalog {
 	return OperationCatalog{
 		SchemaVersion: CatalogSchemaVersion, FlowPlannerSchemaVersion: VerifiedFlowPlanSchemaVersion,
@@ -31,6 +40,7 @@ func buildCatalogWithTraceExport(
 			viewCapability(policy, capabilities),
 			analysisCapability(OperationOCR, policy),
 			analysisCapability(OperationDetectElements, policy),
+			visualJudgmentCapability(policy, visualProvider),
 			inspectUICapability(policy, capabilities),
 			resolveUICapability(policy, capabilities),
 			elementActCapability(policy, capabilities, traceExportConfigured),
@@ -409,6 +419,34 @@ func observationCapability(policy Policy, capabilities robotgo.RuntimeCapabiliti
 		CapturePolicyAllowed: capturePolicyAllowed,
 		CaptureFallback:      captureFallback,
 		CaptureBackend:       captureBackend,
+	}
+}
+
+func visualJudgmentCapability(policy Policy, provider VisualJudgmentProvider) OperationCapability {
+	_, confirmationRequired := policy.requireConfirmation[OperationJudgeVisual]
+	_, policyAllowed := policy.allowOperation[OperationJudgeVisual]
+	_, viewAllowed := policy.allowOperation[OperationView]
+	policyAllowed = policyAllowed && viewAllowed && policy.MaxAnalysisPixels > 0 && policy.MaxAnalyses > 0 &&
+		policy.MaxConcurrentAnalyses == 1 && policy.MinAnalysisIntervalMillis > 0 &&
+		policy.AnalysisTimeoutMillis > 0 && policy.SessionTimeoutMillis > 0
+	available := provider != nil
+	backend := ""
+	reason := "no visual judgment provider is configured (zero-network default)"
+	remediation := "inject an explicit VisualJudgmentProvider in agent.Config (or opt in via -visual-provider=typesafe)"
+	unavailableCode := ErrorUnsupported
+	if available {
+		backend = provider.Name()
+		reason = "typed visual judgments evaluate retained view observations via the configured provider without granting coordinate authority"
+		remediation = ""
+		unavailableCode = ""
+	}
+	return OperationCapability{
+		Operation: OperationJudgeVisual, Available: available, PolicyAllowed: policyAllowed,
+		Backend: backend, Fallback: false, Risk: RiskSensitiveRead,
+		ConfirmationRequired: confirmationRequired,
+		Cancellation:         CancellationCooperative,
+		ProcessGlobalBackend: false, ExclusiveAgentSession: true,
+		Reason: reason, Remediation: remediation, UnavailableCode: unavailableCode,
 	}
 }
 

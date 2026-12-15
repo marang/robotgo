@@ -789,31 +789,37 @@ func TestWaylandCatalogDoesNotAdvertiseImplicitPortalCapture(t *testing.T) {
 	capabilities.Runtime.GOOS = "linux"
 	capabilities.Runtime.DisplayServer = robotgo.DisplayServerWayland
 	capabilities.Capture = robotgo.FeatureCapability{Available: true, Backend: string(robotgo.BackendPortal)}
-	capability := buildCatalog(policy, capabilities).Operations[0]
+	capFor := func(op Operation) OperationCapability {
+		for _, c := range buildCatalog(policy, capabilities).Operations {
+			if c.Operation == op {
+				return c
+			}
+		}
+		t.Fatalf("operation %q missing from catalog", op)
+		return OperationCapability{}
+	}
+	capability := capFor(OperationObserve)
 	if capability.CaptureAvailable || !strings.Contains(capability.Remediation, "will not open portal consent implicitly") {
 		t.Fatalf("portal-only capture capability = %+v", capability)
 	}
-	waitCapability := buildCatalog(policy, capabilities).Operations[8]
-	if waitCapability.Available || !strings.Contains(waitCapability.Remediation, "will not open portal consent implicitly") {
-		t.Fatalf("portal-only wait capability = %+v", waitCapability)
-	}
-	findCapability := buildCatalog(policy, capabilities).Operations[7]
-	if findCapability.Available || !strings.Contains(findCapability.Remediation, "will not open portal consent implicitly") {
-		t.Fatalf("portal-only find capability = %+v", findCapability)
+	for _, op := range []Operation{OperationFindColor, OperationWaitColor, OperationWaitChange, OperationWaitStable} {
+		c := capFor(op)
+		if c.Available || !strings.Contains(c.Remediation, "will not open portal consent implicitly") {
+			t.Fatalf("portal-only %s capability = %+v", op, c)
+		}
 	}
 
 	capabilities.Capture = robotgo.FeatureCapability{
 		Available: true,
 		Backend:   robotgo.FeatureBackendScreenCast,
 	}
-	if capability = buildCatalog(policy, capabilities).Operations[0]; !capability.CaptureAvailable {
+	if capability = capFor(OperationObserve); !capability.CaptureAvailable {
 		t.Fatalf("active ScreenCast capability = %+v", capability)
 	}
-	if waitCapability = buildCatalog(policy, capabilities).Operations[8]; !waitCapability.Available {
-		t.Fatalf("active ScreenCast wait capability = %+v", waitCapability)
-	}
-	if findCapability = buildCatalog(policy, capabilities).Operations[7]; !findCapability.Available {
-		t.Fatalf("active ScreenCast find capability = %+v", findCapability)
+	for _, op := range []Operation{OperationFindColor, OperationWaitColor, OperationWaitChange, OperationWaitStable} {
+		if c := capFor(op); !c.Available {
+			t.Fatalf("active ScreenCast %s capability = %+v", op, c)
+		}
 	}
 
 	t.Setenv(disablePortalEnv, "1")
@@ -821,14 +827,13 @@ func TestWaylandCatalogDoesNotAdvertiseImplicitPortalCapture(t *testing.T) {
 		Available: true,
 		Backend:   robotgo.FeatureBackendWaylandScreencopy,
 	}
-	if capability = buildCatalog(policy, capabilities).Operations[0]; !capability.CaptureAvailable {
+	if capability = capFor(OperationObserve); !capability.CaptureAvailable {
 		t.Fatalf("explicit native-only capture capability = %+v", capability)
 	}
-	if waitCapability = buildCatalog(policy, capabilities).Operations[8]; !waitCapability.Available {
-		t.Fatalf("explicit native-only wait capability = %+v", waitCapability)
-	}
-	if findCapability = buildCatalog(policy, capabilities).Operations[7]; !findCapability.Available {
-		t.Fatalf("explicit native-only find capability = %+v", findCapability)
+	for _, op := range []Operation{OperationFindColor, OperationWaitColor, OperationWaitChange, OperationWaitStable} {
+		if c := capFor(op); !c.Available {
+			t.Fatalf("explicit native-only %s capability = %+v", op, c)
+		}
 	}
 }
 

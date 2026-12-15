@@ -132,9 +132,10 @@ func robotGoKeyArguments(modifiers []KeyModifier) []interface{} {
 
 // Config defines immutable session policy.
 type Config struct {
-	Policy    Policy    `json:"policy"`
-	AuditSink AuditSink `json:"-"`
-	TraceSink TraceSink `json:"-"`
+	Policy                 Policy                 `json:"policy"`
+	AuditSink              AuditSink              `json:"-"`
+	TraceSink              TraceSink              `json:"-"`
+	VisualJudgmentProvider VisualJudgmentProvider `json:"-"`
 }
 
 // Session serializes policy-gated desktop mutations. The underlying RobotGo
@@ -201,6 +202,7 @@ type Session struct {
 	ocrAnalyzer      ocrAnalyzer
 	ocrBackend       string
 	ocrModel         string
+	visualJudgment   VisualJudgmentProvider
 	now              func() time.Time
 }
 
@@ -226,7 +228,7 @@ func NewSession(config Config) (*Session, error) {
 		return nil, err
 	}
 	capabilities := robotgo.GetRuntimeCapabilities()
-	return newSessionWithSinks(policy, robotGoDriver{}, capabilities, config.AuditSink, config.TraceSink)
+	return newSessionWithOptions(policy, robotGoDriver{}, capabilities, config.AuditSink, config.TraceSink, config.VisualJudgmentProvider)
 }
 
 func newSession(policy Policy, driver inputDriver, capabilities robotgo.RuntimeCapabilities) (*Session, error) {
@@ -244,6 +246,17 @@ func newSessionWithSinks(
 	auditSink AuditSink,
 	traceSink TraceSink,
 ) (*Session, error) {
+	return newSessionWithOptions(policy, driver, capabilities, auditSink, traceSink, nil)
+}
+
+func newSessionWithOptions(
+	policy Policy,
+	driver inputDriver,
+	capabilities robotgo.RuntimeCapabilities,
+	auditSink AuditSink,
+	traceSink TraceSink,
+	visualProvider VisualJudgmentProvider,
+) (*Session, error) {
 	var (
 		ctx    context.Context
 		cancel context.CancelFunc
@@ -258,21 +271,22 @@ func newSessionWithSinks(
 	}
 	s := &Session{
 		policy: policy, driver: driver, worker: newOSThreadWorker(),
-		catalog:           buildCatalogWithTraceExport(policy, capabilities, traceSink != nil),
+		catalog:           buildCatalogWithOptions(policy, capabilities, traceSink != nil, visualProvider),
 		cachedDiagnostics: diagnosticsFromCapabilities(capabilities),
 		ctx:               ctx, cancel: cancel, actionGate: make(chan struct{}, 1),
-		interruptCh:  make(chan struct{}),
-		observations: make(map[string]observationRecord), views: make(map[string]*View),
-		leases:       make(map[[32]byte]capabilityLeaseRecord),
-		activeHolds:  make(map[string]*holdLeaseRecord),
-		holdHistory:  make(map[string]holdLeaseState),
-		policyDigest: policyCapabilityDigest(policy),
-		auditSink:    auditSink,
-		traceSink:    traceSink,
-		ocrAnalyzer:  defaultOCRAnalyzer(),
-		ocrBackend:   ocrBackendName,
-		ocrModel:     ocrModelName,
-		now:          time.Now,
+		interruptCh:    make(chan struct{}),
+		observations:   make(map[string]observationRecord), views: make(map[string]*View),
+		leases:         make(map[[32]byte]capabilityLeaseRecord),
+		activeHolds:    make(map[string]*holdLeaseRecord),
+		holdHistory:    make(map[string]holdLeaseState),
+		policyDigest:   policyCapabilityDigest(policy),
+		auditSink:      auditSink,
+		traceSink:      traceSink,
+		ocrAnalyzer:    defaultOCRAnalyzer(),
+		ocrBackend:     ocrBackendName,
+		ocrModel:       ocrModelName,
+		visualJudgment: visualProvider,
+		now:            time.Now,
 	}
 	s.actionGate <- struct{}{}
 	ownerMu.Lock()
@@ -954,6 +968,8 @@ func validateRequest(request ActionRequest) error {
 		return errors.New("desktop.wait-change must use Session.WaitChange")
 	case OperationWaitStable:
 		return errors.New("desktop.wait-stable must use Session.WaitStable")
+	case OperationJudgeVisual:
+		return errors.New("desktop.judge-visual must use Session.JudgeVisual")
 	}
 	if request.Precondition != nil {
 		if !validObservationID(request.Precondition.ObservationID) {

@@ -22,12 +22,13 @@ var batchSerial atomic.Uint64
 // HoldAlias may be set only on a hold.acquire action step so later steps in the
 // same batch can reference that lease via "$hold:<alias>".
 type BatchStep struct {
-	Action     *ActionRequest     `json:"action,omitempty"`
-	HoldAlias  string             `json:"hold_alias,omitempty"`
-	WaitMillis int                `json:"wait_ms,omitempty"`
-	WaitColor  *WaitColorRequest  `json:"wait_color,omitempty"`
-	WaitChange *WaitChangeRequest `json:"wait_change,omitempty"`
-	WaitStable *WaitStableRequest `json:"wait_stable,omitempty"`
+	Action      *ActionRequest     `json:"action,omitempty"`
+	HoldAlias   string             `json:"hold_alias,omitempty"`
+	WaitMillis  int                `json:"wait_ms,omitempty"`
+	WaitColor   *WaitColorRequest  `json:"wait_color,omitempty"`
+	WaitChange  *WaitChangeRequest `json:"wait_change,omitempty"`
+	WaitStable  *WaitStableRequest `json:"wait_stable,omitempty"`
+	VisualGuard *BatchVisualGuard  `json:"visual_guard,omitempty"`
 }
 
 // BatchRequest executes a bounded sequence of actions and waits with an
@@ -40,13 +41,14 @@ type BatchRequest struct {
 // BatchStepResult reports the outcome of one completed or failed step inside
 // a BatchResult.
 type BatchStepResult struct {
-	Index      int               `json:"index"`
-	Action     *ActionResult     `json:"action,omitempty"`
-	WaitMillis int               `json:"wait_ms,omitempty"`
-	WaitColor  *WaitColorResult  `json:"wait_color,omitempty"`
-	WaitChange *WaitVisualResult `json:"wait_change,omitempty"`
-	WaitStable *WaitVisualResult `json:"wait_stable,omitempty"`
-	Error      *ActionError      `json:"error,omitempty"`
+	Index       int                   `json:"index"`
+	Action      *ActionResult         `json:"action,omitempty"`
+	WaitMillis  int                   `json:"wait_ms,omitempty"`
+	WaitColor   *WaitColorResult      `json:"wait_color,omitempty"`
+	WaitChange  *WaitVisualResult     `json:"wait_change,omitempty"`
+	WaitStable  *WaitVisualResult     `json:"wait_stable,omitempty"`
+	VisualGuard *VisualJudgmentResult `json:"visual_guard,omitempty"`
+	Error       *ActionError          `json:"error,omitempty"`
 }
 
 // BatchResult summarizes a dry-run or executed compound batch.
@@ -105,11 +107,14 @@ func validateBatchRequestShape(request BatchRequest) error {
 		if step.WaitStable != nil {
 			kinds++
 		}
+		if step.VisualGuard != nil {
+			kinds++
+		}
 		if step.WaitMillis < 0 || step.WaitMillis > maxAgentBatchWaitMS {
 			return fmt.Errorf("batch step %d wait_ms must be between 0 and %d", index, maxAgentBatchWaitMS)
 		}
 		if kinds != 1 {
-			return fmt.Errorf("batch step %d must specify exactly one of action, wait_ms, wait_color, wait_change, or wait_stable", index)
+			return fmt.Errorf("batch step %d must specify exactly one of action, wait_ms, wait_color, wait_change, wait_stable, or visual_guard", index)
 		}
 		if step.HoldAlias != "" {
 			if step.Action == nil || step.Action.Operation != OperationHoldAcquire {
@@ -598,6 +603,82 @@ func (s *Session) runBatch(ctx context.Context, request BatchRequest, dryRun boo
 				stepResult.Error = extractActionError(err)
 				result.Steps = append(result.Steps, stepResult)
 				return failBatch(idx, ActionFailed, err)
+			}
+			result.Steps = append(result.Steps, stepResult)
+
+		case step.VisualGuard != nil:
+			guard := step.VisualGuard
+			if err := validateVisualJudgmentQuestions(guard.Questions); err != nil {
+				actionErr := analysisError(OperationJudgeVisual, ErrorInvalidInput, err.Error(), nil)
+				result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
+				return failBatch(idx, ActionFailed, actionErr)
+			}
+			retain := true
+			viewReq := ViewRequest{
+				Region:                  guard.Region,
+				FullDisplayID:           guard.FullDisplayID,
+				Confirmed:               guard.Confirmed,
+				Format:                  ViewFormatJPEG,
+				RetainObservation:       &retain,
+				RequireFreshAfterAction: true,
+			}
+			if dryRun {
+				if err := s.authorizeView(viewReq); err != nil {
+					result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: extractActionError(err)})
+					return failBatch(idx, ActionFailed, err)
+				}
+				if _, allowed := s.policy.allowOperation[OperationJudgeVisual]; !allowed {
+					actionErr := analysisError(OperationJudgeVisual, ErrorPolicyDenied, "agent policy denied desktop.judge-visual", ErrPolicyDenied)
+					result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
+					return failBatch(idx, ActionFailed, actionErr)
+				}
+				if s.visualJudgment == nil {
+					actionErr := analysisError(OperationJudgeVisual, ErrorUnsupported, "no visual judgment provider is configured", nil)
+					result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: actionErr})
+					return failBatch(idx, ActionFailed, actionErr)
+				}
+				planned := VisualJudgmentResult{
+					SchemaVersion: VisualJudgmentSchemaVersion,
+					JudgmentID:    newJudgmentID(),
+					Provider:      s.visualJudgment.Name(),
+					Model:         s.visualJudgment.Model(),
+					Untrusted:     true,
+				}
+				result.Steps = append(result.Steps, BatchStepResult{Index: idx, VisualGuard: &planned})
+				continue
+			}
+			guardView, err := s.viewWithActionGateHeld(ctx, viewReq)
+			if err != nil {
+				if guardView != nil {
+					_ = guardView.Close()
+				}
+				result.Steps = append(result.Steps, BatchStepResult{Index: idx, Error: extractActionError(err)})
+				return failBatch(idx, ActionFailed, err)
+			}
+			obsID := guardView.Metadata.ObservationID
+			_ = guardView.Close()
+			judgeRes, err := s.judgeVisualCore(ctx, VisualJudgmentRequest{
+				ObservationID: obsID,
+				Questions:     guard.Questions,
+				Confirmed:     guard.Confirmed,
+			}, VisualJudgmentResult{
+				SchemaVersion: VisualJudgmentSchemaVersion,
+				JudgmentID:    newJudgmentID(),
+				ObservationID: obsID,
+				Untrusted:     true,
+			})
+			_ = s.ReleaseObservation(obsID)
+			stepResult := BatchStepResult{Index: idx, VisualGuard: &judgeRes}
+			if err != nil {
+				stepResult.Error = extractActionError(err)
+				result.Steps = append(result.Steps, stepResult)
+				return failBatch(idx, ActionFailed, err)
+			}
+			if !judgeRes.AllPassed {
+				actionErr := analysisError(OperationJudgeVisual, ErrorConditionNotMet, "visual guard condition was not satisfied", ErrConditionNotMet)
+				stepResult.Error = actionErr
+				result.Steps = append(result.Steps, stepResult)
+				return failBatch(idx, ActionFailed, actionErr)
 			}
 			result.Steps = append(result.Steps, stepResult)
 		}

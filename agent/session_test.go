@@ -377,7 +377,7 @@ func TestCatalogIsStableAndDefensive(t *testing.T) {
 		t.Fatalf("schema = %+v", catalog)
 	}
 	want := []Operation{
-		OperationObserve, OperationView, OperationOCR, OperationDetectElements,
+		OperationObserve, OperationView, OperationOCR, OperationDetectElements, OperationJudgeVisual,
 		OperationInspectUI, OperationResolveUI, OperationElementAct, OperationFindColor, OperationWaitColor,
 		OperationWaitChange, OperationWaitStable,
 		OperationMove, OperationMoveRelative, OperationClick, OperationScroll, OperationDrag,
@@ -386,11 +386,12 @@ func TestCatalogIsStableAndDefensive(t *testing.T) {
 	for index, operation := range want {
 		got := catalog.Operations[index]
 		if got.Operation != operation || !got.ExclusiveAgentSession ||
-			(operation != OperationOCR && !got.Available) {
+			(operation != OperationOCR && operation != OperationJudgeVisual && !got.Available) {
 			t.Fatalf("operation[%d] = %+v", index, got)
 		}
 		wantCancellation := CancellationPreflightOnly
 		if operation == OperationView || operation == OperationOCR || operation == OperationDetectElements ||
+			operation == OperationJudgeVisual ||
 			operation == OperationFindColor || operation == OperationWaitColor ||
 			operation == OperationWaitChange || operation == OperationWaitStable ||
 			operation == OperationInspectUI || operation == OperationResolveUI || operation == OperationElementAct ||
@@ -401,12 +402,12 @@ func TestCatalogIsStableAndDefensive(t *testing.T) {
 		if got.Cancellation != wantCancellation {
 			t.Fatalf("cancellation = %q", got.Cancellation)
 		}
-		if got.ProcessGlobalBackend != (operation != OperationFindColor && operation != OperationResolveUI) {
+		if got.ProcessGlobalBackend != (operation != OperationFindColor && operation != OperationResolveUI && operation != OperationJudgeVisual) {
 			t.Fatalf("process-global operation[%d] = %+v", index, got)
 		}
 	}
-	catalog.Operations[11].Backend = "mutated"
-	if got := session.Catalog().Operations[11].Backend; got != "fake-mouse" {
+	catalog.Operations[12].Backend = "mutated"
+	if got := session.Catalog().Operations[12].Backend; got != "fake-mouse" {
 		t.Fatalf("catalog mutation leaked into session: %q", got)
 	}
 }

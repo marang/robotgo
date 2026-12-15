@@ -933,7 +933,8 @@ func preparePolicy(input Policy) (Policy, error) {
 	}
 	_, ocrAllowed := prepared.allowOperation[OperationOCR]
 	_, detectionAllowed := prepared.allowOperation[OperationDetectElements]
-	if ocrAllowed || detectionAllowed {
+	_, judgeAllowed := prepared.allowOperation[OperationJudgeVisual]
+	if ocrAllowed || detectionAllowed || judgeAllowed {
 		if _, viewAllowed := prepared.allowOperation[OperationView]; !viewAllowed {
 			return Policy{}, fmt.Errorf("agent: image analysis requires desktop.view")
 		}
@@ -973,8 +974,8 @@ func preparePolicy(input Policy) (Policy, error) {
 					return Policy{}, fmt.Errorf("agent: OCR target evidence requires desktop.ocr and a positive confidence threshold")
 				}
 			case TargetEvidenceSourceVisual:
-				if !detectionAllowed || !validTargetEvidenceConfidence(prepared.MinTargetVisualConfidence) {
-					return Policy{}, fmt.Errorf("agent: visual target evidence requires desktop.detect-elements and a positive confidence threshold")
+				if (!detectionAllowed && !judgeAllowed) || !validTargetEvidenceConfidence(prepared.MinTargetVisualConfidence) {
+					return Policy{}, fmt.Errorf("agent: visual target evidence requires desktop.detect-elements or desktop.judge-visual and a positive confidence threshold")
 				}
 			}
 		}
@@ -1066,7 +1067,7 @@ func knownOperation(operation Operation) bool {
 	switch operation {
 	case OperationMove, OperationMoveRelative, OperationClick, OperationScroll, OperationDrag,
 		OperationTypeText, OperationKeyChord, OperationHoldAcquire, OperationHoldRelease, OperationActivate,
-		OperationObserve, OperationView, OperationOCR, OperationDetectElements,
+		OperationObserve, OperationView, OperationOCR, OperationDetectElements, OperationJudgeVisual,
 		OperationInspectUI, OperationResolveUI, OperationFindColor, OperationWaitColor,
 		OperationWaitChange, OperationWaitStable:
 		return true

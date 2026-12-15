@@ -80,6 +80,12 @@ func runWithScreenCast(
 	httpTokenFile := flags.String("http-token-file", "", "mode-0600 file holding bearer token for -transport=http")
 	httpTokenFD := flags.Int("http-token-fd", -1, "file descriptor (>=3) holding bearer token for -transport=http")
 	enableFrameStream := flags.Bool("enable-frame-stream", false, "expose authenticated damage-throttled JPEG frame endpoints on -transport=http (requires -allow-image-content)")
+	visualProvider := flags.String("visual-provider", visualProviderNone, "optional visual judgment provider (empty=disabled/zero-network, or typesafe)")
+	typeSafeKeyEnv := flags.String("typesafe-api-key-env", "", "environment variable holding TypeSafe API key for -visual-provider=typesafe")
+	typeSafeKeyFile := flags.String("typesafe-api-key-file", "", "mode-0600 file holding TypeSafe API key for -visual-provider=typesafe")
+	typeSafeModel := flags.String("typesafe-model", defaultTypeSafeModel, "TypeSafe System One model name (default: jev-latest)")
+	typeSafeEndpoint := flags.String("typesafe-endpoint", defaultTypeSafeEndpoint, "TypeSafe System One endpoint URL")
+	typeSafeTimeoutMS := flags.Int("typesafe-timeout-ms", defaultTypeSafeTimeoutMS, "TypeSafe HTTP request timeout in milliseconds")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -112,6 +118,18 @@ func runWithScreenCast(
 	if err := validateTransportOptions(tOpts, policy, *allowImageContent); err != nil {
 		return err
 	}
+	vProvider, cleanupVisualProvider, err := newVisualProvider(visualProviderOptions{
+		provider:        *visualProvider,
+		typeSafeKeyEnv:  *typeSafeKeyEnv,
+		typeSafeKeyFile: *typeSafeKeyFile,
+		typeSafeModel:   *typeSafeModel,
+		typeSafeURL:     *typeSafeEndpoint,
+		timeoutMS:       *typeSafeTimeoutMS,
+	}, policy, *allowImageContent)
+	if err != nil {
+		return err
+	}
+	defer cleanupVisualProvider()
 	if *startPortalView && !*allowImageContent {
 		return fmt.Errorf("-start-portal-view requires -allow-image-content")
 	}
@@ -147,7 +165,7 @@ func runWithScreenCast(
 			}
 		}()
 	}
-	session, err := newSession(agent.Config{Policy: policy})
+	session, err := newSession(agent.Config{Policy: policy, VisualJudgmentProvider: vProvider})
 	if err != nil {
 		return fmt.Errorf("create agent session: %w", err)
 	}

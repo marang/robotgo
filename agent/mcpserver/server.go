@@ -448,6 +448,9 @@ func (s *Server) registerTools() {
 				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &openWorld},
 			}, s.detectElements)
 		}
+		if _, ok := s.adapter.session.(VisualJudgmentSession); ok {
+			s.registerVisualJudgmentTool()
+		}
 	}
 
 	if _, ok := s.adapter.session.(SemanticUISession); ok {
